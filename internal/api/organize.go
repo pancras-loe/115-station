@@ -155,6 +155,17 @@ func (c *orgCtx) probeSessionFor(media *TmdbMedia) *probeSession {
 // sink 切过去、ctx.libAbs 换成那个库的路径。之后的 ensurePath / 洗版 / 落盘都用 libCid()。
 // 库认不出时返回错误，调用方要在任何网盘写之前停下
 func (c *orgCtx) classify(media *TmdbMedia) (string, error) {
+	// VICETK: 分类记忆 —— 同一部片整理过就沿用上次的库与分类，不走分类规则（organizememory.go）。
+	// 记忆失效或没整理过时照常走规则引擎；不做网盘探测，目标目录没了由 ensurePath 失败自然回退。
+	if mem := vicetkRecallCategoryMemory(media.TmdbID, media.MediaType); mem != nil {
+		if cid, bySource, err := c.pickLibByMemory(mem); err == nil {
+			c.enterLib(cid)
+			c.sink.bySource = bySource
+			log.Printf("[VICETK记忆] ✓ %s (TMDb %d) 沿用上次分类：%s", media.Title, media.TmdbID, mem.TargetDir)
+			return mem.Category, nil
+		}
+		log.Printf("[VICETK记忆] ○ %s 记忆选库失败，改走分类规则", media.Title)
+	}
 	category, val := classifyTargetFor(c.cfg, media)
 	cid, bySource, err := c.pickLib(val)
 	if err != nil {
@@ -163,6 +174,26 @@ func (c *orgCtx) classify(media *TmdbMedia) (string, error) {
 	c.enterLib(cid)
 	c.sink.bySource = bySource
 	return category, nil
+}
+
+// vicetkPickLibByMemory VICETK: 按记忆落库 —— 记忆里认得的库直接用，不再走规则的 library 段。
+// bySource 传 false：这不是「来源子目录定的库」，重新整理时来源变化不影响沿用
+func (c *orgCtx) pickLibByMemory(mem *vicetkMemoryResult) (cid string, bySource bool, err error) {
+	if mem.LibID != 0 || strings.TrimSpace(mem.LibCid) != "" {
+		libs := loadLibraries()
+		for _, l := range libs {
+			if (mem.LibID != 0 && l.ID == mem.LibID) ||
+				(mem.LibID == 0 && libKeyOf(l) == strings.TrimSpace(mem.LibCid)) {
+				return sinkLibCid(c.cfg, l.Cid), false, nil
+			}
+		}
+		return "", false, errNoOrganizeLib
+	}
+	// 老记录 LibCid 空 = 主库（首个库）：V2 里主库可能不是 cfg.Library，按 PinLib 口径
+	if c.cfg.PinLib {
+		return c.cfg.Library, false, nil
+	}
+	return c.cfg.Library, false, nil
 }
 
 // pickLib 选库：来源子目录 > 规则 library > 主库。bySource 表示是按来源定的（记进整理记录，重新整理沿用）

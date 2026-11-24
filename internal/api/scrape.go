@@ -314,7 +314,7 @@ func nfoActorsOf(cast []tmdbCastMember) []nfoActor {
 		}
 		out = append(out, a)
 	}
-	return out
+	return applyVicetkZhRoles(out) // VICETK: 角色名中文化（roletranslate.go，开关关闭时零开销）
 }
 
 // nfoCrewNames crew 里某个部门（Directing / Writing）的人名，去重保序，中文名同上

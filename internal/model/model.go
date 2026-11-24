@@ -453,6 +453,17 @@ type PersonMeta struct {
 	FetchedAt   time.Time `json:"fetched_at"`
 }
 
+// VicetkRoleMeta VICETK 定制：AI 翻译的角色名缓存（按 TMDB 人物 id + 角色原文）。
+// 同一演员在不同片里角色不同，所以联合主键带上 Character 原文。
+// ZhRole 为空 = 翻译过但失败 / AI 给不出结果，配合 FetchedAt 做退避，不反复烧 Token。
+// 写 NFO 的 <role> 前查它（api/roletranslate.go），命中就不再调 AI
+type VicetkRoleMeta struct {
+	TmdbID    int       `json:"tmdb_id" gorm:"primaryKey;autoIncrement:false"`
+	Character string    `json:"character" gorm:"primaryKey;size:255"` // 角色名原文
+	ZhRole    string    `json:"zh_role" gorm:"size:255"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
 // EmbyPersonMark 演职人员补全对 Emby 人物条目的记账（按 Emby 人物 id）。
 // TMDB 上没有头像 / 没有中文名 / 对不上号的人物很多，不记账的话每晚都要把它们重新问一遍。
 // 补全成功（头像、中文名都有了）即删行
@@ -837,6 +848,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&MediaProbe{},
 		&PersonMeta{},
 		&EmbyPersonMark{},
+		&VicetkRoleMeta{},
 		&MetaFillMark{},
 		&ScrapeArtGap{},
 		&Subscription{},
