@@ -60,10 +60,8 @@ const localLocked = computed(() => !!props.lib?.local_locked)
 const accountOpts = computed(() => props.view.accounts.map((a) => ({ label: a.main ? `${a.name}（主账号）` : a.name, value: a.id })))
 /** 只有一个账号时不显示；已经是别的账号的库照常显示 */
 const showAccount = computed(() => props.view.accounts.length > 1 || form.value.account !== 0)
-const schemeOpts = computed(() => [
-  { label: '不分类（片目直接放在库目录下）', value: 0 },
-  ...props.view.schemes.map((s) => ({ label: `${s.name}（电影 ${s.movie} / 剧集 ${s.tv} 条）`, value: s.id })),
-])
+// VICETK: 二级分类选择已从表单移除（schemeOpts 不再需要），保留 form.scheme_id 的
+// 读写以兼容已有库的编辑回显——保存时沿用原值，不丢配置
 const SCRAPE_OPTS = [
   { label: '自动刮新片', value: 'auto' },
   { label: '只手动刮', value: 'manual' },
@@ -174,8 +172,8 @@ async function submit() {
 
       <FieldRow
         label="转存/待整理文件夹"
-        tip="放进这个文件夹的内容，整理进这个库。不设 = 这个库只同步 STRM，本站不往里整理。"
-        :hint="staging.path ? '' : '不设：只同步 STRM，本站不往里整理'"
+        tip="VICETK：推荐留空走全局统一待整理目录（自动整理 → 基础配置），所有资源丢一个目录自动识别分流。单独设置则只整理这个文件夹的内容。"
+        :hint="staging.path ? '' : '留空：走全局统一待整理目录'"
       >
         <Cid115Input
           :key="`staging-${form.account}`"
@@ -186,10 +184,8 @@ async function submit() {
         />
       </FieldRow>
 
-      <FieldRow label="二级分类" tip="整理时按哪套分类方案分目录（方案在「自动整理 → 二级分类」里管）。不分类 = 片目直接放在库目录下。">
-        <HSelect v-model="form.scheme_id" :options="schemeOpts" aria-label="分类方案" />
-      </FieldRow>
-
+      <!-- VICETK: 二级分类移除 —— 分类由「从网盘目录自动建库」按目录结构自动生成，
+           或在「自动整理 → 二级分类」里管理；这里不再手动选（需求 2026-11-25）。 -->
       <FieldRow v-if="!form.scheme_id" label="片目在" tip="海报墙、刮削按这一层认「一部片」。本站整理进来的片都在第一层；只同步的库按你自己的目录结构选。">
         <HSelect v-model="form.depth" :options="DEPTH_OPTS" aria-label="片目在第几层" />
       </FieldRow>

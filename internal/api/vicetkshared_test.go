@@ -76,8 +76,12 @@ func TestVicetkAppendSharedSkipsDup(t *testing.T) {
 	vicetkSharedTestDB(t)
 	vicetkSetShared("lib1-pending") // 共享根恰是首库转存目录
 	runs := []orgRun{{cfg: &OrgConfig{Pending: "lib1-pending"}}}
-	if vicetkAppendSharedPending(runs) {
-		t.Error("共享根已是某库转存目录时不应重复追加")
+	// 首个 run 扫描根已是共享根：返回 true（已覆盖），但不得改写 cfg
+	if !vicetkAppendSharedPending(runs) {
+		t.Fatal("首 run 已是共享根应返回 true（覆盖状态）")
+	}
+	if runs[0].cfg.Pending != "lib1-pending" {
+		t.Errorf("首 run 配置不应被改写: %+v", runs[0].cfg)
 	}
 }
 

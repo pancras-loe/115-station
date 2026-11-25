@@ -26,11 +26,14 @@ import (
 // errLibNoStaging 库没设转存文件夹（只同步不整理）
 var errLibNoStaging = errors.New("这个媒体库没设转存/待整理文件夹，只同步不整理")
 
-// organizeLibs 要整理的库（设了转存文件夹的）
+// organizeLibs 要整理的库（设了转存文件夹的）。
+// VICETK: 全局统一待整理模式（vicetk.shared_pending）下，没设转存的库也参与整理——
+// 共享根扫描会按识别结果往这些库分流（vicetkshared.go）。
 func organizeLibs(libs []model.Library) []model.Library {
 	var out []model.Library
+	shared := vicetkSharedPendingEnabled()
 	for _, l := range libs {
-		if strings.TrimSpace(l.StagingCid) != "" {
+		if strings.TrimSpace(l.StagingCid) != "" || shared {
 			out = append(out, l)
 		}
 	}
@@ -115,7 +118,13 @@ func (h *Handler) accountWorkspace(acct uint) (existing, redundant string, err e
 // orgConfigFor 一个库的整理配置。只读校验（方案在不在、工作目录配没配），不列转存文件夹
 func (h *Handler) orgConfigFor(lib model.Library, libs []model.Library) (*OrgConfig, error) {
 	if strings.TrimSpace(lib.StagingCid) == "" {
-		return nil, errLibNoStaging
+		// VICETK: 共享待整理模式 —— 转存由全局 vicetk.shared_pending 接管，
+		// 没设转存的库也能整理（扫描根在 organizeRuns 里被换成共享目录）
+		if !vicetkSharedPendingEnabled() {
+			return nil, errLibNoStaging
+		}
+		lib.StagingCid = vicetkSharedPendingCID()
+		lib.StagingPath = "/共享待整理"
 	}
 	var cfg OrgConfig
 	if v := h.getSettingValue("org-basic"); v != "" {

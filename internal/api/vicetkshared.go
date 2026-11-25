@@ -95,12 +95,12 @@ func vicetkAppendSharedPending(runs []orgRun) bool {
 	if shared == "" || len(runs) == 0 {
 		return false
 	}
-	// 已是某个库自己的转存目录（例如只有一个库且转存=共享目录）则不重复
-	for _, r := range runs {
-		if r.cfg != nil && r.cfg.Pending == shared {
-			return false
-		}
+	// 首个 run 的扫描根本来就是共享目录则无需追加（两种来源：库真把转存设成了共享目录；
+	// 或共享模式下无转存库的虚拟转存就是共享根——orgconfigv2 已把它填进 cfg.Pending）
+	if runs[0].cfg != nil && runs[0].cfg.Pending == shared {
+		return true
 	}
+	// 其余库的转存恰是共享根（单库或首库之外）不重复追加：首个 run 已覆盖
 	first := &runs[0]
 	cfg := *first.cfg // 浅拷贝：只改 Pending 相关，别动 Library/PinLib
 	cfg.Pending, cfg.ShareCid = shared, shared

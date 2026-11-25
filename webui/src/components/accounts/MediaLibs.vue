@@ -26,6 +26,7 @@ import {
   Trash2,
   TriangleAlert,
   Tv,
+  Wand2,
 } from '@lucide/vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import HAlert from '@/components/hero/HAlert.vue'
@@ -34,6 +35,7 @@ import HSegmented from '@/components/hero/HSegmented.vue'
 import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
 import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
+import MediaLibAutoDialog from './MediaLibAutoDialog.vue' // VICETK: 自动建库
 import { libraryApi } from '@/api'
 import type { LibSyncStat, MediaLib, MediaLibsView } from '@/api/library'
 import { fullTime, relTime } from '@/utils/time'
@@ -46,6 +48,7 @@ const { message, dialog } = useFeedback()
 const editing = ref<MediaLib | null>(null)
 const dialogShow = ref(false)
 const batchShow = ref(false)
+const autoShow = ref(false) // VICETK: 自动建库弹窗
 const embyShow = ref(false)
 
 function apply(v: MediaLibsView) {
@@ -203,6 +206,10 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
         <HButton size="sm" variant="secondary" @click="batchShow = true"><FolderPlus :size="14" />批量添加</HButton>
         <HButton size="sm" variant="primary" @click="openNew"><Plus :size="14" />添加媒体库</HButton>
       </div>
+      <!-- VICETK: 自动建库（选网盘目录一键导入） -->
+      <div v-else class="extra">
+        <HButton size="sm" variant="primary" @click="autoShow = true"><Wand2 :size="14" />从网盘目录自动建库</HButton>
+      </div>
     </template>
 
     <template v-if="view">
@@ -356,6 +363,8 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <MediaLibDialog v-if="view" v-model:show="dialogShow" :view="view" :lib="editing" @saved="apply" />
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
     <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
+    <!-- VICETK: 网盘目录自动建库 -->
+    <MediaLibAutoDialog v-model:show="autoShow" @saved="reloadView" />
   </SectionCard>
 </template>
 
