@@ -10,6 +10,7 @@ import { computed, ref, watch } from 'vue'
 import { Wand2 } from '@lucide/vue'
 import HModal from '@/components/hero/HModal.vue'
 import HButton from '@/components/hero/HButton.vue'
+import HInput from '@/components/hero/HInput.vue'
 import HAlert from '@/components/hero/HAlert.vue'
 import Cid115Input, { type CidValue } from '@/components/Cid115Input.vue'
 import { http } from '@/api/client'
@@ -19,6 +20,7 @@ const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'saved'): void }>()
 
 const dir = ref<CidValue>({ cid: '', path: '' })
+const localRoot = ref('') // VICETK: 本地目录模式（local 库：视频在本地磁盘，不走 302）
 const plans = ref<LibPlan[]>([])
 const scanning = ref(false)
 const importing = ref(false)
@@ -36,24 +38,26 @@ watch(
   (v) => {
     if (v) {
       dir.value = { cid: '', path: '' }
+      localRoot.value = ''
       plans.value = []
       result.value = null
     }
   },
 )
 
-const canScan = computed(() => !!dir.value.cid)
+// 网盘模式：选了 115 目录；本地模式：填了本地路径
+const isLocalMode = computed(() => !dir.value.cid && !!localRoot.value.trim())
+const canScan = computed(() => !!dir.value.cid || isLocalMode.value)
 
 async function scan() {
-  if (!dir.value.cid) return
   scanning.value = true
   plans.value = []
   result.value = null
   try {
-    const data = await http.post<{ plans: LibPlan[] }>('/media-libs/auto-import', {
-      cid: dir.value.cid,
-      preview: true,
-    })
+    const body: Record<string, unknown> = isLocalMode.value
+      ? { local_root: localRoot.value.trim(), preview: true }
+      : { cid: dir.value.cid, preview: true }
+    const data = await http.post<{ plans: LibPlan[] }>('/media-libs/auto-import', body)
     plans.value = data.plans ?? []
     if (!plans.value.length) toastError('这个目录下没有可建库的子目录')
   } catch (e: any) {
@@ -64,12 +68,14 @@ async function scan() {
 }
 
 async function run() {
-  if (!dir.value.cid) return
   importing.value = true
   try {
+    const body: Record<string, unknown> = isLocalMode.value
+      ? { local_root: localRoot.value.trim() }
+      : { cid: dir.value.cid }
     const data = await http.post<{ created: number; skipped: number; problems: string[] }>(
       '/media-libs/auto-import',
-      { cid: dir.value.cid },
+      body,
     )
     result.value = data
     emit('saved')
@@ -85,15 +91,23 @@ async function run() {
   <HModal :show="show" title="从网盘目录自动建库" width="680px" persistent @update:show="emit('update:show', $event)">
     <div class="form">
       <p class="intro">
-        选择网盘里的媒体根目录（如 <code>/ESrtm</code>）。第一层子目录自动建为媒体库，
-        第二层自动成为分类方案；本地目录按同样结构镜像创建，片目目录（含 tmdb/年份标记）自动跳过。
-        转存/待整理用全局统一目录（「自动整理 → 基础配置」里设置）。
+        两种模式：<b>网盘目录</b>建 302 直链库（视频在 115，本地生成 .strm）；
+        <b>本地目录</b>建本地影视库（视频在本地磁盘/内网存储，不走 302）。
+        第一层子目录自动建为媒体库，第二层自动成为分类（层数上限 3，按目录内内容判断：
+        目录里有视频文件即为片目层，不再往下当分类）。刮削、翻译两种库都生效。
       </p>
       <div class="row">
-        <Cid115Input v-model="dir" placeholder="如 /ESrtm（选要导入的媒体根目录）" />
+        <Cid115Input v-model="dir" placeholder="网盘模式：如 /ESrtm（选媒体根目录）" />
+      </div>
+      <div class="row">
+        <span class="or">或</span>
+        <HInput v-model="localRoot" placeholder="本地模式：如 /media（本地影视库根目录）" :input-attrs="{ 'aria-label': '本地目录' }" />
+      </div>
+      <div class="row">
         <HButton size="sm" :disabled="!canScan || scanning" @click="scan">
-          <Wand2 :size="14" />{{ scanning ? '扫描中…' : '扫描目录' }}
+          <Wand2 :size="14" />{{ scanning ? '扫描中…' : isLocalMode ? '扫描本地目录' : '扫描网盘目录' }}
         </HButton>
+        <span v-if="isLocalMode" class="mode-tag">本地库模式</span>
       </div>
 
       <div v-if="plans.length" class="plans">
@@ -131,6 +145,15 @@ async function run() {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+.or {
+  color: var(--tx-3);
+  font-size: 12px;
+}
+.mode-tag {
+  color: var(--accent, #d9480f);
+  font-size: 12px;
+  font-weight: 600;
 }
 .plans {
   margin-top: 12px;

@@ -201,6 +201,8 @@ type mediaLibReq struct {
 	Scrape      string `json:"scrape"`
 	// Upload 不带 = 不改（批量添加与老页面不发这个字段，别把开着的关掉）
 	Upload *bool `json:"upload"`
+	// Kind VICETK 库类型：strm（默认，302 直链）/ local（本地影视库，视频在本地磁盘；vicetklocal.go）
+	Kind string `json:"kind"`
 }
 
 // applyTo 把请求写进一个库（新建时 l 是零值）
@@ -217,6 +219,17 @@ func (r mediaLibReq) applyTo(l *model.Library) {
 	}
 	if l.SchemeID != 0 {
 		l.Depth = 0 // 有分类方案时片目层级按方案认
+	}
+	// VICETK: 库类型。local 库没有网盘目录语义：cid 为空时用占位值（不与 115 cid
+	// 冲突），转存强制清空（不参与整理引擎的搬移，结构由用户自己维护）
+	if k := strings.TrimSpace(r.Kind); k == vicetkLibKindLocal {
+		l.Kind = vicetkLibKindLocal
+		if l.Cid == "" {
+			l.Cid = vicetkLocalLibCid(l.Name)
+		}
+		l.StagingCid, l.StagingPath = "", ""
+	} else {
+		l.Kind = vicetkLibKindStrm
 	}
 }
 

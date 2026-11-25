@@ -756,6 +756,10 @@ type Library struct {
 	Path    string `json:"path" gorm:"size:1000"` // 网盘绝对路径，选目录时记下的，给人看
 	// Local 本地目录：媒体根（MEDIA_ROOT，默认 /media）下的相对路径，可以多级（电影/主号）；各库之间不能重名、不能互相包含
 	Local string `json:"local" gorm:"size:500;not null"`
+	// Kind VICETK 库类型：strm = 302 直链库（视频在网盘，本地只放 .strm，默认）；
+	// local = 本地影视库（视频文件就在本地磁盘/内网存储，不走 302）。
+	// 空 = 按 strm 处理（老数据兼容）。刮削/翻译对两种库都生效（vicetklocal.go）
+	Kind string `json:"kind" gorm:"size:16;default:strm"`
 	// StagingCid 转存/待整理文件夹（和网盘目录同一个账号）；空 = 只同步不整理
 	StagingCid  string `json:"staging_cid" gorm:"size:64"`
 	StagingPath string `json:"staging_path" gorm:"size:1000"`

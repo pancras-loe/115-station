@@ -589,12 +589,19 @@ type scrapeTitle struct {
 	Solo bool
 }
 
-// alive 片目还在原位吗（本地还有它的 STRM）
+// alive 片目还在原位吗（strm 库：本地还有它的 STRM；VICETK local 库：视频本体还在）
 func (t scrapeTitle) alive() bool {
 	if t.Solo {
-		return len(t.Videos) > 0 && fileExists(filepath.Join(t.Videos[0].Dir.Local, t.Videos[0].Name+".strm"))
+		if len(t.Videos) > 0 {
+			v := t.Videos[0]
+			if fileExists(filepath.Join(v.Dir.Local, v.Name+".strm")) ||
+				vicetkLocalVideoExists(v.Dir.Local, v.Name) {
+				return true
+			}
+		}
+		return false
 	}
-	return localHasStrm(t.Dir.Local)
+	return localHasStrm(t.Dir.Local) || vicetkDirHasVideo(t.Dir.Local)
 }
 
 // localPath 片目在本地的位置：目录，平铺片目是它的 STRM（交给 Emby 探测时用，别把整个分类目录交出去）
@@ -779,7 +786,7 @@ func dateYear(d string) string {
 func movieNFONames(rows []model.SyncedFile) []string {
 	vs := make([]scrapeVideo, 0, len(rows))
 	for _, sf := range rows {
-		vs = append(vs, scrapeVideo{Name: strings.TrimSuffix(path.Base(sf.RelPath), ".strm")})
+		vs = append(vs, scrapeVideo{Name: vicetkBaseName(path.Base(sf.RelPath))})
 	}
 	return videoNFONames(vs)
 }

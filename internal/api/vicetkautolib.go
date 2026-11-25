@@ -174,18 +174,39 @@ func vicetkEnsureLibScheme(lib *model.Library, cats []string) error {
 // preview=true 只返回计划不执行。
 func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 	var req struct {
-		Cid     string `json:"cid"`
-		Account uint   `json:"account"`
+		Cid     string `json:"cid"`     // 115 cid（网盘模式）
+		Account uint   `json:"account"` // 115 账号（网盘模式）
 		Preview bool   `json:"preview"`
+		// LocalRoot VICETK: 本地目录模式（vicetklocal.go）——传容器内本地绝对路径（如 /media）
+		// 时扫本地文件树建 local 库；与 cid 二选一，同传时以 cid 为准
+		LocalRoot string `json:"local_root"`
+		// Kind VICETK: 本地模式建的库类型（local）；网盘模式固定 strm
+		MaxDepth int `json:"max_depth"` // 分类目录往下钻的层数上限（默认 3：库/分类/子分类）
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Cid) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择网盘目录"})
-		return
+	if req.MaxDepth < 2 {
+		req.MaxDepth = 3
 	}
-	plans, err := vicetkScanLibPlan(h, req.Account, req.Cid)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
-		return
+	var plans []vicetkLibPlan
+	isLocal := strings.TrimSpace(req.Cid) == "" && strings.TrimSpace(req.LocalRoot) != ""
+	if isLocal {
+		root := filepath.Join(mediaRoot(), strings.TrimPrefix(strings.TrimSpace(req.LocalRoot), mediaRoot()))
+		var err error
+		plans, err = vicetkScanPlanLocal(root, req.MaxDepth)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	} else {
+		if strings.TrimSpace(req.Cid) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请选择网盘目录或填本地目录"})
+			return
+		}
+		var err error
+		plans, err = vicetkScanLibPlan(h, req.Account, req.Cid)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
 	}
 	if len(plans) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "这个目录下没有子目录可建库"})
@@ -201,13 +222,17 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 	created, skipped := 0, 0
 	var problems []string
 	for _, p := range plans {
-		if existing := vicetkLibByCid(libs, p.Cid); existing != nil {
+		cid, kind := p.Cid, ""
+		if isLocal {
+			cid, kind = vicetkLocalLibCid(p.Name), vicetkLibKindLocal // local 库占位 cid（vicetklocal.go）
+		}
+		if existing := vicetkLibByCid(libs, cid); existing != nil {
 			skipped++
-			problems = append(problems, fmt.Sprintf("「%s」已存在（115 目录相同），跳过", p.Name))
+			problems = append(problems, fmt.Sprintf("「%s」已存在（目录相同），跳过", p.Name))
 			continue
 		}
 		l := model.Library{
-			Name: p.Name, Account: req.Account, Cid: p.Cid,
+			Name: p.Name, Account: req.Account, Cid: cid, Kind: kind,
 			Local: p.Name, Scrape: libScrapeAuto,
 			Sort: len(libs) + 1,
 			// 转存留空：全局统一待整理目录（vicetk.shared_pending）接管投递
@@ -216,9 +241,11 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 			problems = append(problems, fmt.Sprintf("「%s」建分类方案失败: %v", p.Name, err))
 			continue
 		}
-		if err := vicetkEnsureLocalMirror(p); err != nil {
-			problems = append(problems, fmt.Sprintf("「%s」本地目录创建失败: %v", p.Name, err))
-			continue
+		if !isLocal { // local 库目录本来就在磁盘上，不镜像
+			if err := vicetkEnsureLocalMirror(p); err != nil {
+				problems = append(problems, fmt.Sprintf("「%s」本地目录创建失败: %v", p.Name, err))
+				continue
+			}
 		}
 		libs = append(libs, l)
 		created++
@@ -226,6 +253,16 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 	if err := h.saveMediaLibs(libs); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	// VICETK: local 库建完顺手扫一遍入台账（海报墙/刮削立即可用，vicetklocal.go）
+	if isLocal {
+		for _, l := range libs {
+			if l.Kind == vicetkLibKindLocal {
+				if a, o, err := vicetkScanLocalLib(l); err == nil {
+					log.Printf("[VICETK本地库] ✓ 「%s」入台账：新增 %d、失效 %d", l.Name, a, o)
+				}
+			}
+		}
 	}
 	vicetkRefreshTypeLibMap(libs)
 

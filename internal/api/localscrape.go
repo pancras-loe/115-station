@@ -263,7 +263,7 @@ func ledgerScrapeTitle(tc *TmdbClient, e *ledgerTitleEntry, localRoot, libCid st
 	for _, sf := range scrapeDirVideoRows(e.Key) {
 		dir := path.Dir(sf.RelPath)
 		t.Videos = append(t.Videos, scrapeVideo{
-			Name: strings.TrimSuffix(path.Base(sf.RelPath), ".strm"),
+			Name: vicetkBaseName(path.Base(sf.RelPath)),
 			Dir:  metaDest{Local: filepath.Join(localRoot, filepath.FromSlash(dir)), CloudBase: libCid, CloudRel: cloudRel(dir)},
 		})
 	}
