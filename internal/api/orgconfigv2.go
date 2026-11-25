@@ -309,6 +309,7 @@ func (h *Handler) organizeRuns() (runs []orgRun, problems []string, err error) {
 		ops.suppress = true // 整理自产的网盘变更不该再被增量同步处理一遍
 		runs = append(runs, orgRun{lib: lib, cfg: cfg, ops: ops})
 	}
+	vicetkAppendSharedPending(runs) // VICETK: 统一待整理目录追加到首个 run（vicetkshared.go）
 	if msg := h.orphanStagingProblem(libs); msg != "" {
 		problems = append(problems, msg)
 	}

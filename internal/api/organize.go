@@ -105,6 +105,9 @@ type orgCtx struct {
 
 	// forced 人工确认/改指定时直接用这个条目，跳过 TMDB 识别（也就不会再停下来等确认）
 	forced *TmdbMedia
+	// mediaType VICETK: 本条目识别出的媒体类型（classify 时写入），共享待整理模式的
+	// 跨库路由用它查 vicetk.type_lib_map（vicetkshared.go）
+	mediaType string
 	// dupChoice 撞名的几份用户选了什么（fid → keep / drop / A..Z，见 orgdup.go）；确认时从记录上读
 	dupChoice map[string]string
 	// held fid → 它所在的待确认记录。顶层条目在整理开始时一次列完，
@@ -155,6 +158,8 @@ func (c *orgCtx) probeSessionFor(media *TmdbMedia) *probeSession {
 // sink 切过去、ctx.libAbs 换成那个库的路径。之后的 ensurePath / 洗版 / 落盘都用 libCid()。
 // 库认不出时返回错误，调用方要在任何网盘写之前停下
 func (c *orgCtx) classify(media *TmdbMedia) (string, error) {
+	// VICETK: 记录识别出的媒体类型，共享待整理模式的跨库路由要查映射表（vicetkshared.go）
+	c.mediaType = media.MediaType
 	// VICETK: 分类记忆 —— 同一部片整理过就沿用上次的库与分类，不走分类规则（organizememory.go）。
 	// 记忆失效或没整理过时照常走规则引擎；不做网盘探测，目标目录没了由 ensurePath 失败自然回退。
 	if mem := vicetkRecallCategoryMemory(media.TmdbID, media.MediaType); mem != nil {
@@ -198,6 +203,19 @@ func (c *orgCtx) pickLibByMemory(mem *vicetkMemoryResult) (cid string, bySource 
 
 // pickLib 选库：来源子目录 > 规则 library > 主库。bySource 表示是按来源定的（记进整理记录，重新整理沿用）
 func (c *orgCtx) pickLib(ruleVal string) (cid string, bySource bool, err error) {
+	// VICETK: 统一待整理模式 —— PinLib 时若开了共享待整理目录，按识别结果跨库分流
+	// （ruleVal 来自分类规则的 library 键；没有则查 vicetk.type_lib_map 媒体类型映射；
+	//   都没有才保持 PinLib 原行为）。见 vicetkshared.go。
+	if c.cfg.PinLib && vicetkSharedPendingEnabled() && c.cfg.Pending == vicetkSharedPendingCID() {
+		mediaType := "movie"
+		if c.mediaType != "" {
+			mediaType = c.mediaType
+		}
+		if routeVal, ok := vicetkRouteLibFor(c.cfg, mediaType, ruleVal); ok {
+			cid, err = c.ruleLib(routeVal)
+			return cid, false, err
+		}
+	}
 	if c.cfg.PinLib {
 		return c.cfg.Library, false, nil // 放进哪个库的转存文件夹就整理进哪个库（V2）
 	}

@@ -124,6 +124,16 @@ func (s *orgSink) useLib(cid string) {
 		cid = ""
 	}
 	s.cur = cid
+	// VICETK: 共享待整理的跨库分流 —— 切库时同步切 libID/acct，整理记录才不会
+	// 错记成首个库（vicetkshared.go）。按 cid 反查媒体库表；查不到保持原值。
+	if cid != "" {
+		for _, l := range loadLibraries() {
+			if l.Cid == cid {
+				s.libID, s.acct, s.libName, s.libResolved = l.ID, l.Account, l.Local, true
+				break
+			}
+		}
+	}
 }
 
 // curLib 当前条目的媒体库 cid（主库时是 libCid）
