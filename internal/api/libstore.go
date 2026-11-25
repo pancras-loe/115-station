@@ -122,14 +122,13 @@ func validateLibraries(libs []model.Library) error {
 			return fmt.Errorf("媒体库「%s」和「%s」选的是同一个 115 目录", l.Name, prev)
 		}
 		keys[k] = l.Name
-		if l.Local == "" {
-			return fmt.Errorf("媒体库「%s」没有本地目录", l.Name)
-		}
-		for _, seg := range strings.Split(l.Local, "/") {
-			if err := checkLibLocalName(seg); err != nil {
-				return fmt.Errorf("媒体库「%s」的本地目录：%v", l.Name, err)
+		if l.Local != "" {
+			for _, seg := range strings.Split(l.Local, "/") {
+				if err := checkLibLocalName(seg); err != nil {
+					return fmt.Errorf("媒体库「%s」的本地目录：%v", l.Name, err)
+				}
 			}
-		}
+		} // 空 = 跟随网盘目录名（VICETK，下面其余校验照常）
 		if l.Depth < 0 || l.Depth > libOptDepthMax {
 			return fmt.Errorf("媒体库「%s」的片目层级只能是 1–%d 层", l.Name, libOptDepthMax)
 		}

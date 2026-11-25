@@ -28,6 +28,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -53,6 +54,28 @@ func vicetkIsLocalLib(l model.Library) bool {
 func vicetkLocalFileID(rel string) string {
 	sum := sha1.Sum([]byte(rel))
 	return "local:" + hex.EncodeToString(sum[:])
+}
+
+// vicetkLocalNameOfLib 本地目录留空的库 → 推断网盘目录名做本地第一层。
+// 候选顺序：① PathCache（FileID=cid 的当前目录名，同步/建库时缓存过）
+// ② Library.Path（建库时记下的网盘显示路径）的最后一段。零 115 请求。
+func vicetkLocalNameOfLib(lib model.Library) string {
+	if model.DB == nil {
+		return ""
+	}
+	var pc model.PathCache
+	if err := model.DB.Where("file_id = ?", lib.Cid).First(&pc).Error; err == nil {
+		if pc.Name != "" {
+			return normLibLocal(pc.Name)
+		}
+		if pc.Path != "" {
+			return normLibLocal(path.Base(strings.TrimRight(pc.Path, "/")))
+		}
+	}
+	if p := strings.TrimSpace(lib.Path); strings.HasPrefix(p, "/") {
+		return normLibLocal(path.Base(strings.TrimRight(p, "/")))
+	}
+	return ""
 }
 
 // vicetkLocalVideoExists local 库的视频本体在不在（Name 不带扩展名，按所有视频扩展名试一遍）

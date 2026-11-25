@@ -77,14 +77,15 @@ const DEPTH_OPTS = [
   { label: '库 / 分类 / 子分类 / 片目', value: 3 },
 ]
 
-/** 选了目录、名称还空着：拿目录名当默认名称与本地目录 */
+/** 选了目录、名称还空着：拿目录名当默认名称；本地目录按 VICETK 约定留空 = 跟随网盘目录名 */
 watch(
   () => dir.value.path,
   (p) => {
     const base = (p || '').split('/').filter(Boolean).pop() || ''
     if (!base || /^\d+$/.test(base)) return
     if (!form.value.name.trim()) form.value.name = base
-    if (isNew.value && !form.value.local.trim()) form.value.local = base
+    // VICETK: 本地目录不再预填——留空即「网盘目录名直接成为本地第一层」
+    // （/ESrtm/电影 → /media/电影）。想自定义才手填。
   },
 )
 
@@ -160,13 +161,16 @@ async function submit() {
 
       <FieldRow
         label="本地目录"
-        required
-        :hint="localLocked ? '本地已经有同步的内容，不能再改' : localPreview ? `STRM 生成在 ${localPreview}` : ''"
-        tip="在本地媒体根下的位置，可以多级。几个账号的库想进 Emby 的同一个库，就把它们放在同一个上级下（/media/电影/主号、/media/电影/副号，Emby 的「电影」库指向 /media/电影）。"
+        :hint="localLocked
+          ? '本地已经有同步的内容，不能再改'
+          : localPreview
+            ? `STRM 生成在 ${localPreview}`
+            : `留空：网盘目录名直接成为本地目录（${view.media_root}/网盘目录名）`"
+        tip="VICETK：留空 = 映射路径下直接按网盘内的目录结构生成本地目录（如网盘 /ESrtm/电影/动作片 → 本地 /media/电影/动作片）。填了才用自定义名。"
       >
         <div class="local-row">
           <span class="root mono">{{ view.media_root }}/</span>
-          <HInput v-model="form.local" :disabled="localLocked" placeholder="如 电影 或 电影/主号" :input-attrs="{ 'aria-label': '本地目录' }" />
+          <HInput v-model="form.local" :disabled="localLocked" placeholder="留空 = 跟随网盘目录名，如 电影" :input-attrs="{ 'aria-label': '本地目录' }" />
         </div>
       </FieldRow>
 

@@ -233,7 +233,7 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 		}
 		l := model.Library{
 			Name: p.Name, Account: req.Account, Cid: cid, Kind: kind,
-			Local: p.Name, Scrape: libScrapeAuto,
+			Local: "", Scrape: libScrapeAuto, // VICETK: 留空 = 跟随网盘目录名（libDirName 解析）
 			Sort: len(libs) + 1,
 			// 转存留空：全局统一待整理目录（vicetk.shared_pending）接管投递
 		}

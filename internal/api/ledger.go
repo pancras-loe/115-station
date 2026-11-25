@@ -195,7 +195,14 @@ func layoutLibsOf(libs []model.Library, byScheme map[uint][]model.CategoryRule) 
 	for _, lib := range libs {
 		ll := layoutLib{local: normLibLocal(lib.Local), depth: lib.Depth}
 		if ll.local == "" {
-			continue
+			// VICETK: 本地目录留空的库（跟随网盘目录名模式）——用路径缓存里
+			// 记下的网盘目录名兜底（建库选目录时缓存过，零 115 请求；
+			// libLocalCands 同源）。缓存没有的极端情况跳过（与上游行为一致）
+			if n := vicetkLocalNameOfLib(lib); n != "" {
+				ll.local = n
+			} else {
+				continue
+			}
 		}
 		if ll.depth < 1 {
 			ll.depth = 1

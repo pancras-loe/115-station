@@ -117,3 +117,25 @@ func vicetkMkTree(t *testing.T, root string, tree map[string][]string) {
 		}
 	}
 }
+
+func TestVicetkLocalNameOfLib(t *testing.T) {
+	vicetkSharedTestDB(t)
+	// PathCache 命中：FileID=cid 的名字
+	model.DB.Create(&model.PathCache{FileID: "cid100", ParentID: "0", Name: "电影", Path: "/ESrtm/电影"})
+	if got := vicetkLocalNameOfLib(model.Library{Cid: "cid100"}); got != "电影" {
+		t.Errorf("PathCache 命中应得「电影」: %q", got)
+	}
+	// PathCache 没有 Name 只有 Path
+	model.DB.Create(&model.PathCache{FileID: "cid200", ParentID: "0", Path: "/ESrtm/动漫电影"})
+	if got := vicetkLocalNameOfLib(model.Library{Cid: "cid200"}); got != "动漫电影" {
+		t.Errorf("Path 取末段应得「动漫电影」: %q", got)
+	}
+	// 兜底：Library.Path 末段
+	if got := vicetkLocalNameOfLib(model.Library{Cid: "cid300", Path: "/ESrtm/中文电视剧"}); got != "中文电视剧" {
+		t.Errorf("Library.Path 兜底应得「中文电视剧」: %q", got)
+	}
+	// 都没有 → 空
+	if got := vicetkLocalNameOfLib(model.Library{Cid: "cid400"}); got != "" {
+		t.Errorf("无候选应返回空: %q", got)
+	}
+}
