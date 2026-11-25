@@ -183,6 +183,10 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 		// Kind VICETK: 本地模式建的库类型（local）；网盘模式固定 strm
 		MaxDepth int `json:"max_depth"` // 分类目录往下钻的层数上限（默认 3：库/分类/子分类）
 	}
+	if err := c.ShouldBindJSON(&req); err != nil && err.Error() != "EOF" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误：" + err.Error()})
+		return
+	}
 	if req.MaxDepth < 2 {
 		req.MaxDepth = 3
 	}
