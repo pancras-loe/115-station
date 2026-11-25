@@ -145,7 +145,11 @@ func validateLibraries(libs []model.Library) error {
 				continue
 			}
 			a, b := libs[i], libs[j]
-			if i < j && (libLocalContains(a.Local, b.Local) || libLocalContains(b.Local, a.Local)) {
+			// VICETK: 留空 = 运行时各自跟随网盘目录名（libDirName），网盘目录本身
+			// 不互相包含（上面 panPathContains 拦着），取出的本地名不会真重叠；
+			// 空 vs 空不是包含，空 vs 非空由非空那侧的名字决定——都不在这里比
+			if i < j && a.Local != "" && b.Local != "" &&
+				(libLocalContains(a.Local, b.Local) || libLocalContains(b.Local, a.Local)) {
 				return fmt.Errorf("媒体库「%s」（%s）和「%s」（%s）的本地目录互相包含：每个库要有自己单独的本地目录", a.Name, a.Local, b.Name, b.Local)
 			}
 			if a.Account != b.Account {
