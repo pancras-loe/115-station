@@ -148,9 +148,14 @@ func vicetkEnsureLibScheme(lib *model.Library, cats []string) error {
 	if len(cats) == 0 {
 		return nil // 不分类
 	}
+	// 方案名已存在（重跑 auto-import / 上轮半途而废的残留）：复用那份，别撞 UNIQUE
 	scheme := model.CategoryScheme{Name: lib.Name}
-	if err := model.DB.Create(&scheme).Error; err != nil {
+	if err := model.DB.Where("name = ?", lib.Name).FirstOrCreate(&scheme).Error; err != nil {
 		return err
+	}
+	// 挂到库上的那份要独享规则：复用残留时清掉旧规则重写（重跑场景规则可能已过时）
+	if scheme.ID > 0 {
+		model.DB.Where("scheme_id = ?", scheme.ID).Delete(&model.CategoryRule{})
 	}
 	for i, cat := range cats {
 		base := model.CategoryRule{
