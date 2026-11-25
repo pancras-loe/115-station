@@ -571,6 +571,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/scrape/config", h.ScrapeSaveConfig)
 		protected.GET("/scrape/emby-check", h.ScrapeEmbyCheck)
 		protected.GET("/emby/path-suggest", h.EmbyPathSuggest)
+		protected.GET("/emby/libraries-paths", h.VicetkEmbyLibrariesPaths) // VICETK: 拉取 Emby 媒体库路径（API 密钥）
+		protected.GET("/emby/local-paths", h.VicetkEmbyLocalPaths)         // VICETK: 本地目录树选择（vicetkembypath.go）
 		protected.POST("/emby/libraries/plan", h.EmbyLibPlan)
 		protected.POST("/emby/libraries/create", h.EmbyLibCreate)
 		protected.GET("/scrape/status", h.ScrapeStatus)
