@@ -26,7 +26,6 @@ import {
   Trash2,
   TriangleAlert,
   Tv,
-  Wand2,
 } from '@lucide/vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import HAlert from '@/components/hero/HAlert.vue'
@@ -35,7 +34,6 @@ import HSegmented from '@/components/hero/HSegmented.vue'
 import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
 import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
-import MediaLibAutoDialog from './MediaLibAutoDialog.vue' // VICETK: 自动建库
 import { libraryApi } from '@/api'
 import type { LibSyncStat, MediaLib, MediaLibsView } from '@/api/library'
 import { fullTime, relTime } from '@/utils/time'
@@ -48,7 +46,6 @@ const { message, dialog } = useFeedback()
 const editing = ref<MediaLib | null>(null)
 const dialogShow = ref(false)
 const batchShow = ref(false)
-const autoShow = ref(false) // VICETK: 自动建库弹窗
 const embyShow = ref(false)
 
 function apply(v: MediaLibsView) {
@@ -193,10 +190,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
 </script>
 
 <template>
-  <SectionCard
-    title="媒体库"
-    :hint="`每个库：115 目录 → 本地目录（都在本地媒体根 ${view?.media_root ?? '/media'} 下，环境变量 MEDIA_ROOT）；放进它的转存文件夹的内容整理进它`"
-  >
+  <SectionCard title="媒体库">
     <template #extra>
       <div v-if="view?.libs.length" class="extra">
         <HSegmented v-model="viewMode" :options="VIEWS" size="sm" aria-label="显示方式" />
@@ -205,10 +199,6 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
         </HButton>
         <HButton size="sm" variant="secondary" @click="batchShow = true"><FolderPlus :size="14" />批量添加</HButton>
         <HButton size="sm" variant="primary" @click="openNew"><Plus :size="14" />添加媒体库</HButton>
-      </div>
-      <!-- VICETK: 自动建库（选网盘目录一键导入） -->
-      <div v-else class="extra">
-        <HButton size="sm" variant="primary" @click="autoShow = true"><Wand2 :size="14" />从网盘目录自动建库</HButton>
       </div>
     </template>
 
@@ -237,7 +227,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
         </button>
         <p class="empty-alt">
           电影、剧集、动漫都在同一个目录下？
-          <button type="button" class="more" @click="batchShow = true">选上级目录批量添加</button>
+          <button type="button" class="more" @click="openNew">添加时勾「子目录自动建库」，一键全建</button>
         </p>
       </div>
 
@@ -364,7 +354,6 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
     <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
     <!-- VICETK: 网盘目录自动建库 -->
-    <MediaLibAutoDialog v-model:show="autoShow" @saved="reloadView" />
   </SectionCard>
 </template>
 
