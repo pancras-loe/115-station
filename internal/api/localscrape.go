@@ -731,6 +731,16 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			// 此前只进详细日志：任务显示完成，这部片其实只刮了一半
 			problems = append(problems, fmt.Sprintf("%s：刮削中途片目目录不见了（被整理挪走或删除），剩下的产物没写", t.Title))
 		}
+		// VICETK（对齐 ETK processed_log + refresh 闭环，vicetktransmark.go）：
+		// 本轮写入了元数据的片目 → 写「已翻译」标记（翻译开着才记，下次跳过 AI
+		// 角色翻译防重复烧 Token）+ 异步通知 Emby 刷新该条目（FullRefresh）。
+		if t.TmdbID > 0 && len(st.Wrote) > 0 {
+			if on, _ := vicetkPeopleRoleCfg(); on {
+				if vicetkMarkTranslated(t.TmdbID, t.Kind) {
+					go vicetkNotifyEmbyRefresh(t.TmdbID, t.Kind)
+				}
+			}
+		}
 		done = i + 1
 		time.Sleep(150 * time.Millisecond) // TMDB 限速保护
 	}

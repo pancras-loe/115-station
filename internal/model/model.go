@@ -464,6 +464,16 @@ type VicetkRoleMeta struct {
 	FetchedAt time.Time `json:"fetched_at"`
 }
 
+// VicetkTranslatedMark VICETK：片目级「已翻译」标记（api/vicetktransmark.go）。
+// NFO 带中文角色名落盘成功后写一条；再刮削时命中即跳过 AI 角色翻译（防重复烧 Token，
+// 对齐 ETK processed_log）。深度模式清空全表重翻。
+type VicetkTranslatedMark struct {
+	TmdbID    int       `json:"tmdb_id" gorm:"primaryKey;autoIncrement:false"`
+	MediaType string    `json:"media_type" gorm:"primaryKey;size:20"` // movie / tv
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // EmbyPersonMark 演职人员补全对 Emby 人物条目的记账（按 Emby 人物 id）。
 // TMDB 上没有头像 / 没有中文名 / 对不上号的人物很多，不记账的话每晚都要把它们重新问一遍。
 // 补全成功（头像、中文名都有了）即删行
@@ -853,6 +863,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&PersonMeta{},
 		&EmbyPersonMark{},
 		&VicetkRoleMeta{},
+		&VicetkTranslatedMark{},
 		&MetaFillMark{},
 		&ScrapeArtGap{},
 		&Subscription{},

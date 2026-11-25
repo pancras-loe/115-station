@@ -148,6 +148,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动监控上传引擎（开着上传的库：本地新产生的 NFO / 图片回传 115，libupload.go）
 	StartMonitorUploader(h)
+	vicetkMonitorStart() // VICETK: 实时监控目录引擎（vicetkmonitor.go，配置开了才真启动）
 
 	// 认证（账号由环境变量 AUTH_USER/AUTH_PASSWORD 提供或启动时自动生成，
 	// 网页注册已移除）
@@ -374,6 +375,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/media-libs/batch", h.CreateMediaLibsBatch)
 		protected.POST("/media-libs/auto-import", h.VicetkAutoImportMediaLibs) // VICETK: 网盘目录一键建库（vicetkautolib.go）
 		protected.POST("/media-libs/local-scan", h.VicetkScanLocalLibs)      // VICETK: 本地库扫描入台账（vicetklocal.go）
+		protected.GET("/vicetk/monitor", h.VicetkMonitorCfgGet)              // VICETK: 监控目录配置读（vicetkmonitor.go）
+		protected.POST("/vicetk/monitor", h.VicetkMonitorCfgSave)            // VICETK: 监控目录配置存 + 引擎重启
 		protected.PUT("/media-libs/:id", h.UpdateMediaLib)
 		protected.DELETE("/media-libs/:id", h.DeleteMediaLib)
 		protected.POST("/media-libs/notice/dismiss", h.DismissMediaLibNotice)
