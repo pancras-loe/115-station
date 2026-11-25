@@ -166,6 +166,14 @@ export interface PersonFillConfig {
   nfo_sync: boolean
   /** 全库扫描开头合并重复人物（同一个 TMDB 人物在 Emby 里有多个条目） */
   merge_dups: boolean
+  /** VICETK：角色名 AI 翻译开关（写 NFO 时把演员 Role 翻成中文） */
+  role_translate?: boolean
+  /** VICETK：角色名前缀（如「饰」，空 = 不加；动画/纪录自动用「配」） */
+  role_prefix?: string
+  /** VICETK：中文名 AI 翻译（TMDB 中文名为空时用大模型翻演员名） */
+  zh_name_ai?: boolean
+  /** VICETK：中文简介 AI 翻译（TMDB 中文简介为空时用大模型翻英文简介） */
+  zh_bio_ai?: boolean
 }
 export interface PersonFillInfo {
   config: PersonFillConfig

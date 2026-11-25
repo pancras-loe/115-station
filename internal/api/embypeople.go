@@ -71,6 +71,17 @@ type personFillCfg struct {
 	// MergeDups 全库扫描开头合并重复人物：同一个 TMDB 人物在 Emby 里有好几个条目（embypeoplemerge.go）。
 	// 默认关：要改写片目的演职人员表、删人物条目，用户看过预览再开
 	MergeDups bool `json:"merge_dups"`
+	// RoleTranslate VICETK（2026-11-26 需求）：演职人员 AI 翻译开关（与 中文名/中文简介
+	// 并列的第三列；开 = NFO 演员角色名走 AI 翻译，详见 roletranslate.go）
+	RoleTranslate bool `json:"role_translate"`
+	// RolePrefix VICETK：角色名前显示前缀（如「饰」；ETK _format_actor_role_for_emby 同款：
+	// 动画/纪录类型用「配」，其余用「饰」——若此处填了自定义值则统一用它）。空 = 不加前缀
+	RolePrefix string `json:"role_prefix"`
+	// ZhNameAI VICETK：中文名 AI 翻译——TMDB 中文名为空时用大模型把演员名翻成中文
+	// （AI 接口同「AI 增强识别」；不开则 TMDB 没有就不补）
+	ZhNameAI bool `json:"zh_name_ai"`
+	// ZhBioAI VICETK：中文简介 AI 翻译——TMDB 中文简介为空时用大模型翻译英文简介
+	ZhBioAI bool `json:"zh_bio_ai"`
 }
 
 const personFillSetting = "personfill"
@@ -79,6 +90,7 @@ func defaultPersonFillCfg() personFillCfg {
 	return personFillCfg{
 		Enabled: false, Cron: "30 3 * * *", Types: []string{"actor", "director", "writer"},
 		Image: true, ZhName: true, ZhBio: true, MaxCast: 20, MaxPerRun: 300, NFOSync: true,
+		RoleTranslate: false, RolePrefix: "",
 	}
 }
 

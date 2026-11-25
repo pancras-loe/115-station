@@ -202,8 +202,15 @@ func vicetkCacheRoles(batch []vicetkRoleNeed, _ string) {
 
 // applyVicetkZhRoles 挂钩入口：给 nfoActorsOf 的结果替换 Role 字段。
 // 开关关闭时原样返回，零开销。
+// VICETK（2026-11-26）：翻译开关与「饰/配」前缀移到演职人员配置（personfill）里
+// 独立控制——personFillCfg.RoleTranslate 开才翻、RolePrefix 非空才加前缀；
+// 全局 vicetk.role_translate 键保留兼容（personfill 未存过旧开关时回退它）。
 func applyVicetkZhRoles(actors []nfoActor) []nfoActor {
-	if len(actors) == 0 || !vicetkRoleTranslateEnabled() {
+	if len(actors) == 0 {
+		return actors
+	}
+	on, prefix := vicetkPeopleRoleCfg()
+	if !on {
 		return actors
 	}
 	needs := make([]vicetkRoleNeed, 0, len(actors))
@@ -223,7 +230,7 @@ func applyVicetkZhRoles(actors []nfoActor) []nfoActor {
 	changed := 0
 	for i := range actors {
 		if z, ok := zh[actors[i].Role]; ok && z != "" {
-			actors[i].Role = z
+			actors[i].Role = vicetkWithRolePrefix(z, prefix)
 			changed++
 		}
 	}
@@ -244,4 +251,50 @@ func uniqueInts(in []int) []int {
 		}
 	}
 	return out
+}
+
+// vicetkPeopleRoleCfg VICETK（2026-11-26）：读演职人员配置里的角色翻译开关与前缀。
+// 返回 (翻译开?, 前缀)。personfill Setting 里存了 role_translate 用它；没存过
+// （升级上来的旧库）回退全局 vicetk.role_translate 键，行为不突变。
+// 前缀为空 = 不加。读不到 h 时用全局单例（模型 DB + notifyConfigSource）。
+func vicetkPeopleRoleCfg() (bool, string) {
+	var c personFillCfg
+	if model.DB != nil {
+		if h := vicetkHandler(); h != nil {
+			c = h.loadPersonFillCfg()
+		}
+	}
+	if !c.RoleTranslate {
+		// 旧库回退：personfill 没存新字段时按全局开关走（明确关掉的不回退）
+		if !rawHasPersonfillRoleKey() && vicetkRoleTranslateEnabled() {
+			return true, c.RolePrefix
+		}
+		return false, ""
+	}
+	return true, strings.TrimSpace(c.RolePrefix)
+}
+
+// rawHasPersonfillRoleKey personfill Setting 的 JSON 里有没有 role_translate 键
+//（区分「没配置过」与「明确关掉」）
+func rawHasPersonfillRoleKey() bool {
+	if model.DB == nil {
+		return false
+	}
+	var row model.Setting
+	if err := model.DB.Select("value").Where("key = ?", personFillSetting).First(&row).Error; err != nil {
+		return false
+	}
+	return strings.Contains(row.Value, "role_translate")
+}
+
+// vicetkWithRolePrefix VICETK：给角色名加显示前缀（ETK _format_actor_role_for_emby 同款语义）。
+// prefix 非空统一用它；空格隔开（「饰 角色名」）。已经是中文的角色名直接加前缀；
+// role 为空或「演员/配音」这类通用占位不加。
+func vicetkWithRolePrefix(role, prefix string) string {
+	role = strings.TrimSpace(strings.TrimSpace(role))
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || role == "" || role == "演员" || role == "配音" {
+		return role
+	}
+	return prefix + " " + role
 }
