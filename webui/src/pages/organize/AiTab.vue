@@ -257,21 +257,19 @@ async function saveChecked() {
     <TestBanner :state="banner" />
     <div v-if="translateResult.length" class="tr-test">
       <p class="tr-title">翻译测试（附标准译法，对照判断模型翻译是否正确）：</p>
-      <div v-for="(r, i) in translateResult" :key="i" class="tr-row">
+      <div v-for="(r, i) in translateResult" :key="i" class="tr-item">
         <div class="tr-src">{{ r.src }}</div>
-        <div class="tr-arrow">→</div>
-        <div class="tr-dst" :class="r.exact && r.want && r.dst !== r.want ? 'tr-wrong' : ''">
-          {{ r.dst }}
-          <span v-if="r.exact && r.want" class="tr-badge" :class="r.dst === r.want ? 'tr-ok' : 'tr-bad'">
-            {{ r.dst === r.want ? '✓ 正确' : '✗ 译错' }}
+        <div class="tr-result">
+          <span class="tr-arrow">→</span>
+          <span class="tr-dst" :class="r.exact && r.want && r.dst !== r.want ? 'tr-wrong' : ''">
+            {{ r.dst || '（无输出）' }}
+            <span v-if="r.exact && r.want" class="tr-badge" :class="r.dst === r.want ? 'tr-ok' : 'tr-bad'">
+              {{ r.dst === r.want ? '✓ 正确' : '✗ 译错' }}
+            </span>
           </span>
         </div>
-      </div>
-      <div v-if="translateResult.some((r) => r.want && r.dst !== r.want)" class="tr-want">
-        <p class="tr-want-title">标准译法：</p>
-        <div v-for="(r, i) in translateResult.filter((x) => x.want)" :key="'w' + i" class="tr-want-row">
-          <span class="tr-want-src">{{ r.src }}</span>
-          <span class="tr-arrow">→</span>
+        <div v-if="r.want && r.dst !== r.want" class="tr-want-line">
+          <span class="tr-want-label">标准译法</span>
           <span class="tr-want-dst">{{ r.want }}</span>
         </div>
       </div>
@@ -318,18 +316,26 @@ async function saveChecked() {
   font-size: 12.5px;
   color: var(--muted);
 }
-.tr-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 4px 0;
-  font-size: 13px;
-  line-height: 1.6;
+.tr-item {
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--bd-1, #ccc);
+}
+.tr-item:last-child {
+  border-bottom: 0;
 }
 .tr-src {
   color: var(--muted);
-  flex-shrink: 0;
-  max-width: 45%;
+  font-size: 12.5px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.tr-result {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 13.5px;
+  line-height: 1.7;
 }
 .tr-arrow {
   color: var(--muted);
@@ -337,7 +343,9 @@ async function saveChecked() {
 }
 .tr-dst {
   font-weight: 600;
-  word-break: break-all;
+  word-break: break-word;
+  flex: 1;
+  min-width: 0;
 }
 .tr-dst.tr-wrong {
   color: #c0392b;
@@ -358,31 +366,23 @@ async function saveChecked() {
   background: #fdecea;
   color: #c0392b;
 }
-.tr-want {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--bd-1, #ccc);
-}
-.tr-want-title {
-  margin: 0 0 4px;
+.tr-want-line {
+  margin-top: 4px;
   font-size: 12px;
-  color: var(--muted);
+  line-height: 1.6;
+  word-break: break-word;
 }
-.tr-want-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 2px 0;
-  font-size: 12.5px;
-}
-.tr-want-src {
-  color: var(--muted);
-  flex-shrink: 0;
-  max-width: 40%;
+.tr-want-label {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  font-size: 11px;
+  color: #2e7d32;
+  background: #e8f5e9;
+  border-radius: 3px;
 }
 .tr-want-dst {
   color: #2e7d32;
   font-weight: 600;
-  word-break: break-all;
 }
 </style>

@@ -512,17 +512,18 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		endpoint = sentenceR.endpoint
 	}
 
-	// 两条任一失败 → 报错（带上真实请求地址）
-	if nameR.err != nil || sentenceR.err != nil {
-		err := nameR.err
-		if err == nil {
-			err = sentenceR.err
-		}
-		log.Printf("  ➜ [AI测试] ✗ 连接失败：%v", err)
-		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "endpoint": endpoint, "latency_ms": latency})
+	// 两条任一失败 → 报错（带上真实请求地址）。
+	// 人名成功、句子单独失败（超时/拒翻）时不算整体失败：仍返回人名结果 + 句子标注失败，
+	// 让前端至少展示一半结果，而不是整块空白。
+	if nameR.err != nil {
+		log.Printf("  ➜ [AI测试] ✗ 连接失败：%v", nameR.err)
+		c.JSON(http.StatusOK, gin.H{"ok": false, "error": nameR.err.Error(), "endpoint": nameR.endpoint, "latency_ms": latency})
 		return
 	}
 	log.Printf("  ➜ [AI测试] ✓ 连接成功（%dms）：%s → %s", latency, vicetkAiTestName, strings.TrimSpace(nameR.reply))
+	if sentenceR.err != nil {
+		log.Printf("  ➜ [AI测试] ○ 句子翻译失败（人名已成功）：%v", sentenceR.err)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"ok":              true,
 		"latency_ms":      latency,
