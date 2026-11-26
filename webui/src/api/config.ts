@@ -60,6 +60,9 @@ export interface AiTestResult extends TestResult {
 }
 export const testAi = (body: { url: string; key: string; model: string }) =>
   http.post<AiTestResult>('/config/test-ai', body)
+/** VICETK：按服务商 + KEY 拉模型名列表（OpenAI /models 协议） */
+export const listAiModels = (body: { provider: string; key: string; url: string }) =>
+  http.post<{ models?: string[] }>('/config/ai/models', body)
 
 export const testProxy = (url: string) => http.post<TestResult>('/proxy/test', { url })
 

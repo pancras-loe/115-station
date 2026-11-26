@@ -22,11 +22,47 @@ const { model, saving, save, reset } = useSetting('org-gpt', {
   url: 'https://api.deepseek.com',
   key: '',
   model: '',
+  /** VICETK：服务商预设 siliconflow / deepseek / openai_compat / 空=自定义 */
+  provider: '',
   /** AI 判定出来的结果：off 直接入库 / auto 按分数 / force 一律等人工确认 */
   confirm_mode: 'auto' as 'off' | 'auto' | 'force',
   /** auto 模式下的自动入库线（0-100） */
   min_score: 80,
 })
+
+/** VICETK：服务商预设（选即自动填 base_url，仍可手动改） */
+const PROVIDERS = [
+  { label: '硅基流动', value: 'siliconflow', url: 'https://api.siliconflow.cn/v1' },
+  { label: 'DeepSeek', value: 'deepseek', url: 'https://api.deepseek.com/v1' },
+  { label: 'OpenAI 兼容', value: 'openai_compat', url: 'https://api.openai.com/v1' },
+  { label: '自定义', value: '', url: '' },
+]
+function onProviderChange(p: string) {
+  model.value.provider = p
+  const preset = PROVIDERS.find((x) => x.value === p)
+  if (preset && preset.url) model.value.url = preset.url
+}
+
+/** VICETK：拉取模型列表（下拉选择） */
+const modelOptions = ref<string[]>([])
+const fetchingModels = ref(false)
+async function fetchModels() {
+  if (!model.value.key.trim()) {
+    message.warning('先填 API 密钥再获取模型')
+    return
+  }
+  fetchingModels.value = true
+  try {
+    const d = await configApi.listAiModels({ provider: model.value.provider, key: model.value.key, url: model.value.url })
+    modelOptions.value = d.models ?? []
+    if (!modelOptions.value.length) message.error('没拉到模型列表：检查密钥和服务商地址')
+    else message.success(`拉到 ${modelOptions.value.length} 个模型`)
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '拉取模型列表失败')
+  } finally {
+    fetchingModels.value = false
+  }
+}
 
 const CONFIRM_HINT: Record<string, string> = {
   off: 'AI 判定出来的结果和规则识别的一样，直接走后续整理，不停下来。',
@@ -150,6 +186,9 @@ async function saveChecked() {
     <FieldRow label="启用" tip="规则识别全部落空时的最后一环：先把原始文件名和所在目录交给大模型，让它说出片名、年份、类型和季集再搜 TMDB；还搜不中，就把 TMDB 搜到的几个候选交给它挑。接口按 OpenAI 协议调用：地址即各家文档里给的 base_url，后面追加 /chat/completions。关闭后整理流程完全不碰模型接口，下面填好的配置原样留着。开启时保存会先校验三项必填与接口连通性，通不过不落库。">
       <HSwitch v-model="model.enabled" />
     </FieldRow>
+    <FieldRow :required="model.enabled" :error="errorOf('url')" label="AI 服务商" tip="选服务商自动填好 base_url（仍可手动改）；「自定义」给 Ollama / vLLM 等任意 OpenAI 兼容接口用。">
+      <HSegmented v-model="model.provider" size="sm" :options="PROVIDERS" @update:model-value="(v) => onProviderChange(String(v))" />
+    </FieldRow>
     <FieldRow :required="model.enabled" :error="errorOf('url')" label="API 地址" tip="填各家文档给的 base_url：DeepSeek 是 https://api.deepseek.com，OpenAI 是 https://api.openai.com/v1（/v1 属于地址的一部分，这里不会替你猜）。填整条完整路径也认。">
       <HInput v-model="model.url" :status="errorOf('url') ? 'error' : undefined" placeholder="如 https://api.deepseek.com" />
     </FieldRow>
@@ -162,8 +201,14 @@ async function saveChecked() {
         placeholder="sk-xxx"
       />
     </FieldRow>
-    <FieldRow :required="model.enabled" :error="errorOf('model')" label="模型名称" tip="用于识别的模型名称，如 deepseek-flash、Qwen2.5-7B-Instruct 等。">
-      <HInput v-model="model.model" :status="errorOf('model') ? 'error' : undefined" placeholder="如 deepseek-flash" />
+    <FieldRow :required="model.enabled" :error="errorOf('model')" label="模型名称" tip="填密钥后点「获取模型」拉列表选择，也能直接手填（列表里没有的照样能填）。">
+      <div class="model-row">
+        <HInput v-model="model.model" :status="errorOf('model') ? 'error' : undefined" placeholder="如 deepseek-chat" :input-attrs="{ list: 'ai-model-list' }" />
+        <HButton variant="tertiary" :loading="fetchingModels" @click="fetchModels">获取模型</HButton>
+      </div>
+      <datalist id="ai-model-list">
+        <option v-for="m in modelOptions" :key="m" :value="m" />
+      </datalist>
     </FieldRow>
 
     <FieldRow
@@ -210,6 +255,15 @@ async function saveChecked() {
   font-size: 12.5px;
   line-height: 1.7;
   color: var(--muted);
+}
+/* VICETK：模型名输入 + 获取模型按钮 */
+.model-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.model-row :deep(.h-input) {
+  flex: 1;
 }
 .lead :deep(svg) {
   flex-shrink: 0;

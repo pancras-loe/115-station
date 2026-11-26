@@ -222,6 +222,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/config/setting", h.SaveSetting)
 		protected.GET("/config/secret", h.RevealSecret)
 		protected.POST("/config/test-ai", h.TestAIConnection)
+		protected.POST("/config/ai/models", h.ListAIModels)
 		protected.POST("/config/test-tmdb", h.TestTMDBConnection)
 
 		// Emby 连接测试

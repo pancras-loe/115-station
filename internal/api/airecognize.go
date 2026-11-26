@@ -37,6 +37,9 @@ type aiRecognizeCfg struct {
 	Key   string // 可空——本地 Ollama / vLLM 通常不校验
 	Model string
 
+	// Provider VICETK：服务商预设（siliconflow / deepseek / openai_compat / 空=自定义）
+	Provider string
+
 	// ConfirmMode AI 判定出来的结果要不要等人工确认（见 aiHoldReason）：
 	// off = 直接入库；auto = 分数低于 MinScore 才等确认；force = 一律等确认
 	ConfirmMode string
@@ -70,6 +73,7 @@ func loadAIRecognizeCfg() *aiRecognizeCfg {
 		URL         string `json:"url"`
 		Key         string `json:"key"`
 		Model       string `json:"model"`
+		Provider    string `json:"provider"` // VICETK: siliconflow / deepseek / openai_compat / 空
 		ConfirmMode string `json:"confirm_mode"`
 		MinScore    *int   `json:"min_score"` // 指针：区分「没填」（用默认 80）和「填了 0」
 	}
@@ -90,6 +94,7 @@ func loadAIRecognizeCfg() *aiRecognizeCfg {
 		return nil
 	}
 	out := &aiRecognizeCfg{URL: cfg.URL, Key: strings.TrimSpace(cfg.Key), Model: cfg.Model,
+		Provider: strings.TrimSpace(cfg.Provider),
 		ConfirmMode: cfg.ConfirmMode, MinScore: aiDefaultMinScore}
 	switch out.ConfirmMode {
 	case aiConfirmOff, aiConfirmAuto, aiConfirmForce:
@@ -485,4 +490,93 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		"endpoint":   endpoint,
 		"reply":      truncateStr(strings.TrimSpace(reply), 60),
 	})
+}
+
+// ---- VICETK：AI 服务商预设（2026-11-26）----
+
+// aiProviderBases 服务商 → base_url（含 /v1）。openai_compat 走用户自填 URL。
+var aiProviderBases = map[string]string{
+	"siliconflow": "https://api.siliconflow.cn/v1",
+	"deepseek":    "https://api.deepseek.com/v1",
+}
+
+// aiProviderBase 按服务商给 base_url（openai_compat / 空 = 用自填 url）
+func aiProviderBase(provider, fallbackURL string) string {
+	if b, ok := aiProviderBases[strings.TrimSpace(provider)]; ok {
+		return b
+	}
+	return strings.TrimSpace(fallbackURL)
+}
+
+// aiModelsEndpoint base_url → /models 端点（OpenAI 协议，各家兼容）
+func aiModelsEndpoint(base string) string {
+	u := aiParseBase(base)
+	if u == nil {
+		return ""
+	}
+	if !strings.HasSuffix(u.Path, "/models") {
+		u.Path += "/models"
+	}
+	return u.String()
+}
+
+// ListAIModels POST /config/ai/models：按服务商 + KEY 拉模型名列表（前端下拉选择）。
+// 返回 { models: ["..."] }；openai_compat / 未选服务商时用自填 url。
+func (h *Handler) ListAIModels(c *gin.Context) {
+	var req struct {
+		Provider string `json:"provider"`
+		Key      string `json:"key"`
+		URL      string `json:"url"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if strings.TrimSpace(req.Key) == settingMask {
+		req.Key = savedAIKey() // 密钥没改（还是掩码）时回填已存密钥
+	}
+	base := aiProviderBase(req.Provider, req.URL)
+	endpoint := aiModelsEndpoint(base)
+	if endpoint == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请先选择服务商或填写 API 地址"})
+		return
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	if pu := getProxyURL(); pu != "" {
+		if p, err := parseProxyURL(pu); err == nil {
+			client.Transport = &http.Transport{Proxy: p}
+		}
+	}
+	r, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "构造请求失败：" + err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Key) != "" {
+		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.Key))
+	}
+	resp, err := client.Do(r)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "拉取模型列表失败：" + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("拉取模型列表失败（HTTP %d）：%.200s", resp.StatusCode, body)})
+		return
+	}
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "模型列表响应不是预期格式：" + err.Error()})
+		return
+	}
+	models := make([]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		if m.ID != "" {
+			models = append(models, m.ID)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"models": models})
 }
