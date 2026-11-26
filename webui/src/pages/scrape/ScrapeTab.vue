@@ -64,11 +64,11 @@ onMounted(() => {
           label="NFO 元数据"
           tip="电影生成与视频同名的 NFO（口径与 Emby 自己刮削一致）；剧集生成 tvshow.nfo、season.nfo 与逐集同名 NFO。"
         >
-          <HSegmented v-model="cfg.write_nfo" :options="MAKE_SKIP" />
+          <HSegmented v-model="cfg.write_nfo" :options="MAKE_SKIP" class="seg-gen" />
         </FieldRow>
 
         <FieldRow label="图片海报" tip="海报、背景图、季海报与集剧照。">
-          <HSegmented v-model="cfg.write_images" :options="MAKE_SKIP" />
+          <HSegmented v-model="cfg.write_images" :options="MAKE_SKIP" class="seg-gen" />
         </FieldRow>
 
         <FieldRow label="覆盖模式" tip="只补缺失 = 已有的文件不动；强制覆盖 = 按 TMDB 重新生成一遍。">
@@ -311,5 +311,16 @@ onMounted(() => {
   .grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* VICETK：刮削内容里的「生成/跳过」选中态 —— 选中为 #F7893D 背景 + 黑字 */
+:deep(.seg-gen .h-seg-item[data-selected]) {
+  background: #f7893d;
+  color: #000;
+  border-color: #f7893d;
+}
+:deep(.seg-gen .h-seg-item[data-selected]:hover) {
+  background: #f7893d;
+  color: #000;
 }
 </style>
