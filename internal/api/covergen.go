@@ -75,6 +75,11 @@ type coverGenCfg struct {
 	ColorRatio  float64 `json:"color_ratio"`
 	UsePrimary  bool    `json:"use_primary"`
 	Advanced    string  `json:"advanced,omitempty"`
+	// VICETK（2026-11-26，ETK 媒体库封面并入）：数字角标 + 勾选忽略库
+	ShowCount   bool     `json:"show_item_count"`
+	BadgeStyle  string   `json:"badge_style"`      // badge 徽章 / ribbon 缎带
+	BadgeSize   float64  `json:"badge_size_ratio"` // 0.08–0.20
+	ExcludeLibs []string `json:"exclude_libraries"` // 勾选的忽略媒体库
 }
 
 func defaultCoverGenCfg() coverGenCfg {
@@ -85,9 +90,10 @@ func normalizeCoverGenCfg(c coverGenCfg) coverGenCfg {
 	if c.Cron == "" {
 		c.Cron = "0 0 * * *"
 	}
-	if !map[string]bool{"editorial_a": true, "editorial_b": true, "editorial_c": true, "editorial_d": true, "editorial_e": true, "editorial_f": true, "editorial_g": true, "editorial_h": true, "editorial_i": true}[c.Style] {
+	if !map[string]bool{"editorial_a": true, "editorial_b": true, "editorial_c": true, "editorial_d": true, "editorial_e": true, "editorial_f": true, "editorial_g": true, "editorial_h": true, "editorial_i": true, "vicetk_kaleido": true}[c.Style] {
 		c.Style = "editorial_c"
 	}
+	vicetkNormalizeCountCfg(&c) // VICETK: 数字角标 / 忽略库字段规整（老配置迁移）
 	if !map[string]bool{"added": true, "release": true, "title": true, "rating": true}[c.Strategy] {
 		c.Strategy = "added"
 	}
@@ -142,7 +148,17 @@ func coverLines(s string) map[string]bool {
 }
 
 func coverAllowed(name string, cfg coverGenCfg) bool {
-	include, exclude := coverLines(cfg.Include), coverLines(cfg.Blacklist)
+	include := coverLines(cfg.Include)
+	// VICETK: 勾选的忽略库（ETK exclude_libraries）优先；Blacklist 多行文本兼容保留
+	exclude := map[string]bool{}
+	for _, v := range cfg.ExcludeLibs {
+		if v = strings.TrimSpace(v); v != "" {
+			exclude[v] = true
+		}
+	}
+	for v := range coverLines(cfg.Blacklist) {
+		exclude[v] = true
+	}
 	return !exclude[name] && (len(include) == 0 || include[name])
 }
 
@@ -849,9 +865,9 @@ func coverBackground(cfg coverGenCfg, name string, posters []image.Image) color.
 	return color.RGBA{uint8(float64(base.R)*r + 20*(1-r)), uint8(float64(base.G)*r + 25*(1-r)), uint8(float64(base.B)*r + 32*(1-r)), 255}
 }
 
-func coverRender(cfg coverGenCfg, name string, posters []image.Image) ([]byte, error) {
+func coverRender(cfg coverGenCfg, name string, posters []image.Image, itemCount int) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, coverCompose(cfg, name, posters)); err != nil {
+	if err := png.Encode(&buf, coverCompose(cfg, name, posters, itemCount)); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -859,7 +875,7 @@ func coverRender(cfg coverGenCfg, name string, posters []image.Image) ([]byte, e
 
 // 半透明色一律用 color.NRGBA：color.RGBA 是预乘 alpha，写成 {255,255,255,205}
 // 这种「白色 80%」是非法值，合成出来文字带彩边、叠色发黑、沉浸背景的遮罩把海报整个盖死。
-func coverCompose(cfg coverGenCfg, name string, posters []image.Image) *image.RGBA {
+func coverCompose(cfg coverGenCfg, name string, posters []image.Image, coverItemCount int) *image.RGBA {
 	w, h := coverResolution(cfg.Resolution)
 	zh, en := coverTitle(name, cfg.Titles)
 	bg := coverBackground(cfg, name, posters)
@@ -870,6 +886,8 @@ func coverCompose(cfg coverGenCfg, name string, posters []image.Image) *image.RG
 		coverDesignA(img, zh, en, posters, bg)
 	case "editorial_b":
 		coverDesignB(img, zh, en, posters)
+	case "vicetk_kaleido": // VICETK: 幻彩叠影（ETK 单图1）
+		coverDesignKaleido(img, zh, en, posters)
 	case "editorial_d":
 		coverDesignD(img, zh, en, posters)
 	case "editorial_e":
@@ -885,13 +903,18 @@ func coverCompose(cfg coverGenCfg, name string, posters []image.Image) *image.RG
 	default:
 		coverDesignC(img, zh, en, posters, cfg.Blur)
 	}
+	// VICETK: 数字角标（ETK show_item_count）——开开关才画，底色取封面主色
+	if cfg.ShowCount && coverItemCount >= 0 {
+		base, has := vicetkCoverBase(img, posters)
+		vicetkDrawCount(img, coverItemCount, cfg.BadgeStyle, cfg.BadgeSize, base, has)
+	}
 	return img
 }
 
 func (h *Handler) coverRenderWith(style, name string, posters []image.Image) ([]byte, error) {
 	cfg := defaultCoverGenCfg()
 	cfg.Style = style
-	return coverRender(normalizeCoverGenCfg(cfg), name, posters)
+	return coverRender(normalizeCoverGenCfg(cfg), name, posters, -1)
 }
 
 func coverOutDir(dataDir string) string { return filepath.Join(dataDir, "library-covers") }
@@ -985,7 +1008,7 @@ func (h *Handler) runCoverGen() (int, []string, []string, error) {
 			skipped = append(skipped, lib.Name+"：没有可用海报")
 			continue
 		}
-		data, err := coverRender(cfg, lib.Name, imgs)
+		data, err := coverRender(cfg, lib.Name, imgs, len(lib.Items))
 		if err != nil {
 			skipped = append(skipped, lib.Name+"：渲染失败")
 			continue
@@ -1133,7 +1156,7 @@ func (h *Handler) CoverGenPreview(c *gin.Context) {
 //   - 「用真实海报预览」取某个库的真实海报，按弹窗里尚未保存的配置渲染。
 // 两者都用 JPEG 且锁 480p/720p：预览是给眼睛看构图和配色的，没必要传几 MB 的 1080p PNG。
 
-var coverSampleStyles = []string{"editorial_a", "editorial_b", "editorial_c", "editorial_d", "editorial_e", "editorial_f", "editorial_g", "editorial_h", "editorial_i"}
+var coverSampleStyles = []string{"editorial_a", "vicetk_kaleido", "editorial_c", "editorial_d", "editorial_e", "editorial_f", "editorial_g", "editorial_h", "editorial_i"}
 
 // coverDemoPosters 合成占位海报：竖向双色渐变 + 下方一条浅色「标题带」，
 // 颜色取自 coverPalette，保证几种样式里海报之间能分得开。
@@ -1229,7 +1252,7 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 		samples := gin.H{}
 		for _, style := range coverSampleStyles {
 			cfg.Style = style
-			u, err := coverJPEGDataURL(coverCompose(cfg, name, posters))
+			u, err := coverJPEGDataURL(coverCompose(cfg, name, posters, -1))
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "渲染失败"})
 				return
@@ -1265,7 +1288,7 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 	if cfg.Resolution == "1080p" {
 		cfg.Resolution = "720p"
 	}
-	u, err := coverJPEGDataURL(coverCompose(cfg, lib.Name, imgs))
+	u, err := coverJPEGDataURL(coverCompose(cfg, lib.Name, imgs, -1))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "渲染失败"})
 		return

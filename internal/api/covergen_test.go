@@ -166,7 +166,7 @@ func TestCoverNewStylesWithOnePoster(t *testing.T) {
 	for _, style := range []string{"editorial_d", "editorial_e"} {
 		cfg := defaultCoverGenCfg()
 		cfg.Style = style
-		im := coverCompose(cfg, "动漫电影", []image.Image{poster})
+		im := coverCompose(cfg, "动漫电影", []image.Image{poster}, -1)
 		points := []image.Point{{X: 300, Y: 350}}
 		if style == "editorial_e" {
 			points = []image.Point{{X: 120, Y: 350}, {X: 380, Y: 350}, {X: 640, Y: 350}, {X: 900, Y: 350}, {X: 1150, Y: 350}}
@@ -185,7 +185,7 @@ func TestCoverRotatedStylesWithOnePoster(t *testing.T) {
 	poster := fakePoster(color.RGBA{R: 210, G: 55, B: 40, A: 255})
 	cfg := defaultCoverGenCfg()
 	cfg.Style = "editorial_g"
-	im := coverCompose(cfg, "动漫电影", []image.Image{poster})
+	im := coverCompose(cfg, "动漫电影", []image.Image{poster}, -1)
 	if r, _, _, _ := im.At(880, 330).RGBA(); r>>8 < 150 {
 		t.Fatalf("拍立得主位没有画出海报：R=%d", r>>8)
 	}
@@ -195,7 +195,7 @@ func TestCoverRotatedStylesWithOnePoster(t *testing.T) {
 		}
 	}
 	cfg.Style = "editorial_f"
-	im = coverCompose(cfg, "动漫电影", []image.Image{poster})
+	im = coverCompose(cfg, "动漫电影", []image.Image{poster}, -1)
 	red := 0
 	for y := 40; y < 720; y += 40 {
 		if r, g, _, _ := im.At(1180, y).RGBA(); r>>8 > 120 && g>>8 < 80 {
@@ -211,7 +211,7 @@ func TestCoverRotatedStylesWithOnePoster(t *testing.T) {
 func TestCoverCoverflowWithOnePoster(t *testing.T) {
 	cfg := defaultCoverGenCfg()
 	cfg.Style = "editorial_i"
-	im := coverCompose(cfg, "动漫电影", []image.Image{fakePoster(color.RGBA{R: 210, G: 55, B: 40, A: 255})})
+	im := coverCompose(cfg, "动漫电影", []image.Image{fakePoster(color.RGBA{R: 210, G: 55, B: 40, A: 255})}, -1)
 	if r, _, _, _ := im.At(640, 360).RGBA(); r>>8 < 150 {
 		t.Fatalf("封面流中央没有画出海报：R=%d", r>>8)
 	}
@@ -279,7 +279,7 @@ func TestCoverSampleDemo(t *testing.T) {
 // C 的中央遮罩应保留海报颜色，边缘比中间更亮。
 func TestCoverOverlayAlpha(t *testing.T) {
 	cfg := normalizeCoverGenCfg(coverGenCfg{Style: "editorial_c", Blur: 0, Resolution: "480p"})
-	im := coverCompose(cfg, "电影", []image.Image{fakePoster(color.RGBA{255, 0, 0, 255})})
+	im := coverCompose(cfg, "电影", []image.Image{fakePoster(color.RGBA{255, 0, 0, 255})}, -1)
 	edgeR, _, edgeB, _ := im.At(10, 10).RGBA()
 	centerR, _, _, _ := im.At(427, 10).RGBA()
 	if edgeR <= centerR || edgeR>>8 < 150 || edgeB>>8 > 40 {

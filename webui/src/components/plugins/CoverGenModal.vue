@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import HColorInput from '@/components/hero/HColorInput.vue'
+import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HSlider from '@/components/hero/HSlider.vue'
+import HSwitch from '@/components/hero/HSwitch.vue'
 import HButton from '@/components/hero/HButton.vue'
 import HSpinner from '@/components/hero/HSpinner.vue'
 import HTabs from '@/components/hero/HTabs.vue'
-import HInput from '@/components/hero/HInput.vue'
 import HModal from '@/components/hero/HModal.vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import HPopconfirm from '@/components/hero/HPopconfirm.vue'
@@ -37,6 +38,11 @@ const DEFAULTS: CoverGenConfig = {
   blur: 36,
   color_ratio: 0.72,
   use_primary: true,
+  // VICETK（ETK 并入）：数字角标默认关（ETK 同款默认），徽章样式、12% 大小
+  show_item_count: false,
+  badge_style: 'badge',
+  badge_size_ratio: 0.12,
+  exclude_libraries: [],
 }
 
 const form = ref<CoverGenConfig>({ ...DEFAULTS })
@@ -46,14 +52,16 @@ const saving = ref(false)
 
 const STYLES = [
   { v: 'editorial_a', label: 'A · 电影档案馆', desc: '宋体标题 · 阶梯海报' },
-  { v: 'editorial_b', label: 'B · 美术馆画册', desc: '浅色海报底纹 · 四宫格' },
-  { v: 'editorial_c', label: 'C · 流媒体主视觉', desc: '四海报拼贴' },
-  { v: 'editorial_d', label: 'D · 主海报标题栏', desc: '单张主视觉 · 深蓝标题' },
-  { v: 'editorial_e', label: 'E · 胶片序列', desc: '五格画面 · 胶片齿孔' },
-  { v: 'editorial_f', label: 'F · 倾斜海报墙', desc: '错位海报墙 · 左侧标题' },
-  { v: 'editorial_g', label: 'G · 拍立得', desc: '散落相片 · 模糊背景' },
-  { v: 'editorial_h', label: 'H · 大字海报', desc: '巨型标题压图 · 竖排英文' },
-  { v: 'editorial_i', label: 'I · 封面流', desc: '居中放大 · 地面倒影' },
+  // VICETK: 幻彩叠影（ETK 单图1），排 B；原 B 起顺延
+  { v: 'vicetk_kaleido', label: 'B · 幻彩叠影', desc: '单图主视觉 · 马卡龙叠影（ETK 单图1）' },
+  { v: 'editorial_b', label: 'C · 美术馆画册', desc: '浅色海报底纹 · 四宫格' },
+  { v: 'editorial_c', label: 'D · 流媒体主视觉', desc: '四海报拼贴' },
+  { v: 'editorial_d', label: 'E · 主海报标题栏', desc: '单张主视觉 · 深蓝标题' },
+  { v: 'editorial_e', label: 'F · 胶片序列', desc: '五格画面 · 胶片齿孔' },
+  { v: 'editorial_f', label: 'G · 倾斜海报墙', desc: '错位海报墙 · 左侧标题' },
+  { v: 'editorial_g', label: 'H · 拍立得', desc: '散落相片 · 模糊背景' },
+  { v: 'editorial_h', label: 'I · 大字海报', desc: '巨型标题压图 · 竖排英文' },
+  { v: 'editorial_i', label: 'J · 封面流', desc: '居中放大 · 地面倒影' },
 ]
 
 const STRATEGIES = [
@@ -79,6 +87,13 @@ const liveOn = ref(false)
 const liveImage = ref('')
 const liveLib = ref<string | null>(null)
 const liveLibs = ref<string[]>([])
+
+/** VICETK（ETK 并入）：勾选忽略的库（exclude_libraries） */
+function toggleExcludeLib(lib: string, on: boolean) {
+  const cur = form.value.exclude_libraries ?? []
+  form.value.exclude_libraries = on ? [...cur, lib] : cur.filter((x) => x !== lib)
+}
+const activeLibs = computed(() => liveLibs.value.filter((l) => !(form.value.exclude_libraries ?? []).includes(l)))
 const liveLoading = ref(false)
 const liveErr = ref('')
 
@@ -271,6 +286,30 @@ defineExpose({ loadCovers })
                 <HSlider v-model="form.blur" :min="0" :max="95" :step="1" aria-label="遮罩浓度" />
                 <div class="knob-hint">越大海报越暗、标题越清楚</div>
               </div>
+              <!-- VICETK（ETK 媒体库封面并入）：数字角标 -->
+              <div class="knob">
+                <label class="count-toggle">
+                  <HSwitch v-model="form.show_item_count" aria-label="显示媒体数量" />
+                  <span>显示媒体数量</span>
+                </label>
+              </div>
+              <template v-if="form.show_item_count">
+                <div class="knob">
+                  <div class="knob-label">数字样式</div>
+                  <HSegmented
+                    :model-value="form.badge_style || 'badge'"
+                    :options="[{ label: '徽章', value: 'badge' }, { label: '缎带', value: 'ribbon' }]"
+                    size="sm"
+                    @update:model-value="(v) => (form.badge_style = String(v))"
+                  />
+                </div>
+                <div class="knob">
+                  <div class="knob-label">
+                    数字大小 <span class="knob-val">{{ Math.round((form.badge_size_ratio ?? 0.12) * 100) }}%</span>
+                  </div>
+                  <HSlider v-model="form.badge_size_ratio" :min="0.08" :max="0.20" :step="0.01" aria-label="数字大小" />
+                </div>
+              </template>
             </div>
           </div>
 
@@ -295,16 +334,22 @@ defineExpose({ loadCovers })
 </template>
 <template v-if="tab === 'title'">
         <div class="pane">
-          <FieldRow label="标题映射" wide hint="每行：媒体库名=中文标题|英文副标题。没写的库用库名，英文按库名自动推断。">
-            <HInput v-model="form.titles" placeholder="电影=电影|MOVIES&#10;华语剧集=国产剧|CHINESE DRAMA" :rows="6" />
+          <!-- VICETK（ETK 并入）：标题映射/仅生成/排除 三个文本框移除，改 ETK
+               「选择要【忽略】的媒体库」勾选框；标题自动生成（中文=库名，英文后端推断） -->
+          <FieldRow label="选择要【忽略】的媒体库" wide hint="勾选的库不生成封面；不勾 = 全部生成。标题自动按库名生成（中文 = 库名，英文自动推断）。">
+            <div class="lib-checks">
+              <label v-for="lib in liveLibs" :key="lib" class="lib-check">
+                <HCheckbox
+                  :model-value="(form.exclude_libraries ?? []).includes(lib)"
+                  :aria-label="`忽略 ${lib}`"
+                  @update:model-value="(v: boolean) => toggleExcludeLib(lib, Boolean(v))"
+                />
+                <span>{{ lib }}</span>
+              </label>
+              <p v-if="!liveLibs.length" class="muted">还没读到媒体库列表（先配置 Emby 或等库同步）。</p>
+            </div>
           </FieldRow>
-          <FieldRow label="仅生成这些库" wide hint="一行一个；留空表示全部媒体库。">
-            <HInput v-model="form.include" :rows="3" />
-          </FieldRow>
-          <FieldRow label="排除这些库" wide hint="一行一个 Emby 库名；未配置 Emby 时填写本地分类名。">
-            <HInput v-model="form.blacklist" :rows="3" />
-          </FieldRow>
-          <p v-if="liveLibs.length" class="muted libs">当前会生成：{{ liveLibs.join('、') }}</p>
+          <p class="muted libs">将生成：{{ activeLibs.join('、') || '（无）' }}</p>
         </div>
 </template>
 <template v-if="tab === 'run'">
@@ -462,6 +507,28 @@ defineExpose({ loadCovers })
   margin-bottom: 6px;
   font-size: 12.5px;
   color: var(--c-text-2);
+}
+/* VICETK（ETK 并入）：数字角标开关行 + 忽略库勾选列表 */
+.count-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--c-text-1);
+  cursor: pointer;
+}
+.lib-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  padding: 4px 0;
+}
+.lib-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  cursor: pointer;
 }
 .knob-val {
   color: var(--c-text-3);

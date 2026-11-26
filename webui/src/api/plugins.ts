@@ -126,6 +126,14 @@ export interface CoverGenConfig {
   blur: number
   color_ratio: number
   use_primary: boolean
+  /** VICETK（ETK 并入）：显示媒体数量角标 */
+  show_item_count?: boolean
+  /** 角标样式：badge 徽章 / ribbon 缎带 */
+  badge_style?: string
+  /** 数字大小 0.08–0.20 */
+  badge_size_ratio?: number
+  /** 勾选忽略的媒体库（ETK exclude_libraries） */
+  exclude_libraries?: string[]
 }
 
 export const coverGenConfig = () => http.get<{ data?: Partial<CoverGenConfig> }>('/covergen/config')
