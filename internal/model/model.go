@@ -474,6 +474,16 @@ type VicetkTranslatedMark struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// VicetkTextMeta VICETK：通用 AI 文本翻译缓存（api/vicetkpeopleai.go）。
+// Kind = name（人名）/ bio（简介）；Src 原文，Zh 中文，FetchedAt 退避。
+// TMDB 缺中文名/简介时（zh_name_ai / zh_bio_ai 开关）用，命中即不调 AI。
+type VicetkTextMeta struct {
+	Kind      string    `json:"kind" gorm:"primaryKey;size:20"`
+	Src       string    `json:"src" gorm:"primaryKey;size:500"`
+	Zh        string    `json:"zh" gorm:"size:500"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
 // EmbyPersonMark 演职人员补全对 Emby 人物条目的记账（按 Emby 人物 id）。
 // TMDB 上没有头像 / 没有中文名 / 对不上号的人物很多，不记账的话每晚都要把它们重新问一遍。
 // 补全成功（头像、中文名都有了）即删行
@@ -864,6 +874,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&EmbyPersonMark{},
 		&VicetkRoleMeta{},
 		&VicetkTranslatedMark{},
+		&VicetkTextMeta{},
 		&MetaFillMark{},
 		&ScrapeArtGap{},
 		&Subscription{},

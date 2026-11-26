@@ -873,6 +873,19 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 			meta.ProfilePath = prof
 		}
 	}
+	// VICETK（zh_name_ai / zh_bio_ai 开关）：TMDB 缺中文名/简介时用 AI 翻译兜底。
+	// 翻出来回填 meta，planPerson 自然走「有新中文名/简介」分支；翻不出保持原状。
+	if r.cfg.ZhNameAI && !hasHan(name) && meta.ZhName == "" {
+		if zh := vicetkAiText("name", name); zh != "" {
+			meta.ZhName = zh
+		}
+	}
+	if r.cfg.ZhBioAI && !hasHan(item.str("Overview")) && meta.ZhBio == "" {
+		if zh := vicetkAiText("bio", item.str("Overview")); zh != "" {
+			meta.ZhBio = zh
+		}
+	}
+
 	plan := planPerson(r.cfg, name, item.str("Overview"), hasImage, hasTmdbID, meta, taken)
 
 	if plan.uploadImage {

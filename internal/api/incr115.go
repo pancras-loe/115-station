@@ -306,8 +306,11 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		Existing  string `json:"existing"`
 		Redundant string `json:"redundant"`
 	}
-	if err := json.Unmarshal([]byte(d.setting("org-basic")), &orgCfgRaw); err != nil {
-		lg.infof("○ 整理配置解析失败（使用默认值）: %v", err)
+	// 空配置（还没进过自动整理页保存）直接走默认值，别拿空串喂 Unmarshal 刷「unexpected end of JSON input」
+	if raw := d.setting("org-basic"); strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &orgCfgRaw); err != nil {
+			lg.infof("○ 整理配置解析失败（使用默认值）: %v", err)
+		}
 	}
 	var shareCfgRaw struct {
 		Folder string `json:"folder"`
