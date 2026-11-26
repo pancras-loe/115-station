@@ -51,7 +51,7 @@ func vicetkClearTranslatedMarks() {
 		return
 	}
 	model.DB.Where("1 = 1").Delete(&model.VicetkTranslatedMark{})
-	log.Printf("[VICETK翻译] ✓ 已清空全部已翻译标记（下次刮削全量重翻）")
+	log.Printf("  ➜ [角色名翻译] 已清空全部已翻译标记（下次刮削全量重翻）")
 }
 
 // vicetkNotifyEmbyRefresh NFO 翻译写盘后通知 Emby 刷新这一部。
@@ -67,11 +67,11 @@ func vicetkNotifyEmbyRefresh(tmdbID int, mediaType string) {
 	}
 	itemID := vicetkEmbyItemOfTmdb(cfg, tmdbID, mediaType)
 	if itemID == "" {
-		log.Printf("[VICETK翻译] ○ tmdb=%d 不在 Emby 里（或对不上号），跳过刷新", tmdbID)
+		log.Printf("  ➜ [角色名翻译] tmdb=%d 不在 Emby 里（或对不上号），跳过 Emby 刷新", tmdbID)
 		return
 	}
 	if embyRefreshItem(cfg, itemID) {
-		log.Printf("[VICETK翻译] ✓ tmdb=%d（%s）已通知 Emby 刷新（FullRefresh）", tmdbID, mediaType)
+		log.Printf("  ➜ [角色名翻译] tmdb=%d（%s）已通知 Emby 刷新（FullRefresh）", tmdbID, mediaType)
 	}
 }
 
