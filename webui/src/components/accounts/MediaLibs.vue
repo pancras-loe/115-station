@@ -240,7 +240,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <span class="tag" :class="{ 'tag-on': l.organize }">{{ l.organize ? '本站整理' : '只同步' }}</span>
             </div>
             <div class="row-route">
-              <span class="row-path" :title="`115：${l.path || `cid ${l.cid}`}`"><Cloud :size="13" />{{ l.path || `cid ${l.cid}` }}</span>
+              <span class="row-path" :title="`网盘：${l.path || `cid ${l.cid}`}`"><Cloud :size="13" />{{ l.path || `cid ${l.cid}` }}</span>
               <ArrowRight :size="13" class="route-arrow" />
               <code class="row-path" :title="`本地：${l.local_abs}`"><HardDrive :size="13" />{{ l.local_abs }}</code>
             </div>
@@ -284,7 +284,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
           <!-- 一个库最要紧的是这条映射：115 哪个目录 → 本地哪个目录 -->
           <div class="route">
             <div class="end">
-              <span class="end-label"><Cloud :size="12" />115</span>
+              <span class="end-label"><Cloud :size="12" />网盘</span>
               <span class="end-path" :title="l.path || `cid ${l.cid}`">{{ l.path || `cid ${l.cid}` }}</span>
             </div>
             <ArrowRight :size="15" class="route-arrow" />

@@ -129,8 +129,14 @@ func (h *Handler) mediaLibsNow() mediaLibsView {
 	used := map[uint][]string{}
 	stats := parseLibSyncStats(h.getSettingValue(libSyncStatsKey))
 	for _, l := range libs {
+		// VICETK: 本地目录留空的库（跟随网盘目录名）——LocalAbs 直接给解析后的
+		// 实际目录（/media/电影），界面上 [☁]/ESrtm/电影 → [💾]/media/电影 一眼看懂
+		local := l.Local
+		if local == "" {
+			local = vicetkLocalNameOfLib(l) // PathCache/网盘路径末段，零 115 请求
+		}
 		mv := mediaLibView{ID: l.ID, Name: l.Name, Account: l.Account, AccountName: acctName[l.Account], Cid: l.Cid, Path: l.Path,
-			Local: l.Local, LocalAbs: root + "/" + normLibLocal(l.Local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,
+			Local: l.Local, LocalAbs: root + "/" + normLibLocal(local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,
 			SchemeID: l.SchemeID, SchemeName: schemeName(l.SchemeID), Depth: l.Depth, Scrape: l.Scrape, Upload: l.Upload,
 			LocalLocked: ledgerHasLib(l.Local), Organize: l.StagingCid != ""}
 		if mv.AccountName == "" {
