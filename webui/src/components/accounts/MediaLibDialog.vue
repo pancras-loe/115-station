@@ -9,7 +9,7 @@
  * 跟随网盘目录名），原「从网盘目录自动建库」独立弹窗移除（功能重复）。
  */
 import { computed, ref, watch } from 'vue'
-import { Wand2 } from '@lucide/vue'
+import { Wand2, FolderOpen } from '@lucide/vue'
 import HButton from '@/components/hero/HButton.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HModal from '@/components/hero/HModal.vue'
@@ -19,6 +19,7 @@ import HAlert from '@/components/hero/HAlert.vue'
 import HSelect from '@/components/hero/HSelect.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import Cid115Input, { type CidValue } from '@/components/Cid115Input.vue'
+import DirPickerModal from '@/components/DirPickerModal.vue' // VICETK: 本地目录树选择（local 模式）
 import { libraryApi } from '@/api'
 import { http } from '@/api/client'
 import type { MediaLib, MediaLibReq, MediaLibsView } from '@/api/library'
@@ -113,6 +114,25 @@ function setAccount(v: number) {
   // 换了账号：目录都是那个账号里的，原来选的作废
   dir.value = { cid: '', path: '' }
   staging.value = { cid: '', path: '' }
+}
+
+/** VICETK: 本地目录树选择器（DirPickerModal local 模式，与选择 115 目录同款） */
+const localPickerShow = ref(false)
+const localPickerInitial = computed(() => {
+  const root = (props.view.media_root || '/media').replace(/\/+$/, '')
+  const l = form.value.local.trim().replace(/^\/+|\/+$/g, '')
+  return l ? `${root}/${l}` : root
+})
+function onPickLocalDir(v: { path: string }) {
+  const root = (props.view.media_root || '/media').replace(/\/+$/, '')
+  let p = (v.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  // 剥掉媒体根前缀存相对路径（表单口径）；不在根下时原样存（后端 stripMediaRoot 再兜一道）
+  if (p === root) {
+    p = ''
+  } else if (p.startsWith(root + '/')) {
+    p = p.slice(root.length + 1)
+  }
+  form.value.local = p
 }
 
 const localPreview = computed(() => {
@@ -266,13 +286,25 @@ async function scanAutoPreview() {
           : localPreview
             ? `STRM 生成在 ${localPreview}`
             : `留空：网盘目录名直接成为本地目录（${view.media_root}/网盘目录名）`"
-        tip="VICETK：留空 = 映射路径下直接按网盘内的目录结构生成本地目录（如网盘 /ESrtm/电影/动作片 → 本地 /media/电影/动作片）。填了才用自定义名。"
+        tip="VICETK：留空 = 映射路径下直接按网盘内的目录结构生成本地目录（如网盘 /ESrtm/电影/动作片 → 本地 /media/电影/动作片）。填了才用自定义名；点「选择目录」在本地目录树里点选。"
       >
         <div class="local-row">
           <span class="root mono">{{ view.media_root }}/</span>
           <HInput v-model="form.local" :disabled="localLocked" placeholder="留空 = 跟随网盘目录名，如 电影" :input-attrs="{ 'aria-label': '本地目录' }" />
+          <HButton v-if="!localLocked" variant="tertiary" class="pick-btn" aria-label="选择本地目录" @click="localPickerShow = true">
+            <template #icon><FolderOpen :size="14" /></template>
+            <span class="pick-label">选择目录</span>
+          </HButton>
         </div>
       </FieldRow>
+
+      <!-- VICETK: 本地目录树选择（与「选择 115 目录」同款 DirPickerModal，local 模式） -->
+      <DirPickerModal
+        v-model:show="localPickerShow"
+        mode="local"
+        :initial="localPickerInitial"
+        @pick="onPickLocalDir"
+      />
 
       <FieldRow
         label="转存/待整理文件夹"
@@ -381,5 +413,18 @@ async function scanAutoPreview() {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 13px;
+}
+/* VICETK: 选择目录胶囊按钮（LocalPathInput 同款，手机上只留图标） */
+.local-row .pick-btn {
+  flex: none;
+}
+@media (max-width: 720px) {
+  .local-row .pick-label {
+    display: none;
+  }
+  .local-row .pick-btn {
+    width: 40px;
+    padding: 0;
+  }
 }
 </style>
