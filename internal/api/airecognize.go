@@ -482,6 +482,7 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		req.Key = savedAIKey()
 	}
 	cfg := aiRecognizeCfg{URL: req.URL, Key: strings.TrimSpace(req.Key), Model: strings.TrimSpace(req.Model)}
+	log.Printf("  ➜ [AI测试] 收到连接测试：model=%s url=%s key=%s", cfg.Model, cfg.URL, vicetkKeyPreview(cfg.Key))
 
 	start := time.Now()
 	// 人名翻译
@@ -501,9 +502,11 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		if err == nil {
 			err = sentenceErr
 		}
+		log.Printf("  ➜ [AI测试] ✗ 连接失败：%v", err)
 		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "endpoint": endpoint, "latency_ms": latency})
 		return
 	}
+	log.Printf("  ➜ [AI测试] ✓ 连接成功（%dms）：%s → %s", latency, vicetkAiTestName, strings.TrimSpace(nameResult))
 	c.JSON(http.StatusOK, gin.H{
 		"ok":             true,
 		"latency_ms":     latency,
@@ -513,6 +516,17 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		"sentence":       vicetkAiTestSentence,
 		"sentence_result": truncateStr(strings.TrimSpace(sentenceResult), 200),
 	})
+}
+
+// vicetkKeyPreview 密钥预览（前 6 位 + 长度，不落日志明文）
+func vicetkKeyPreview(k string) string {
+	if k == "" {
+		return "（空）"
+	}
+	if len(k) <= 6 {
+		return "长度" + fmt.Sprint(len(k))
+	}
+	return k[:6] + "…(len " + fmt.Sprint(len(k)) + ")"
 }
 
 // vicetkTestTranslate 发一条翻译请求，返回译文 + 实际请求地址 + 错误
@@ -574,6 +588,7 @@ func (h *Handler) ListAIModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请先选择服务商或填写 API 地址"})
 		return
 	}
+	log.Printf("  ➜ [AI模型] 拉取模型列表：provider=%s endpoint=%s key=%s", req.Provider, endpoint, vicetkKeyPreview(req.Key))
 	client := &http.Client{Timeout: 20 * time.Second}
 	if pu := getProxyURL(); pu != "" {
 		if p, err := parseProxyURL(pu); err == nil {
@@ -596,6 +611,7 @@ func (h *Handler) ListAIModels(c *gin.Context) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode != http.StatusOK {
+		log.Printf("  ➜ [AI模型] ✗ 拉取失败（HTTP %d）：%.160s", resp.StatusCode, body)
 		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("拉取模型列表失败（HTTP %d）：%.200s", resp.StatusCode, body)})
 		return
 	}
@@ -614,5 +630,6 @@ func (h *Handler) ListAIModels(c *gin.Context) {
 			models = append(models, m.ID)
 		}
 	}
+	log.Printf("  ➜ [AI模型] ✓ 拉到 %d 个模型", len(models))
 	c.JSON(http.StatusOK, gin.H{"models": models})
 }
