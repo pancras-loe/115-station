@@ -7,7 +7,7 @@
  * 与「监控上传」（NFO 回传 115）职责不同、共存。
  */
 import { computed, onMounted, ref } from 'vue'
-import { FolderPlus, Trash2, Video } from '@lucide/vue'
+import { FolderPlus, Trash2, Video, ChevronLeft, Check } from '@lucide/vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import HButton from '@/components/hero/HButton.vue'
@@ -24,17 +24,27 @@ interface MonitorCfg {
   paths: string[]
   extensions: string[]
 }
+interface DirItem {
+  name: string
+  path: string
+  empty: boolean
+}
 
 const cfg = ref<MonitorCfg>({ enabled: false, paths: [], extensions: [] })
 const running = ref(false)
 const mediaRoot = ref('/media')
 const loading = ref(true)
 const saving = ref(false)
-const newPath = ref('')
 const newExt = ref('')
 
 const banner = ref<BannerState | null>(null)
 const savedJson = ref('')
+
+/** 目录选择器（browse 模式）：sub 为空列根层 */
+const treeShow = ref(false)
+const treeSub = ref('')
+const treeDirs = ref<DirItem[]>([])
+const treeLoading = ref(false)
 
 const dirty = computed(() => !!savedJson.value && JSON.stringify(cfg.value) !== savedJson.value)
 const extsText = computed(() => (cfg.value.extensions.length ? cfg.value.extensions.join(' ') : '（默认视频全家桶）'))
@@ -56,21 +66,42 @@ async function load() {
 }
 onMounted(load)
 
-function addPath() {
-  const p = newPath.value.trim()
-  if (!p) return
-  if (!p.startsWith('/')) {
-    banner.value = { status: 'err', title: '路径要填容器内绝对路径（以 / 开头）' }
-    return
+/** 打开目录选择器（复用 vicetkLocalPaths：mediaRoot 下的目录树） */
+async function openTree(sub = '') {
+  treeLoading.value = true
+  treeShow.value = true
+  try {
+    const d = await http.get<{ root: string; sub: string; dirs: DirItem[] }>('/emby/local-paths', {
+      params: sub ? { sub } : {},
+    })
+    treeSub.value = d.sub
+    treeDirs.value = d.dirs
+    mediaRoot.value = d.root
+  } catch (e) {
+    toastError(e, '读目录失败')
+    treeShow.value = false
+  } finally {
+    treeLoading.value = false
   }
-  if (cfg.value.paths.includes(p)) {
+}
+
+/** 选定当前浏览层为监控目录（绝对路径 = root + sub） */
+function pickCurrent() {
+  const abs = treeSub.value ? `${mediaRoot.value}/${treeSub.value}` : mediaRoot.value
+  if (cfg.value.paths.includes(abs)) {
     banner.value = { status: 'err', title: '这个目录已经在监控列表里' }
     return
   }
-  cfg.value.paths.push(p)
-  newPath.value = ''
+  cfg.value.paths.push(abs)
+  treeShow.value = false
   banner.value = null
 }
+
+function upLevel() {
+  const parent = treeSub.value.split('/').slice(0, -1).join('/')
+  openTree(parent)
+}
+
 function removePath(p: string) {
   cfg.value.paths = cfg.value.paths.filter((x) => x !== p)
 }
@@ -103,7 +134,7 @@ async function save() {
 
 <template>
   <div class="stack">
-    <TestBanner v-if="banner" :="banner" />
+    <TestBanner v-if="banner" :state="banner" />
 
     <SectionCard
       title="实时监控"
@@ -117,7 +148,7 @@ async function save() {
       </FieldRow>
 
       <div class="sub-title">监控目录</div>
-      <p class="lead">容器内绝对路径。建议填 local 库的本地目录（{{ mediaRoot }}/库名）；STRM 目录不用监听（本站自己产的）。</p>
+      <p class="lead">点「添加目录」在目录树里选（容器内路径）。建议选 local 库的本地目录；STRM 目录不用监听（本站自己产的）。</p>
       <ul class="path-list">
         <li v-for="p in cfg.paths" :key="p" class="path-row">
           <code class="path-code">{{ p }}</code>
@@ -126,8 +157,29 @@ async function save() {
         <li v-if="!cfg.paths.length" class="empty">还没添加监控目录</li>
       </ul>
       <div class="add-row">
-        <HInput v-model="newPath" placeholder="如 /media/电影" aria-label="新监控目录" />
-        <HButton size="sm" variant="secondary" @click="addPath"><FolderPlus :size="13" />添加目录</HButton>
+        <HButton size="sm" variant="secondary" @click="openTree('')"><FolderPlus :size="13" />添加目录</HButton>
+      </div>
+
+      <!-- 目录树选择浮层 -->
+      <div v-if="treeShow" class="pick-panel">
+        <p class="pick-title">
+          <ChevronLeft v-if="treeSub" :size="14" style="cursor: pointer" @click="upLevel" />
+          {{ mediaRoot }}<template v-if="treeSub"> / {{ treeSub }}</template>
+          <HButton size="sm" variant="primary" class="text-btn" @click="pickCurrent"><Check :size="13" />就选这里</HButton>
+        </p>
+        <div class="tree-grid">
+          <button
+            v-for="d in treeDirs"
+            :key="d.path"
+            type="button"
+            class="pick-path"
+            :disabled="d.empty"
+            @click="openTree(d.path)"
+          >
+            📁 {{ d.name }}<span v-if="d.empty" class="muted">（空）</span>
+          </button>
+        </div>
+        <p v-if="!treeLoading && !treeDirs.length" class="empty">这个目录下没有子目录</p>
       </div>
 
       <div class="sub-title">监控扩展名</div>
@@ -161,6 +213,52 @@ async function save() {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+/* 目录树选择浮层（与 EmbyTab 同款） */
+.pick-panel {
+  margin-top: 12px;
+  border: 1px solid var(--bd-1, #ccc);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-2, #fafafa);
+}
+.pick-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  word-break: break-all;
+}
+.tree-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 6px;
+}
+.pick-path {
+  font-family: inherit;
+  font-size: 12.5px;
+  background: none;
+  border: 1px dashed var(--bd-1, #ccc);
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  word-break: break-all;
+  text-align: left;
+}
+.pick-path:hover:not(:disabled) {
+  border-style: solid;
+}
+.pick-path:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.muted {
+  color: var(--muted, #999);
+}
+.text-btn {
+  margin-left: auto;
 }
 .row-line {
   display: flex;

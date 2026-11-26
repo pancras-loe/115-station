@@ -107,22 +107,46 @@ func vicetkZhRolesFor(needs []vicetkRoleNeed) map[string]string {
 		pending = still
 	}
 
-	// 2. 未命中且不在退避期的，批量送 AI
+// 2. 未命中且不在退避期的，批量送 AI
+// 日志排版对齐 ETK（ai_translator.py）：➜ 前缀 + [角色名翻译] 标签 + 词条/批次统计
+if len(pending) > 0 {
+	batches := (len(pending) + vicetkRoleBatch - 1) / vicetkRoleBatch
+	if batches > 1 {
+		log.Printf("  ➜ [角色名翻译] 数据量较大，已自动分块。共 %d 个词条，分为 %d 个批次，每批最多 %d 个。", len(pending), batches, vicetkRoleBatch)
+	} else {
+		log.Printf("  ➜ [角色名翻译] 开始处理 %d 个词条...", len(pending))
+	}
 	for i := 0; i < len(pending); i += vicetkRoleBatch {
 		end := i + vicetkRoleBatch
 		if end > len(pending) {
 			end = len(pending)
 		}
+		if batches > 1 {
+			log.Printf("  ➜ [角色名翻译] 正在处理批次 %d/%d", i/vicetkRoleBatch+1, batches)
+		}
 		vicetkTranslateBatch(pending[i:end], out)
 	}
-	return out
+	log.Printf("  ➜ [角色名翻译] 处理完成：命中翻译 %d / %d 个词条", len(out)-vicetkCountEmpty(out), len(pending))
+}
+return out
+}
+
+// vicetkCountEmpty out 里空值（翻不出来保持原文）的数量——统计用
+func vicetkCountEmpty(out map[string]string) int {
+	n := 0
+	for _, v := range out {
+		if v == "" {
+			n++
+		}
+	}
+	return n
 }
 
 // vicetkTranslateBatch 一批角色名送 AI 翻译，结果直接写进 out 并落缓存
 func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 	cfg := loadAIRecognizeCfg()
 	if cfg == nil || cfg.URL == "" {
-		log.Printf("[VICETK角色] ○ 未配置 AI 接口，角色名保持原文（到「AI 增强识别」填地址即可共用）")
+		log.Printf("  ➜ [角色名翻译] AI未启用（未配置接口），角色名保持原文。到「系统配置 → AI 增强识别」填地址即可共用。")
 		vicetkCacheRoles(batch, "") // AI 没配也记账：退避期内不重复查询、不刷屏
 		return
 	}
@@ -149,12 +173,12 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 	}
 	reply, err := aiChat(*cfg, messages, 2000, vicetkRoleTimeout)
 	if err != nil {
-		log.Printf("[VICETK角色] ✗ AI 翻译失败（%v），本批 %d 条保持原文，%s 后重试", err, len(items), vicetkRoleRetry)
+		log.Printf("  ➜ [角色名翻译] 翻译时发生错误: %v。本批 %d 条保持原文，%s 后重试。", err, len(items), vicetkRoleRetry)
 		vicetkCacheRoles(batch, "") // 失败也记缓存（空值），进入退避
 		return
 	}
 
-	// 解析 AI 的 JSON 回复（容忍 ```json 包裹）
+	// 解析 AI 的 JSON 回复（容忍 ```json 包裹）；解析失败时按 ETK 的做法尝试提取修复
 	reply = strings.TrimSpace(reply)
 	reply = strings.TrimPrefix(reply, "```json")
 	reply = strings.TrimPrefix(reply, "```")
@@ -162,9 +186,17 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 	reply = strings.TrimSpace(reply)
 	parsed := map[string]string{}
 	if err := json.Unmarshal([]byte(reply), &parsed); err != nil {
-		log.Printf("[VICETK角色] ✗ AI 回复不是合法 JSON，本批保持原文: %.120s", reply)
-		vicetkCacheRoles(batch, "")
-		return
+		// ETK 同款兜底：Markdown 代码块里剥 JSON（ai_translator.py _parse_json）
+		if s := vicetkExtractJSON(reply); s != "" {
+			if e2 := json.Unmarshal([]byte(s), &parsed); e2 == nil {
+				log.Printf("  ➜ [角色名翻译] JSON直接解析失败，已从回复中提取 JSON 重新解析成功。")
+			}
+		}
+		if len(parsed) == 0 {
+			log.Printf("  ➜ [角色名翻译] 翻译出错：AI 回复不是合法 JSON，本批保持原文: %.120s", reply)
+			vicetkCacheRoles(batch, "")
+			return
+		}
 	}
 
 	// 应用结果：只接受「非空、含汉字、≠原文」的翻译
@@ -188,7 +220,7 @@ func vicetkUpsertRoleMeta(row model.VicetkRoleMeta) {
 		Columns:   []clause.Column{{Name: "tmdb_id"}, {Name: "character"}},
 		DoUpdates: clause.AssignmentColumns([]string{"zh_role", "fetched_at"}),
 	}).Create(&row).Error; err != nil {
-		log.Printf("[VICETK角色] ○ 缓存写入失败（不影响本次结果）: %v", err)
+		log.Printf("  ➜ [角色名翻译] 写入翻译缓存失败（不影响本次结果）: %v", err)
 	}
 }
 
@@ -235,7 +267,7 @@ func applyVicetkZhRoles(actors []nfoActor) []nfoActor {
 		}
 	}
 	if changed > 0 {
-		log.Printf("[VICETK角色] ✓ 本片 %d 条角色名已中文化（共 %d 条演员）", changed, len(actors))
+		log.Printf("  ➜ [角色名翻译] 翻译完成并已回填：本片 %d 条角色名已中文化（共 %d 条演员）。", changed, len(actors))
 	}
 	return actors
 }
@@ -297,4 +329,21 @@ func vicetkWithRolePrefix(role, prefix string) string {
 		return role
 	}
 	return prefix + " " + role
+}
+
+// vicetkExtractJSON ETK 兜底（ai_translator.py 同款）：回复不是纯 JSON 时，
+// 从 Markdown 代码块 / 花括号片段里剥出最像 JSON 对象的那段。剥不出返回空。
+func vicetkExtractJSON(s string) string {
+	if i := strings.Index(s, "```"); i >= 0 {
+		rest := s[i+3:]
+		if j := strings.Index(rest, "```"); j >= 0 {
+			return strings.TrimSpace(strings.TrimPrefix(rest[:j], "json"))
+		}
+	}
+	if b := strings.Index(s, "{"); b >= 0 {
+		if e := strings.LastIndex(s, "}"); e > b {
+			return s[b : e+1]
+		}
+	}
+	return ""
 }
