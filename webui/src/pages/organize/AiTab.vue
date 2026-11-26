@@ -307,24 +307,24 @@ async function saveChecked() {
 .tr-test {
   margin-top: 12px;
   padding: 10px 12px;
-  border: 1px solid var(--bd-1, #ccc);
+  border: 1px solid var(--c-border);
   border-radius: 8px;
-  background: var(--bg-2, #fafafa);
+  background: var(--c-bg-raised);
 }
 .tr-title {
   margin: 0 0 8px;
   font-size: 12.5px;
-  color: var(--muted);
+  color: var(--c-text-3);
 }
 .tr-item {
   padding: 8px 0;
-  border-bottom: 1px dashed var(--bd-1, #ccc);
+  border-bottom: 1px dashed var(--c-border);
 }
 .tr-item:last-child {
   border-bottom: 0;
 }
 .tr-src {
-  color: var(--muted);
+  color: var(--c-text-3);
   font-size: 12.5px;
   line-height: 1.6;
   word-break: break-word;
@@ -338,17 +338,18 @@ async function saveChecked() {
   line-height: 1.7;
 }
 .tr-arrow {
-  color: var(--muted);
+  color: var(--c-text-3);
   flex-shrink: 0;
 }
 .tr-dst {
+  color: var(--c-text-1);
   font-weight: 600;
   word-break: break-word;
   flex: 1;
   min-width: 0;
 }
 .tr-dst.tr-wrong {
-  color: #c0392b;
+  color: var(--c-danger);
 }
 .tr-badge {
   margin-left: 6px;
@@ -359,12 +360,12 @@ async function saveChecked() {
   white-space: nowrap;
 }
 .tr-badge.tr-ok {
-  background: #e8f5e9;
-  color: #2e7d32;
+  background: var(--c-success-soft);
+  color: var(--c-success);
 }
 .tr-badge.tr-bad {
-  background: #fdecea;
-  color: #c0392b;
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
 }
 .tr-want-line {
   margin-top: 4px;
@@ -377,12 +378,12 @@ async function saveChecked() {
   margin-right: 6px;
   padding: 0 5px;
   font-size: 11px;
-  color: #2e7d32;
-  background: #e8f5e9;
+  color: var(--c-success);
+  background: var(--c-success-soft);
   border-radius: 3px;
 }
 .tr-want-dst {
-  color: #2e7d32;
+  color: var(--c-success);
   font-weight: 600;
 }
 </style>
