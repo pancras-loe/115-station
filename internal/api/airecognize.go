@@ -455,8 +455,12 @@ func aiJSONObject(s string) string {
 
 // vicetkAiTestName / vicetkAiTestSentence 测试样本：刻意选翻译容易出错的
 // 人名与句子——人名是爱尔兰语（音译极容易错），句子塞了多个约定俗成译名的专有名词。
+// vicetkAiTestNameWant / vicetkAiTestSentenceWant 是标准译法，随测试结果一起返回，
+// 前端拿来对照判断模型翻译对不对（人名精确比对，句子因合理变体多只作参照）。
 const vicetkAiTestName = "Saoirse Ronan"
+const vicetkAiTestNameWant = "西尔莎·罗南"
 const vicetkAiTestSentence = "Leonardo DiCaprio starred in Titanic and Inception before finally winning an Oscar for The Revenant."
+const vicetkAiTestSentenceWant = "莱昂纳多·迪卡普里奥曾主演《泰坦尼克号》和《盗梦空间》，最终凭借《荒野猎人》赢得奥斯卡奖。"
 
 // TestAIConnection 测试 AI 增强识别的模型接口：用「翻译人名 + 翻译句子」当测试内容，
 // 既能验连通性，又能直接看出模型的翻译质量。
@@ -520,12 +524,14 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 	}
 	log.Printf("  ➜ [AI测试] ✓ 连接成功（%dms）：%s → %s", latency, vicetkAiTestName, strings.TrimSpace(nameR.reply))
 	c.JSON(http.StatusOK, gin.H{
-		"ok":             true,
-		"latency_ms":     latency,
-		"endpoint":       endpoint,
-		"name":           vicetkAiTestName,
-		"name_result":    truncateStr(strings.TrimSpace(nameR.reply), 120),
-		"sentence":       vicetkAiTestSentence,
+		"ok":              true,
+		"latency_ms":      latency,
+		"endpoint":        endpoint,
+		"name":            vicetkAiTestName,
+		"name_want":       vicetkAiTestNameWant,
+		"name_result":     truncateStr(strings.TrimSpace(nameR.reply), 120),
+		"sentence":        vicetkAiTestSentence,
+		"sentence_want":   vicetkAiTestSentenceWant,
 		"sentence_result": truncateStr(strings.TrimSpace(sentenceR.reply), 200),
 	})
 }

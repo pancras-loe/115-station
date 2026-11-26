@@ -74,8 +74,8 @@ const banner = ref<BannerState | null>(null)
 const testing = ref(false)
 const checking = ref(false)
 
-/** VICETK：翻译测试结果（人名 + 句子），连上后展示模型翻译质量 */
-const translateResult = ref<{ src: string; dst: string }[]>([])
+/** VICETK：翻译测试结果（人名 + 句子），连上后展示模型翻译质量 + 标准答案对照 */
+const translateResult = ref<{ src: string; dst: string; want?: string; exact: boolean }[]>([])
 
 /** 跑一遍后端校验并把结果画到 banner 上；返回是否通过 */
 async function runTest(pendingTitle: string): Promise<boolean> {
@@ -93,8 +93,8 @@ async function runTest(pendingTitle: string): Promise<boolean> {
       : { status: 'err', title: '连接失败', detail: [d.endpoint, d.error].filter(Boolean).join(' — ') }
     if (d.ok && d.name_result) {
       translateResult.value = [
-        { src: d.name!, dst: d.name_result! },
-        { src: d.sentence!, dst: d.sentence_result! },
+        { src: d.name!, dst: d.name_result!, want: d.name_want, exact: true },
+        { src: d.sentence!, dst: d.sentence_result!, want: d.sentence_want, exact: false },
       ]
     } else {
       translateResult.value = []
@@ -256,11 +256,24 @@ async function saveChecked() {
     </FormActions>
     <TestBanner :state="banner" />
     <div v-if="translateResult.length" class="tr-test">
-      <p class="tr-title">翻译测试（挑易错的人名与句子，看模型翻译质量）：</p>
+      <p class="tr-title">翻译测试（附标准译法，对照判断模型翻译是否正确）：</p>
       <div v-for="(r, i) in translateResult" :key="i" class="tr-row">
         <div class="tr-src">{{ r.src }}</div>
         <div class="tr-arrow">→</div>
-        <div class="tr-dst">{{ r.dst }}</div>
+        <div class="tr-dst" :class="r.exact && r.want && r.dst !== r.want ? 'tr-wrong' : ''">
+          {{ r.dst }}
+          <span v-if="r.exact && r.want" class="tr-badge" :class="r.dst === r.want ? 'tr-ok' : 'tr-bad'">
+            {{ r.dst === r.want ? '✓ 正确' : '✗ 译错' }}
+          </span>
+        </div>
+      </div>
+      <div v-if="translateResult.some((r) => r.want && r.dst !== r.want)" class="tr-want">
+        <p class="tr-want-title">标准译法：</p>
+        <div v-for="(r, i) in translateResult.filter((x) => x.want)" :key="'w' + i" class="tr-want-row">
+          <span class="tr-want-src">{{ r.src }}</span>
+          <span class="tr-arrow">→</span>
+          <span class="tr-want-dst">{{ r.want }}</span>
+        </div>
       </div>
     </div>
   </SectionCard>
@@ -323,6 +336,52 @@ async function saveChecked() {
   flex-shrink: 0;
 }
 .tr-dst {
+  font-weight: 600;
+  word-break: break-all;
+}
+.tr-dst.tr-wrong {
+  color: #c0392b;
+}
+.tr-badge {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.tr-badge.tr-ok {
+  background: #e8f5e9;
+  color: #2e7d32;
+}
+.tr-badge.tr-bad {
+  background: #fdecea;
+  color: #c0392b;
+}
+.tr-want {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--bd-1, #ccc);
+}
+.tr-want-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tr-want-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12.5px;
+}
+.tr-want-src {
+  color: var(--muted);
+  flex-shrink: 0;
+  max-width: 40%;
+}
+.tr-want-dst {
+  color: #2e7d32;
   font-weight: 600;
   word-break: break-all;
 }
