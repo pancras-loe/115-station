@@ -485,36 +485,48 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 	log.Printf("  ➜ [AI测试] 收到连接测试：model=%s url=%s key=%s", cfg.Model, cfg.URL, vicetkKeyPreview(cfg.Key))
 
 	start := time.Now()
-	// 人名翻译
-	nameResult, nameEndpoint, nameErr := vicetkTestTranslate(cfg, "把下面这个影视演员名翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestName)
-	// 句子翻译
-	sentenceResult, sentenceEndpoint, sentenceErr := vicetkTestTranslate(cfg, "把下面这句英文影视简介翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestSentence)
+	// 人名 + 句子两条翻译请求并行发：串行实测 11s+（慢模型），并行压到 ~6s
+	type trResult struct {
+		reply    string
+		endpoint string
+		err      error
+	}
+	nameCh, sentenceCh := make(chan trResult, 1), make(chan trResult, 1)
+	go func() {
+		r, ep, err := vicetkTestTranslate(cfg, "把下面这个影视演员名翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestName)
+		nameCh <- trResult{r, ep, err}
+	}()
+	go func() {
+		r, ep, err := vicetkTestTranslate(cfg, "把下面这句英文影视简介翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestSentence)
+		sentenceCh <- trResult{r, ep, err}
+	}()
+	nameR, sentenceR := <-nameCh, <-sentenceCh
 	latency := time.Since(start).Milliseconds()
 
-	endpoint := nameEndpoint
+	endpoint := nameR.endpoint
 	if endpoint == "" {
-		endpoint = sentenceEndpoint
+		endpoint = sentenceR.endpoint
 	}
 
 	// 两条任一失败 → 报错（带上真实请求地址）
-	if nameErr != nil || sentenceErr != nil {
-		err := nameErr
+	if nameR.err != nil || sentenceR.err != nil {
+		err := nameR.err
 		if err == nil {
-			err = sentenceErr
+			err = sentenceR.err
 		}
 		log.Printf("  ➜ [AI测试] ✗ 连接失败：%v", err)
 		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "endpoint": endpoint, "latency_ms": latency})
 		return
 	}
-	log.Printf("  ➜ [AI测试] ✓ 连接成功（%dms）：%s → %s", latency, vicetkAiTestName, strings.TrimSpace(nameResult))
+	log.Printf("  ➜ [AI测试] ✓ 连接成功（%dms）：%s → %s", latency, vicetkAiTestName, strings.TrimSpace(nameR.reply))
 	c.JSON(http.StatusOK, gin.H{
 		"ok":             true,
 		"latency_ms":     latency,
 		"endpoint":       endpoint,
 		"name":           vicetkAiTestName,
-		"name_result":    truncateStr(strings.TrimSpace(nameResult), 120),
+		"name_result":    truncateStr(strings.TrimSpace(nameR.reply), 120),
 		"sentence":       vicetkAiTestSentence,
-		"sentence_result": truncateStr(strings.TrimSpace(sentenceResult), 200),
+		"sentence_result": truncateStr(strings.TrimSpace(sentenceR.reply), 200),
 	})
 }
 
