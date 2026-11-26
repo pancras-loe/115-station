@@ -153,7 +153,7 @@ async function submit() {
     try {
       const d = await http.post<{ created: number; skipped: number; problems: string[] }>(
         '/media-libs/auto-import',
-        { cid, account: form.value.account },
+        { cid, account: form.value.account, root_path: dir.value.path || '' },
       )
       autoResult.value = d
       const msg = `已从网盘子目录创建 ${d.created} 个媒体库` + (d.skipped ? `，跳过 ${d.skipped} 个已存在` : '')
@@ -210,7 +210,7 @@ async function scanAutoPreview() {
   try {
     const d = await http.post<{ plans: { name: string; cats: string[]; title_dirs: number }[] }>(
       '/media-libs/auto-import',
-      { cid, account: form.value.account, preview: true },
+      { cid, account: form.value.account, root_path: dir.value.path || '', preview: true },
     )
     autoPreview.value = d.plans ?? []
     if (!autoPreview.value.length) message.error('这个目录下没有子目录可建库')

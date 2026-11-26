@@ -28,6 +28,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -86,23 +87,26 @@ func vicetkDirChildren(h *Handler, acct uint, cid string) ([]dirEntry, error) {
 type vicetkLibPlan struct {
 	Name      string   `json:"name"`        // 库名（= 一级目录名）
 	Cid       string   `json:"cid"`         // 115 cid
+	PanPath   string   `json:"pan_path"`    // 网盘完整路径（/ESrtm/电影）——存进 Library.Path，卡片映射行直接显示
 	Cats      []string `json:"cats"`        // 二级分类目录名（空 = 不分类）
 	TitleDirs int      `json:"title_dirs"`  // 识别出的片目目录数（信息展示用）
 }
 
 // vicetkScanLibPlan 扫描选定网盘目录，产出建库计划：
 // 第一层 = 库；第二层 = 分类（片目层不往下钻）。
-func vicetkScanLibPlan(h *Handler, acct uint, rootCid string) ([]vicetkLibPlan, error) {
+// rootPath：选定目录的网盘路径（/ESrtm），拼进 plan.PanPath 存库 Path（卡片映射行显示用）
+func vicetkScanLibPlan(h *Handler, acct uint, rootCid, rootPath string) ([]vicetkLibPlan, error) {
 	roots, err := vicetkDirChildren(h, acct, rootCid)
 	if err != nil {
 		return nil, fmt.Errorf("列网盘目录失败: %w", err)
 	}
+	rootPath = strings.TrimRight(strings.TrimSpace(rootPath), "/")
 	var plans []vicetkLibPlan
 	for _, r := range roots {
 		if !r.IsDir {
 			continue // 顶层散文件不建库
 		}
-		plan := vicetkLibPlan{Name: r.Name, Cid: r.Cid}
+		plan := vicetkLibPlan{Name: r.Name, Cid: r.Cid, PanPath: path.Join(rootPath, r.Name)}
 		children, err := vicetkDirChildren(h, acct, r.Cid)
 		if err != nil {
 			log.Printf("[VICETK自动建库] ○ 列「%s」的子目录失败，按无分类库导入: %v", r.Name, err)
@@ -187,6 +191,9 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 		LocalRoot string `json:"local_root"`
 		// Kind VICETK: 本地模式建的库类型（local）；网盘模式固定 strm
 		MaxDepth int `json:"max_depth"` // 分类目录往下钻的层数上限（默认 3：库/分类/子分类）
+		// RootPath VICETK: 选定目录的网盘显示路径（/ESrtm）——存进每个库的 Path，
+		// 卡片映射行显示 [☁]/ESrtm/电影 → [💾]/media/电影（不用 cid 兜底显示）
+		RootPath string `json:"root_path"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil && err.Error() != "EOF" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误：" + err.Error()})
@@ -211,7 +218,7 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 			return
 		}
 		var err error
-		plans, err = vicetkScanLibPlan(h, req.Account, req.Cid)
+		plans, err = vicetkScanLibPlan(h, req.Account, req.Cid, req.RootPath)
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 			return
@@ -242,6 +249,7 @@ func (h *Handler) VicetkAutoImportMediaLibs(c *gin.Context) {
 		}
 		l := model.Library{
 			Name: p.Name, Account: req.Account, Cid: cid, Kind: kind,
+			Path: p.PanPath, // VICETK: 存网盘完整路径，卡片映射行显示用
 			Local: "", Scrape: libScrapeAuto, // VICETK: 留空 = 跟随网盘目录名（libDirName 解析）
 			Sort: len(libs) + 1,
 			// 转存留空：全局统一待整理目录（vicetk.shared_pending）接管投递
