@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"115-station/internal/model"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -122,6 +124,11 @@ func invalidateAICfgCache() {
 	aiCfgCache.Lock()
 	aiCfgCache.val = nil
 	aiCfgCache.Unlock()
+	// VICETK：AI 配置变了，清掉之前「AI 未配置」记下的空翻译缓存退避。
+	// 否则刚配好 AI，之前失败的角色名还得等 24h 退避过期才重译（见 roletranslate.go）。
+	if model.DB != nil {
+		model.DB.Where("zh_role = ''").Delete(&model.VicetkRoleMeta{})
+	}
 }
 
 // aiVersionSegRe 路径末段是不是版本号（v1 / v1beta / v4 …）
