@@ -74,6 +74,9 @@ const banner = ref<BannerState | null>(null)
 const testing = ref(false)
 const checking = ref(false)
 
+/** VICETK：翻译测试结果（人名 + 句子），连上后展示模型翻译质量 */
+const translateResult = ref<{ src: string; dst: string }[]>([])
+
 /** 跑一遍后端校验并把结果画到 banner 上；返回是否通过 */
 async function runTest(pendingTitle: string): Promise<boolean> {
   banner.value = { status: 'pending', title: pendingTitle }
@@ -83,14 +86,23 @@ async function runTest(pendingTitle: string): Promise<boolean> {
     banner.value = d.ok
       ? {
           status: 'ok',
-          title: '连接成功',
+          title: '连接成功 · 翻译测试',
           detail: d.endpoint,
           trailing: d.latency_ms ? `${d.latency_ms}ms` : undefined,
         }
       : { status: 'err', title: '连接失败', detail: [d.endpoint, d.error].filter(Boolean).join(' — ') }
+    if (d.ok && d.name_result) {
+      translateResult.value = [
+        { src: d.name!, dst: d.name_result! },
+        { src: d.sentence!, dst: d.sentence_result! },
+      ]
+    } else {
+      translateResult.value = []
+    }
     return !!d.ok
   } catch (e) {
     banner.value = { status: 'err', title: '连接失败', detail: e instanceof Error ? e.message : '' }
+    translateResult.value = []
     return false
   }
 }
@@ -243,6 +255,14 @@ async function saveChecked() {
       <HButton variant="tertiary" :disabled="checking || saving || testing" @click="reset">重置配置</HButton>
     </FormActions>
     <TestBanner :state="banner" />
+    <div v-if="translateResult.length" class="tr-test">
+      <p class="tr-title">翻译测试（挑易错的人名与句子，看模型翻译质量）：</p>
+      <div v-for="(r, i) in translateResult" :key="i" class="tr-row">
+        <div class="tr-src">{{ r.src }}</div>
+        <div class="tr-arrow">→</div>
+        <div class="tr-dst">{{ r.dst }}</div>
+      </div>
+    </div>
   </SectionCard>
 </template>
 
@@ -271,5 +291,39 @@ async function saveChecked() {
 }
 .lead-sub {
   margin: -4px 0 8px;
+}
+/* VICETK：翻译测试结果展示 */
+.tr-test {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd-1, #ccc);
+  border-radius: 8px;
+  background: var(--bg-2, #fafafa);
+}
+.tr-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.tr-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.tr-src {
+  color: var(--muted);
+  flex-shrink: 0;
+  max-width: 45%;
+}
+.tr-arrow {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.tr-dst {
+  font-weight: 600;
+  word-break: break-all;
 }
 </style>

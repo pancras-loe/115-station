@@ -453,7 +453,13 @@ func aiJSONObject(s string) string {
 
 // ==================== 连通性测试 ====================
 
-// TestAIConnection 测试 AI 增强识别的模型接口
+// vicetkAiTestName / vicetkAiTestSentence 测试样本：刻意选翻译容易出错的
+// 人名与句子——人名是爱尔兰语（音译极容易错），句子塞了多个约定俗成译名的专有名词。
+const vicetkAiTestName = "Saoirse Ronan"
+const vicetkAiTestSentence = "Leonardo DiCaprio starred in Titanic and Inception before finally winning an Oscar for The Revenant."
+
+// TestAIConnection 测试 AI 增强识别的模型接口：用「翻译人名 + 翻译句子」当测试内容，
+// 既能验连通性，又能直接看出模型的翻译质量。
 // POST /config/test-ai  body: {"url":"...","key":"...","model":"..."}
 func (h *Handler) TestAIConnection(c *gin.Context) {
 	var req struct {
@@ -476,20 +482,50 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		req.Key = savedAIKey()
 	}
 	cfg := aiRecognizeCfg{URL: req.URL, Key: strings.TrimSpace(req.Key), Model: strings.TrimSpace(req.Model)}
+
 	start := time.Now()
-	reply, endpoint, err := aiChatResolve(cfg, []map[string]string{{"role": "user", "content": "hi"}}, 16, 15*time.Second)
+	// 人名翻译
+	nameResult, nameEndpoint, nameErr := vicetkTestTranslate(cfg, "把下面这个影视演员名翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestName)
+	// 句子翻译
+	sentenceResult, sentenceEndpoint, sentenceErr := vicetkTestTranslate(cfg, "把下面这句英文影视简介翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestSentence)
 	latency := time.Since(start).Milliseconds()
-	// 两条分支都带上实际请求的地址：用户填的是 base，这一行才是真正打出去的 URL
-	if err != nil {
+
+	endpoint := nameEndpoint
+	if endpoint == "" {
+		endpoint = sentenceEndpoint
+	}
+
+	// 两条任一失败 → 报错（带上真实请求地址）
+	if nameErr != nil || sentenceErr != nil {
+		err := nameErr
+		if err == nil {
+			err = sentenceErr
+		}
 		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "endpoint": endpoint, "latency_ms": latency})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"ok":         true,
-		"latency_ms": latency,
-		"endpoint":   endpoint,
-		"reply":      truncateStr(strings.TrimSpace(reply), 60),
+		"ok":             true,
+		"latency_ms":     latency,
+		"endpoint":       endpoint,
+		"name":           vicetkAiTestName,
+		"name_result":    truncateStr(strings.TrimSpace(nameResult), 120),
+		"sentence":       vicetkAiTestSentence,
+		"sentence_result": truncateStr(strings.TrimSpace(sentenceResult), 200),
 	})
+}
+
+// vicetkTestTranslate 发一条翻译请求，返回译文 + 实际请求地址 + 错误
+func vicetkTestTranslate(cfg aiRecognizeCfg, instruction, text string) (string, string, error) {
+	messages := []map[string]string{
+		{"role": "system", "content": "你是影视元数据翻译助手。"},
+		{"role": "user", "content": instruction + "\n\n" + text},
+	}
+	reply, endpoint, err := aiChatResolve(cfg, messages, 256, 20*time.Second)
+	if err != nil {
+		return "", endpoint, err
+	}
+	return reply, endpoint, nil
 }
 
 // ---- VICETK：AI 服务商预设（2026-11-26）----
