@@ -70,6 +70,13 @@ type scrapeCfg struct {
 	// Provider 谁来刮削：空 / station = 本站写 NFO 与图片；emby = Emby 自己刮，本站一样都不写。
 	// 阶段 2 起只用于没设过刮削的库换算（见上）；原来改它的 POST /scrape/provider 已删
 	Provider string `json:"provider,omitempty"`
+
+	// DoubanCast / ImdbCast VICETK（2026-11-27）：演员角色名的豆瓣 / IMDb 数据源。
+	// 豆瓣 frodo API 按 IMDb 编号反查（imdb → subject → celebrities），拿到
+	// 现成的中文角色名（「苏见明」直接给，不用 AI 翻）。IMDb 开关与豆瓣共用
+	// 这条链路（IMDb 编号是入参），对用户呈现两个来源。默认关。
+	DoubanCast bool `json:"douban_cast"`
+	ImdbCast   bool `json:"imdb_cast"`
 }
 
 func loadScrapeCfg() scrapeCfg {
@@ -535,8 +542,9 @@ func (h *Handler) ScrapeSaveConfig(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	log.Printf("[影视刮削] ✓ 配置已保存（根目录 %s，Emby 提前探测 %s，占位剧照 %s）",
-		req.LocalRoot, onOff(req.ProbeStreams), map[bool]string{true: "不写", false: "照写"}[req.SkipSharedStills])
+	log.Printf("[影视刮削] ✓ 配置已保存（根目录 %s，Emby 提前探测 %s，占位剧照 %s，豆瓣演员 %s，IMDb 演员 %s）",
+		req.LocalRoot, onOff(req.ProbeStreams), map[bool]string{true: "不写", false: "照写"}[req.SkipSharedStills],
+		onOff(req.DoubanCast), onOff(req.ImdbCast))
 	c.JSON(http.StatusOK, gin.H{"message": "保存成功"})
 }
 

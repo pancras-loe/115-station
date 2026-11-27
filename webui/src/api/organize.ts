@@ -97,6 +97,10 @@ export interface ScrapeConfig {
   skip_shared_stills: boolean
   /** 阶段 2 之前的全局刮削方式（只读：现在每个库在库卡片上选，后端只拿它给没设过的库换算） */
   provider?: 'station' | 'emby'
+  /** VICETK：演员角色名的豆瓣数据源（frodo 按 IMDb 编号反查，中文角色名免 AI 翻译） */
+  douban_cast?: boolean
+  /** VICETK：演员角色名的 IMDb 数据源（与豆瓣共用 frodo 反查链路，IMDb 编号是入参） */
+  imdb_cast?: boolean
 }
 
 /** 一个库刮不刮：auto 自动刮新片 / manual 只手动刮 / off 不刮（交给 Emby）。后端 libopts.go */

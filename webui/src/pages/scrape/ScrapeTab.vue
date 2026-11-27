@@ -82,6 +82,22 @@ onMounted(() => {
         >
           <HSegmented v-model="cfg.skip_shared_stills" :options="[{ label: '不写', value: true }, { label: '照写', value: false }]" />
         </FieldRow>
+
+        <!-- VICETK：演员角色中文数据源（豆瓣 / IMDb） -->
+        <FieldRow
+          label="演员与角色 · 豆瓣源"
+          tip="刮削时按 IMDb 编号反查豆瓣演职员表（frodo 接口），拿现成的中文角色名（如「苏见明」）回填 NFO，比 AI 翻译更准且零 Token。豆瓣有速率限制（1.5s 冷却），每部片只查一次并缓存。"
+          hint="豆瓣中文角色名优先于 AI 翻译"
+        >
+          <HSegmented v-model="cfg.douban_cast" :options="[{ label: '启用', value: true }, { label: '关闭', value: false }]" />
+        </FieldRow>
+        <FieldRow
+          label="演员与角色 · IMDb 源"
+          tip="IMDb 官方接口收费，这里走的是豆瓣 frodo 的 IMDb 编号反查链路（tt 编号是入参）：开 = 允许用 IMDb 编号关联演员数据。与豆瓣源独立开关，任一开都会按 IMDb 编号查。"
+          hint="IMDb 编号反查（与豆瓣同链路）"
+        >
+          <HSegmented v-model="cfg.imdb_cast" :options="[{ label: '启用', value: true }, { label: '关闭', value: false }]" />
+        </FieldRow>
       </SectionCard>
 
       <!-- ==== 右：写到哪、要注意什么 ==== -->

@@ -484,6 +484,15 @@ type VicetkTextMeta struct {
 	FetchedAt time.Time `json:"fetched_at"`
 }
 
+// VicetkDoubanCast VICETK：豆瓣演员表的缓存（api/vicetkdouban.go）。
+// IMDbID 主键（frodo 按 imdb 反查豆瓣 subject）；CastJSON = 演员中文名→角色中文名；
+// 空串 = 拉取失败记退避（7 天），免得每轮刮削都撞豆瓣速率限制。
+type VicetkDoubanCast struct {
+	IMDbID     string    `json:"imdb_id" gorm:"primaryKey;size:20"`
+	CastJSON   string    `json:"cast_json" gorm:"type:text"`
+	FetchedAt  time.Time `json:"fetched_at"`
+}
+
 // EmbyPersonMark 演职人员补全对 Emby 人物条目的记账（按 Emby 人物 id）。
 // TMDB 上没有头像 / 没有中文名 / 对不上号的人物很多，不记账的话每晚都要把它们重新问一遍。
 // 补全成功（头像、中文名都有了）即删行
@@ -875,6 +884,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&VicetkRoleMeta{},
 		&VicetkTranslatedMark{},
 		&VicetkTextMeta{},
+		&VicetkDoubanCast{},
 		&MetaFillMark{},
 		&ScrapeArtGap{},
 		&Subscription{},
