@@ -156,7 +156,11 @@ func vicetkDoubanLookupByTitle(title, year, mtype string) (subjectID string, ok 
 	q.Set("q", title)
 	q.Set("count", "3")
 	if err := vicetkDoubanGet(path, q, &d); err != nil {
+		log.Printf("  ➜ [豆瓣演员] 搜「%s」失败: %v", title, err)
 		return "", false
+	}
+	if len(d.Items) == 0 {
+		log.Printf("  ➜ [豆瓣演员] 搜「%s」没有结果", title)
 	}
 	for _, it := range d.Items {
 		if it.Target.ID != "" {

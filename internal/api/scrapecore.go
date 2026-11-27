@@ -514,6 +514,7 @@ func (r *titleRun) movieNFO(body []byte) {
 	nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
 	nfo.Actors = nfoActorsOf(d.Credits.Cast)
 	// VICETK：豆瓣/IMDb 演员角色中文（vicetkdouban.go）——片名搜豆瓣条目再取演职员
+	log.Printf("  ➜ [豆瓣演员] movie: title=%q year=%q imdb=%q", d.Title, nfo.Year, d.IMDbID)
 	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Title, nfo.Year, "movie")
 	for _, pc := range d.ProductionCompanies {
 		nfo.Studios = append(nfo.Studios, pc.Name)
