@@ -90,6 +90,7 @@ func vicetkDoubanGet(path string, extra url.Values, out any) error {
 			client.Transport = &http.Transport{Proxy: p}
 		}
 	}
+	log.Printf("  ➜ [豆瓣演员] GET %s?%s", path, q.Encode())
 	req, err := http.NewRequest(http.MethodGet, vicetkDoubanBase+path+"?"+q.Encode(), nil)
 	if err != nil {
 		return err
