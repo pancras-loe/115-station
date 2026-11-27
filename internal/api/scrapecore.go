@@ -513,8 +513,8 @@ func (r *titleRun) movieNFO(body []byte) {
 	nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
 	nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
 	nfo.Actors = nfoActorsOf(d.Credits.Cast)
-	// VICETK：豆瓣/IMDb 演员角色中文（vicetkdouban.go）——按 IMDb 编号反查
-	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, "movie")
+	// VICETK：豆瓣/IMDb 演员角色中文（vicetkdouban.go）——片名搜豆瓣条目再取演职员
+	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Title, nfo.Year, "movie")
 	for _, pc := range d.ProductionCompanies {
 		nfo.Studios = append(nfo.Studios, pc.Name)
 	}
@@ -590,7 +590,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		cast = d.Credits.Cast
 	}
 	nfo.Actors = nfoActorsOf(cast)
-	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, "tv") // VICETK：豆瓣/IMDb 角色中文
+	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Name, nfo.Year, "tv") // VICETK：豆瓣/IMDb 角色中文
 	r.s.rep.sub("剧 / 季 NFO", 0, 0, "tvshow.nfo")
 	if !r.skip(t.Dir, "tvshow.nfo") {
 		if b, err := marshalNFO(nfo); err == nil {

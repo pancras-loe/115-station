@@ -58,3 +58,18 @@ func TestVicetkMergeDoubanCastEmpty(t *testing.T) {
 		t.Error("空豆瓣数据不应改动")
 	}
 }
+
+// TestVicetkCleanDoubanRole 剥「饰 / 配音」前缀
+func TestVicetkCleanDoubanRole(t *testing.T) {
+	cases := map[string]string{
+		"饰 Dastan":   "Dastan",
+		"配音 樱桃小丸子": "樱桃小丸子",
+		"苏见明":        "苏见明",
+		" 饰  李志田 ":   "李志田",
+	}
+	for in, want := range cases {
+		if got := vicetkCleanDoubanRole(in); got != want {
+			t.Errorf("clean(%q)=%q 期望 %q", in, got, want)
+		}
+	}
+}
