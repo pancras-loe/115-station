@@ -497,6 +497,7 @@ func (r *titleRun) movieNFO(body []byte) {
 		return
 	}
 	nfo := nfoMovie{
+		LockData: true,
 		Title: d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.ReleaseDate), Premiered: d.ReleaseDate,
@@ -575,6 +576,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		return
 	}
 	nfo := nfoTVShow{
+		LockData: true,
 		Title: d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.FirstAirDate), Premiered: d.FirstAirDate,

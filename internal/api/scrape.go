@@ -377,6 +377,7 @@ type nfoUniqueID struct {
 
 type nfoMovie struct {
 	XMLName       xml.Name      `xml:"movie"`
+	LockData      bool          `xml:"lockdata"`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`
 	Ratings       []nfoRating   `xml:"ratings>rating"`
@@ -396,6 +397,7 @@ type nfoMovie struct {
 
 type nfoTVShow struct {
 	XMLName       xml.Name      `xml:"tvshow"`
+	LockData      bool          `xml:"lockdata"`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`
 	Ratings       []nfoRating   `xml:"ratings>rating"`
