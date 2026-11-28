@@ -71,6 +71,11 @@ type scrapeCfg struct {
 	// 阶段 2 起只用于没设过刮削的库换算（见上）；原来改它的 POST /scrape/provider 已删
 	Provider string `json:"provider,omitempty"`
 
+	// ScrapeWhen VICETK（2026-11-28 需求）：自动刮削的触发时机（下拉选项）。
+	// 空 / "both" = 都触发（原行为）；"organize" = 只在自动整理后；"strm" = 只在生成 Strm 后。
+	// 只影响自动触发，手动刮削不受限。
+	ScrapeWhen string `json:"scrape_when,omitempty"`
+
 	// DoubanCast / ImdbCast VICETK（2026-11-27）：演员角色名的豆瓣 / IMDb 数据源。
 	// 豆瓣 frodo API 按 IMDb 编号反查（imdb → subject → celebrities），拿到
 	// 现成的中文角色名（「苏见明」直接给，不用 AI 翻）。IMDb 开关与豆瓣共用

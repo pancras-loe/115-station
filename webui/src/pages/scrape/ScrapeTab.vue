@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { ChevronRight, HardDrive, Info, TriangleAlert, Upload } from '@lucide/vue'
 import HAlert from '@/components/hero/HAlert.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
+import HSelect from '@/components/hero/HSelect.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import { libraryApi } from '@/api'
@@ -53,11 +54,19 @@ onMounted(() => {
       <!-- ==== 左：刮什么 ==== -->
       <SectionCard title="刮削内容" hint="按 TMDB 生成标准 NFO 与海报，写进本地媒体库的片目目录">
         <!-- 「整理后 / 同步后自动刮削」两个开关 2026-10-15 起改成每个库在库卡片上选（LIBRARY-ROLES-PLAN.md 阶段 2），这里只说去哪改 -->
+        <!-- VICETK（2026-11-28 需求）：触发时机下拉。每库「做不做」仍在库卡片上，这里管「什么时候自动触发」 -->
         <FieldRow
           label="什么时候刮"
-          tip="每个库各选「自动刮新片 / 只手动刮 / 不刮（交给 Emby）」。自动刮新片：整理进来的、增量同步进来的新片目都刮（刮削在单独的刮削队列里执行，不占任务锁）；同步来的目录名里没有 TMDB 编号时只认标题或原名完全相等的条目，认不准就跳过。全量同步不触发，存量用「媒体信息」页签里的媒体信息补全。"
+          tip="自动刮削的触发时机：生成Strm后 = 增量同步写出新 STRM 就刮（目录名没有 TMDB 编号时只认标题/原名完全相等）；自动整理后 = 整理任务收尾时刮本轮入库的片目。只在对应时机的新片目上触发，手动刮削随时可用。"
         >
-          <RouterLink :to="{ name: 'accounts', query: { tab: 'library' } }" class="lib-link">在「账号与媒体库 → 媒体库」里按库选 →</RouterLink>
+          <HSelect
+            v-model="cfg.scrape_when"
+            class="seg-gen"
+            :options="[
+              { label: '生成Strm后', value: 'strm' },
+              { label: '自动整理后', value: 'organize' },
+            ]"
+          />
         </FieldRow>
 
         <FieldRow

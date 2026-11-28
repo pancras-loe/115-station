@@ -101,6 +101,8 @@ export interface ScrapeConfig {
   douban_cast?: boolean
   /** VICETK：演员角色名的 IMDb 数据源（与豆瓣共用 frodo 反查链路，IMDb 编号是入参） */
   imdb_cast?: boolean
+  /** VICETK：自动刮削触发时机（下拉）：both=都触发（默认）/ organize=自动整理后 / strm=生成Strm后 */
+  scrape_when?: 'both' | 'organize' | 'strm'
 }
 
 /** 一个库刮不刮：auto 自动刮新片 / manual 只手动刮 / off 不刮（交给 Emby）。后端 libopts.go */

@@ -324,6 +324,10 @@ func (s *orgSink) flushScrape() {
 	if len(jobs) == 0 || !s.scrapeOn || s.h == nil {
 		return
 	}
+	// VICETK：触发时机下拉——选了「生成Strm后」就不在自动整理后触发
+	if s.scrapeCfg.ScrapeWhen == "strm" {
+		return
+	}
 	if s.scrapeCfg.LocalRoot == "" {
 		log.Printf("[影视刮削] ○ 未配置本地媒体库根目录，跳过整理后刮削")
 		return

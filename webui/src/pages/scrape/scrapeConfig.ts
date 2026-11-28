@@ -14,6 +14,7 @@ export const SCRAPE_DEFAULTS: ScrapeConfig = {
   skip_shared_stills: true,
   douban_cast: false,
   imdb_cast: false,
+  scrape_when: 'both',
 }
 
 /** 后端回的 cfg 补成完整配置：write_nfo / write_images / skip_shared_stills 缺省视为开启 */
@@ -29,6 +30,7 @@ export function normalizeScrapeConfig(c: Partial<ScrapeConfig> = {}): ScrapeConf
     skip_shared_stills: c.skip_shared_stills !== false,
     douban_cast: !!c.douban_cast,
     imdb_cast: !!c.imdb_cast,
+    scrape_when: c.scrape_when === 'organize' || c.scrape_when === 'strm' ? c.scrape_when : 'both',
   }
 }
 
