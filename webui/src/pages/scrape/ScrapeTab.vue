@@ -61,7 +61,7 @@ onMounted(() => {
         >
           <HSelect
             v-model="cfg.scrape_when"
-            class="seg-gen"
+            class="when-select"
             :options="[
               { label: '生成Strm后', value: 'strm' },
               { label: '自动整理后', value: 'organize' },
@@ -346,6 +346,12 @@ onMounted(() => {
 }
 
 /* VICETK：刮削内容里的「生成/跳过」选中态 —— 选中为 #F7893D 背景 + 黑字 */
+/* 「什么时候刮」下拉：限宽（HSelect 触发器默认 100% 撑满控制区） */
+:deep(.when-select .h-select-trigger) {
+  width: 200px;
+  min-width: 160px;
+}
+
 :deep(.seg-gen .h-seg-item[data-selected]) {
   background: #f7893d;
   color: #000;

@@ -990,6 +990,10 @@ func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bo
 		return false
 	}
 	cfg := loadScrapeCfg()
+	// VICETK：触发时机下拉——选了「自动整理后」就不在生成 Strm 后触发
+	if cfg.ScrapeWhen == "organize" {
+		return false
+	}
 	policy := loadLibScrapePolicy()
 	if !policy.any(libScrapeAuto) || !(cfg.WriteNFO || cfg.WriteImages) {
 		return false
