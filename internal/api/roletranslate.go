@@ -181,6 +181,7 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 		vicetkCacheRoles(batch, "") // 失败也记缓存（空值），进入退避
 		return
 	}
+	log.Printf("  ➜ [角色名翻译] ○ AI 回复（%d 词条）: %.300s", len(items), strings.TrimSpace(reply))
 
 	// 解析 AI 的 JSON 回复（容忍 ```json 包裹）；解析失败时按 ETK 的做法尝试提取修复
 	reply = strings.TrimSpace(reply)
