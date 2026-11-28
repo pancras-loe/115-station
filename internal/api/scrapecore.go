@@ -511,11 +511,15 @@ func (r *titleRun) movieNFO(body []byte) {
 	for _, g := range d.Genres {
 		nfo.Genres = append(nfo.Genres, g.Name)
 	}
-	nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
-	nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
+	// VICETK：omit_director_emby 开（默认）→ NFO 不写导演/编剧元素。
+	// Emby NFO 导入器固定把导演插到 People 最前（演员顺序被压）；导演信息
+	// 由演职人员补全写进 Emby，不丢。Kodi 等播放器需要时在刮削设置里关掉。
+	if !loadScrapeCfg().OmitDirectorEmby {
+		nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
+		nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
+	}
 	nfo.Actors = nfoActorsOf(d.Credits.Cast)
 	// VICETK：豆瓣/IMDb 演员角色中文（vicetkdouban.go）——片名搜豆瓣条目再取演职员
-	log.Printf("  ➜ [豆瓣演员] movie: title=%q year=%q imdb=%q", d.Title, nfo.Year, d.IMDbID)
 	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Title, nfo.Year, "movie")
 	for _, pc := range d.ProductionCompanies {
 		nfo.Studios = append(nfo.Studios, pc.Name)

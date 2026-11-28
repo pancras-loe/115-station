@@ -101,6 +101,13 @@ onMounted(() => {
           <HSegmented v-model="cfg.douban_cast" :options="[{ label: '启用', value: true }, { label: '关闭', value: false }]" />
         </FieldRow>
         <FieldRow
+          label="NFO 兼容 Kodi"
+          tip="开启 = NFO 写入导演/编剧元素（Kodi/Jellyfin 需要）。注意：Emby 的 NFO 导入器会把导演插到演职员列表最前（压掉主演顺序）；用 Emby 观影保持关闭，导演信息由「演职人员补全」单独写入 Emby。"
+          hint="默认关：Emby 演职员按演员出场序"
+        >
+          <HSegmented v-model="cfg.omit_director_emby" :options="[{ label: '不写（Emby 推荐）', value: true }, { label: '写入（Kodi 用）', value: false }]" />
+        </FieldRow>
+        <FieldRow
           label="演员与角色 · IMDb 源"
           tip="IMDb 官方接口收费，这里走的是豆瓣 frodo 的 IMDb 编号反查链路（tt 编号是入参）：开 = 允许用 IMDb 编号关联演员数据。与豆瓣源独立开关，任一开都会按 IMDb 编号查。"
           hint="IMDb 编号反查（与豆瓣同链路）"

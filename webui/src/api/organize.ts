@@ -103,6 +103,8 @@ export interface ScrapeConfig {
   imdb_cast?: boolean
   /** VICETK：自动刮削触发时机（下拉）：both=都触发（默认）/ organize=自动整理后 / strm=生成Strm后 */
   scrape_when?: 'both' | 'organize' | 'strm'
+  /** VICETK：NFO 不写导演/编剧元素（Emby 会把它们插到演职员最前压掉主演顺序；默认开） */
+  omit_director_emby?: boolean
 }
 
 /** 一个库刮不刮：auto 自动刮新片 / manual 只手动刮 / off 不刮（交给 Emby）。后端 libopts.go */

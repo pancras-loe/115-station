@@ -71,6 +71,13 @@ type scrapeCfg struct {
 	// 阶段 2 起只用于没设过刮削的库换算（见上）；原来改它的 POST /scrape/provider 已删
 	Provider string `json:"provider,omitempty"`
 
+	// OmitDirectorEmby VICETK（2026-11-28）：NFO 不写 <director>/<credits> 元素。
+	// Emby 的 NFO 导入器固定把导演/编剧插到 People 列表最前（导致「导演压主演」
+	// 且任何顺序字段都改不了）；不写这两个元素 → People 全是演员按出场序，
+	// 导演信息由「演职人员补全」单独写进 Emby（人物条目不丢）。
+	// 写 NFO 给 Kodi/Jellyfin 用（需要 director 元素）时关掉此开关。
+	OmitDirectorEmby bool `json:"omit_director_emby"`
+
 	// ScrapeWhen VICETK（2026-11-28 需求）：自动刮削的触发时机（下拉选项）。
 	// 空 / "both" = 都触发（原行为）；"organize" = 只在自动整理后；"strm" = 只在生成 Strm 后。
 	// 只影响自动触发，手动刮削不受限。
