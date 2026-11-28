@@ -205,9 +205,14 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 
 	// 应用结果：只接受「非空、含汉字、≠原文」的翻译
 	now := time.Now()
+	rejected := 0
 	for _, n := range batch {
 		zh := strings.TrimSpace(parsed[n.Character])
 		if zh == "" || zh == n.Character || !hasHan(zh) {
+			if zh != "" {
+				rejected++ // AI 回了但不含汉字——记一笔，排查 AI 偶发英文回复
+				log.Printf("  ➜ [角色名翻译] ○ 拒收（无汉字）%q → %q", n.Character, zh)
+			}
 			zh = ""
 		}
 		if zh != "" {
