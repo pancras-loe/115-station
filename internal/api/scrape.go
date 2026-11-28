@@ -92,7 +92,7 @@ type scrapeCfg struct {
 }
 
 func loadScrapeCfg() scrapeCfg {
-	c := scrapeCfg{WriteNFO: true, WriteImages: true, SkipSharedStills: true}
+	c := scrapeCfg{WriteNFO: true, WriteImages: true, SkipSharedStills: true, OmitDirectorEmby: true}
 	if v := settingValueCompat("scrape"); v != "" {
 		_ = json.Unmarshal([]byte(v), &c)
 	}
