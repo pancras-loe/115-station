@@ -61,7 +61,7 @@ onMounted(() => {
         >
           <HSelect
             v-model="cfg.scrape_when"
-            class="when-select"
+            style="width: 200px; min-width: 160px"
             :options="[
               { label: '生成Strm后', value: 'strm' },
               { label: '自动整理后', value: 'organize' },
@@ -81,7 +81,7 @@ onMounted(() => {
         </FieldRow>
 
         <FieldRow label="覆盖模式" tip="只补缺失 = 已有的文件不动；强制覆盖 = 按 TMDB 重新生成一遍。">
-          <HSegmented v-model="cfg.force" :options="[{ label: '只补缺失', value: false }, { label: '强制覆盖', value: true }]" />
+          <HSegmented v-model="cfg.force" :options="[{ label: '只补缺失', value: false }, { label: '强制覆盖', value: true }]" class="seg-gen" />
         </FieldRow>
 
         <FieldRow
@@ -89,7 +89,7 @@ onMounted(() => {
           tip="综艺常见同一季几十集挂同一张剧照。同一季里 3 集以上共用一张（或内容完全相同）时判为占位图，这些集不写集剧照，Emby 会改用剧的背景图。只在同一季内比较，别的季用过同一张图不算。"
           hint="同一季 3 集以上共用的剧照不写"
         >
-          <HSegmented v-model="cfg.skip_shared_stills" :options="[{ label: '不写', value: true }, { label: '照写', value: false }]" />
+          <HSegmented v-model="cfg.skip_shared_stills" :options="[{ label: '不写', value: true }, { label: '照写', value: false }]" class="seg-gen" />
         </FieldRow>
 
         <!-- VICETK：演员角色中文数据源（豆瓣 / IMDb） -->
@@ -105,7 +105,7 @@ onMounted(() => {
           tip="开启 = NFO 写入导演/编剧元素（Kodi/Jellyfin 需要）。注意：Emby 的 NFO 导入器会把导演插到演职员列表最前（压掉主演顺序）；用 Emby 观影保持关闭，导演信息由「演职人员补全」单独写入 Emby。"
           hint="默认关：Emby 演职员按演员出场序"
         >
-          <HSegmented v-model="cfg.omit_director_emby" :options="[{ label: '不写（Emby 推荐）', value: true }, { label: '写入（Kodi 用）', value: false }]" />
+          <HSegmented v-model="cfg.omit_director_emby" :options="[{ label: '不写（Emby 推荐）', value: true }, { label: '写入（Kodi 用）', value: false }]" class="seg-gen" />
         </FieldRow>
         <FieldRow
           label="演员与角色 · IMDb 源"
@@ -346,12 +346,6 @@ onMounted(() => {
 }
 
 /* VICETK：刮削内容里的「生成/跳过」选中态 —— 选中为 #F7893D 背景 + 黑字 */
-/* 「什么时候刮」下拉：限宽（HSelect 触发器默认 100% 撑满控制区） */
-:deep(.when-select .h-select-trigger) {
-  width: 200px;
-  min-width: 160px;
-}
-
 :deep(.seg-gen .h-seg-item[data-selected]) {
   background: #f7893d;
   color: #000;
