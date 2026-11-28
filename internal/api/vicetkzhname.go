@@ -11,7 +11,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -81,10 +80,9 @@ func vicetkFillZhNames(zh map[int]string, cast []tmdbCastMember) map[int]string 
 	}
 
 	// 提示词：任何语言的人名都给中文（含韩文谚文/日文假名/拉丁名）
-	prompt := fmt.Sprintf(
-		"把下面这些影视演员的名字翻译成简体中文（中文演员名用规范汉字写法，"+
-			"外国演员名用通行中文译名，韩文/日文名翻成对应汉字）。"+
-			"要求：人名按影视圈通行译法；只输出 JSON 对象，键是原名、值是中文，不要解释。\n\n%+v", items)
+	prompt := "把下面这些影视演员的名字翻译成简体中文（中文演员名用规范汉字写法、" +
+		"外国演员名用通行中文译名，韩文/日文名翻成对应汉字）。" +
+		"要求：人名按影视圈通行译法；只输出 JSON 对象，键是原名、值是中文，不要解释。\n\n" + vicetkJSONList(items)
 	messages := []map[string]string{
 		{"role": "system", "content": "你是影视元数据翻译助手，只输出 JSON。"},
 		{"role": "user", "content": prompt},
