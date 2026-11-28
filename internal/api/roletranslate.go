@@ -325,7 +325,12 @@ func rawHasPersonfillRoleKey() bool {
 func vicetkWithRolePrefix(role, prefix string) string {
 	role = strings.TrimSpace(strings.TrimSpace(role))
 	prefix = strings.TrimSpace(prefix)
-	if prefix == "" || role == "" || role == "演员" || role == "配音" {
+	if prefix == "" {
+		// ETK _format_actor_role_for_emby 默认行为：角色名中文时加「饰」前缀
+		// （用户没填自定义前缀 ≠ 不加前缀；明确不要前缀填一个空格）
+		prefix = "饰"
+	}
+	if role == "" || role == "演员" || role == "配音" {
 		return role
 	}
 	return prefix + " " + role

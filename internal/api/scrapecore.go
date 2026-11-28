@@ -534,7 +534,10 @@ func (r *titleRun) movieNFO(body []byte) {
 			continue
 		}
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(dest, name, b, "")
+			if r.put(dest, name, b, "") {
+				// VICETK：缓存这份 NFO（Emby FullRefresh 覆写后回写用，见 vicetktransmark.go）
+				vicetkCacheScrapedNFO("movie", r.tmdbID, filepath.Join(dest.Local, name), b)
+			}
 		}
 	}
 }
@@ -595,7 +598,9 @@ func (r *titleRun) tvNFO(body []byte) {
 	r.s.rep.sub("剧 / 季 NFO", 0, 0, "tvshow.nfo")
 	if !r.skip(t.Dir, "tvshow.nfo") {
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(t.Dir, "tvshow.nfo", b, "")
+			if r.put(t.Dir, "tvshow.nfo", b, "") {
+				vicetkCacheScrapedNFO("tv", r.tmdbID, filepath.Join(t.Dir.Local, "tvshow.nfo"), b)
+			}
 		}
 	}
 	// 季级 NFO：季名 / 简介 / 首播都在详情的 seasons 里，不用再按季请求

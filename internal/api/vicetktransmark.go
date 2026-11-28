@@ -17,7 +17,9 @@ package api
 import (
 	"log"
 	"net/url"
+	"os"
 	"strconv"
+	"time"
 
 	"115-station/internal/model"
 )
@@ -73,6 +75,23 @@ func vicetkNotifyEmbyRefresh(tmdbID int, mediaType string) {
 	if embyRefreshItem(cfg, itemID) {
 		log.Printf("  ➜ [角色名翻译] tmdb=%d（%s）已通知 Emby 刷新（FullRefresh）", tmdbID, mediaType)
 	}
+	// Emby FullRefresh 会把磁盘 NFO 换成它自己的导出格式（剥 order/thumb），延迟回写我们的版本
+	vicetkRewriteNFOAfterRefresh(tmdbID, mediaType)
+}
+
+// vicetkRewriteNFOAfterRefresh VICETK（2026-11-28）：Emby FullRefresh 后 NFO 会被
+// Emby 自己的「保存元数据到 NFO」覆写（剥 order/thumb、加 outline/lockdata/dateadded，
+// 演员排序丢失）。等 Emby 刷新完（约 15s）把我们刮削生成的 NFO 原样重写回去，
+// 保住 order/thumb。Emby 内存里已有最新数据，重写文件不影响 Emby 展示。
+func vicetkRewriteNFOAfterRefresh(tmdbID int, mediaType string) {
+	go func() {
+		time.Sleep(15 * time.Second)
+		if n := vicetkLatestScrapedNFO(tmdbID); n.path != "" {
+			if err := os.WriteFile(n.path, n.body, 0o644); err == nil {
+				log.Printf("  ➜ [角色名翻译] tmdb=%d NFO 已回写（保住 order/thumb，防 Emby 覆写）", tmdbID)
+			}
+		}
+	}()
 }
 
 // vicetkEmbyItemOfTmdb 按 TMDB id 在 Emby 里找条目 ID。

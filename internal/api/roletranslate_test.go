@@ -146,8 +146,8 @@ func TestVicetkApplyZhRolesFromCache(t *testing.T) {
 		{Name: "Christian Bale", Role: "Batman", TmdbID: "6"},
 	}
 	got := applyVicetkZhRoles(actors)
-	if got[0].Role != "小丑" {
-		t.Errorf("缓存命中应替换成中文: %q", got[0].Role)
+	if got[0].Role != "饰 小丑" { // 2026-11-28 起默认加「饰」前缀（ETK 同款）
+		t.Errorf("缓存命中应替换成中文+饰前缀: %q", got[0].Role)
 	}
 	if got[1].Role != "Batman" {
 		t.Errorf("未命中的保持原文: %q", got[1].Role)
