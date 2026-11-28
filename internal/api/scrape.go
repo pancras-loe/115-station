@@ -301,6 +301,10 @@ func nfoActorsOf(cast []tmdbCastMember) []nfoActor {
 		ids = append(ids, c.ID)
 	}
 	zh := cachedZhNames(ids)
+	// VICETK（2026-11-28）：TMDB 缓存没中文名的（外国演员 TMDB 无中文条目、
+	// 韩文谚文名 unicode.Han 不认）→ 批量送 AI 翻名字再落 PersonMeta 缓存。
+	// 与角色名翻译同一开关（personfill.role_translate 系）；AI 没配时零请求。
+	zh = vicetkFillZhNames(zh, cast)
 	imgBase := tmdbImageBase()
 	out := make([]nfoActor, 0, len(cast))
 	for _, c := range cast {

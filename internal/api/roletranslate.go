@@ -161,11 +161,15 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 		}
 	}
 
-	// 提示词：影视角色名直译，JSON 返回，不给解释
+	// 提示词：影视角色名直译，JSON 返回，不给解释。
+	// 2026-11-28 强化：职位/身份词（Prosecutor→检察官）、韩文/日文角色名也必须翻，
+		// 此前「不确定的保留原文」让 AI 把这些通用词也拒翻了（138 条空退避的主因）
 	prompt := fmt.Sprintf(
 		"把下面这些影视作品里的角色名（character）翻译成简体中文。"+
-			"要求：人名照影视圈通行译法，称号保留（如 Captain → 上尉/队长按知名译法）；"+
-			"不确定的保留原文。只输出 JSON 对象，键是原文、值是中文，不要任何解释。\n\n%+v", items)
+			"要求：人名照影视圈通行译法；职位/身份描述词也要翻（Prosecutor → 检察官、"+
+			"Interview → 受访者、Film Director → 电影导演）；韩文/日文角色名翻成中文；"+
+			"每个词都必须给出中文，实在无法意译的音译。只输出 JSON 对象，键是原文、值是中文，"+
+			"不要任何解释，不要保留原文。\n\n%+v", items)
 
 	messages := []map[string]string{
 		{"role": "system", "content": "你是影视元数据翻译助手，只输出 JSON。"},
