@@ -61,7 +61,6 @@ onMounted(() => {
         >
           <HSelect
             v-model="cfg.scrape_when"
-            style="width: 200px; min-width: 160px"
             :options="[
               { label: '生成Strm后', value: 'strm' },
               { label: '自动整理后', value: 'organize' },
