@@ -253,6 +253,9 @@ func vicetkKaleidoLayer(img *image.RGBA, poster image.Image, dx, dy, dw, dh int,
 	coverCrop(layer, poster, image.Rect(0, 0, dw, dh))
 	// 马卡龙调色（ETK adjust_color_macaron：饱和/明度钳到中间带，色相保持）
 	vicetkMacaronize(layer)
+	// VICETK（对照设计稿）：两翼叠影整体压暗——设计稿的叠影是暗调背景，
+	// 不压的话两翼亮部占比 23~35%（设计稿全图 6.4%）
+	vicetkDarkenLayer(layer, 0.62)
 	// alpha 混合进主画布
 	a := uint8(alpha * 255)
 	for y := 0; y < dh; y++ {
@@ -272,6 +275,23 @@ func vicetkKaleidoLayer(img *image.RGBA, poster image.Image, dx, dy, dw, dh int,
 			ng := (gg*(255-na) + (lg>>8)*na) / 255
 			nb := (bb*(255-na) + (lb>>8)*na) / 255
 			img.SetRGBA(tx, ty, color.RGBA{uint8(nr), uint8(ng), uint8(nb), 255})
+		}
+	}
+}
+
+
+// vicetkDarkenLayer 叠影层整体压暗（factor 0–1，1 为不变）。RGB 直乘。
+func vicetkDarkenLayer(img *image.RGBA, factor float64) {
+	bd := img.Bounds()
+	for y := bd.Min.Y; y < bd.Max.Y; y++ {
+		for x := bd.Min.X; x < bd.Max.X; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(float64(r>>8) * factor),
+				G: uint8(float64(g>>8) * factor),
+				B: uint8(float64(b>>8) * factor),
+				A: 255,
+			})
 		}
 	}
 }
