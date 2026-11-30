@@ -39,6 +39,8 @@ export interface FullSyncConfig {
   mode: FullSyncMode
   /** 失效 STRM 检测：全量同步后标出「本地还在、网盘已删」的条目，只打标不删 */
   detect_orphans: boolean
+  /** VICETK：强制重写 STRM（内容一致也照写）。换了直连域名/格式后全量刷新用，平时别开 */
+  force_rewrite_strm?: boolean
   /** 全量同步有新文件时通知 Emby 刷新，默认关 */
   refresh_emby: boolean
   /** 定时全量开关。只在 detect_orphans 打开时生效，后端同样按此判定 */

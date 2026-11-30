@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"115-station/internal/config"
@@ -261,6 +262,21 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 
 	// 读取 STRM 直链配置
 	domain, format, keepExt, skipExist := h.getStrmConfig()
+	// VICETK：强制重写 STRM（换了直连域名/格式后全量刷新）。开着时「内容一致」也照写
+	forceRewrite := false
+	var fullCfg struct {
+		ForceRewriteStrm bool `json:"force_rewrite_strm"`
+	}
+	if raw := h.getSettingValue("full"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &fullCfg)
+		forceRewrite = fullCfg.ForceRewriteStrm
+	}
+	// 强制重写：整个同步期间「内容一致也照写」（writeStrmNamed 查这个包级开关）
+	if forceRewrite {
+		forceRewriteStrm.Store(true)
+		defer forceRewriteStrm.Store(false)
+		log.Printf("[同步] ⚠ 已开启强制重写 STRM：所有条目照写（换了直连域名/格式后的全量刷新）")
+	}
 
 	// 过滤器：视频组生成 strm；附属组 = 图片后缀 ∪ 数据后缀 ∪ .nfo（始终包含）
 	filter := &syncFilter{
@@ -1039,6 +1055,11 @@ func rename115IsParamError(msg string) bool {
 	return strings.Contains(msg, "参数") || strings.Contains(msg, "param") || strings.Contains(msg, "argument")
 }
 
+
+// forceRewriteStrm VICETK：本次全量同步是否强制重写 STRM（内容一致也写）。
+// 全量同步开始时置位、完成/失败复位；同步任务队列串行执行，包级变量安全。
+var forceRewriteStrm atomic.Bool
+
 // getStrmConfig 读取 STRM 直链配置。
 // 配置由前端 SaveSetting 写进 setting.yaml，只读 DB 的旧写法永远读不到
 func (h *Handler) getStrmConfig() (domain, format string, keepExt, skipExist bool) {
@@ -1119,9 +1140,12 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 
 	// 已存在：配置了跳过就跳过；没配跳过但内容一模一样，写了也是原样，同样算没动。
 	// 例外：直链还没带 .iso 的 ISO 照写 —— 存量补 .iso 靠全量同步走到这里（strmiso.go）
-	if old, err := os.ReadFile(strmPath); err == nil {
-		if string(old) == streamURL || (skipExist && !strmMissingISOExt(string(old), f.Name)) {
-			return strmRel, false, nil
+	// VICETK：强制重写开着时无视以上两条，全部照写
+	if !forceRewriteStrm.Load() {
+		if old, err := os.ReadFile(strmPath); err == nil {
+			if string(old) == streamURL || (skipExist && !strmMissingISOExt(string(old), f.Name)) {
+				return strmRel, false, nil
+			}
 		}
 	}
 

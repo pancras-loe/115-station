@@ -435,6 +435,12 @@ const MODE_OPTIONS: { label: string; value: FullSyncMode }[] = [
           </template>
 
           <FieldRow
+            label="强制重写 STRM"
+            tip="开了之后全量同步把每个 STRM 都照写一遍（内容一致也写）。换了直连域名/直链格式后开一次、跑完全量就关掉——日常开着只是白白写盘。"
+          >
+            <HSwitch v-model="cfg.force_rewrite_strm" aria-label="强制重写 STRM" />
+          </FieldRow>
+          <FieldRow
             label="全量后刷新 Emby"
             tip="全量同步有新文件时通知 Emby 扫描入库。手动同步按有新文件的库通知，定时全量按媒体库根通知。多个库共用一个 Emby 库时可能重扫共享库。增量同步按本轮变动的目录通知。"
           >
