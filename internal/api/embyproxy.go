@@ -233,7 +233,11 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			// 直接请求该 URL——/d/ 入口按请求 UA 换链 302，播放行为与原来完全一致。
 			// STRM 读不出直链时退回本站 stream 入口（原行为）。
 			streamURL := embyStreamURL(resp.Request, match[1], id)
-			if directURL := readStrmDirectURL(db, cfg, strmPath); directURL != "" {
+			// Path 有两种形态：本地 .strm 路径（读内容取直链）或 Emby 探测后已持久化的
+			// 直链本体（http://…/d/{pc}.mkv?/…）——后者直接用，就是目标格式。
+			if strings.HasPrefix(strmPath, "http://") || strings.HasPrefix(strmPath, "https://") {
+				streamURL = strmPath
+			} else if directURL := readStrmDirectURL(db, cfg, strmPath); directURL != "" {
 				streamURL = directURL
 			} else {
 				vlog("[播放] ○ STRM 直链读不出（path=%q），退回 stream 入口", strmPath)
