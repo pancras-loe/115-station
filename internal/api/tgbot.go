@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,21 +97,129 @@ type tgChat struct {
 	ID   int64  `json:"id"`
 	Type string `json:"type"`
 }
+type tgEntity struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	URL    string `json:"url"`
+}
+type tgInlineButton struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+type tgReplyMarkup struct {
+	InlineKeyboard [][]tgInlineButton `json:"inline_keyboard"`
+}
 type tgMessage struct {
 	ID   int64  `json:"message_id"`
 	From tgUser `json:"from"`
 	Chat tgChat `json:"chat"`
 	Text string `json:"text"`
 	// 带图片 / 文件的消息（从频道转发来的常带封面图）文字在 caption 里，text 是空的
-	Caption string `json:"caption"`
+	Caption         string         `json:"caption"`
+	Entities        []tgEntity     `json:"entities"`
+	CaptionEntities []tgEntity     `json:"caption_entities"`
+	ReplyMarkup     *tgReplyMarkup `json:"reply_markup"`
 }
 
-// body 是这条消息的文字：普通消息取 text，带图的取 caption。
+// body 是这条消息的文字：普通消息取 text，带图的取 caption；
+// 频道转发常把 115 链接藏在超链接（text_link，如「🔗 链接: 点击跳转」）或内联按钮里，
+// 纯文本里没有 URL，这里把其中的可识别下载/分享链接补进正文，方便后续统一提取链接与提取码。
 func (m *tgMessage) body() string {
-	if m.Text != "" {
-		return m.Text
+	text, entities := m.Text, m.Entities
+	if text == "" {
+		text, entities = m.Caption, m.CaptionEntities
 	}
-	return m.Caption
+	return tgExpandLinks(text, entities, m.ReplyMarkup)
+}
+
+func tgIsDownloadURL(u string) bool {
+	u = strings.TrimSpace(u)
+	return u != "" && (reBotDownloadLink.MatchString(u) || isAliShareLink(u))
+}
+
+// tgUTF16ByteOffset 把 Telegram 实体用的 UTF-16 偏移换算成 UTF-8 字节位置。
+func tgUTF16ByteOffset(s string, u16 int) (int, bool) {
+	if u16 < 0 {
+		return 0, false
+	}
+	cur := 0
+	for i, r := range s {
+		if cur == u16 {
+			return i, true
+		}
+		if r > 0xFFFF {
+			cur += 2
+		} else {
+			cur++
+		}
+		if cur > u16 {
+			return 0, false
+		}
+	}
+	if cur == u16 {
+		return len(s), true
+	}
+	return 0, false
+}
+
+func tgExpandLinks(text string, entities []tgEntity, markup *tgReplyMarkup) string {
+	type insert struct {
+		pos int
+		url string
+	}
+	var inserts []insert
+	var tail []string
+	seen := map[string]bool{}
+	for _, e := range entities {
+		if e.Type != "text_link" {
+			continue
+		}
+		u := strings.TrimSpace(e.URL)
+		if !tgIsDownloadURL(u) || seen[u] || strings.Contains(text, u) {
+			continue
+		}
+		seen[u] = true
+		if e.Length > 0 {
+			if pos, ok := tgUTF16ByteOffset(text, e.Offset+e.Length); ok {
+				inserts = append(inserts, insert{pos: pos, url: u})
+				continue
+			}
+		}
+		tail = append(tail, u)
+	}
+	if markup != nil {
+		for _, row := range markup.InlineKeyboard {
+			for _, btn := range row {
+				u := strings.TrimSpace(btn.URL)
+				if !tgIsDownloadURL(u) || seen[u] || strings.Contains(text, u) {
+					continue
+				}
+				seen[u] = true
+				tail = append(tail, u)
+			}
+		}
+	}
+	if len(inserts) == 0 && len(tail) == 0 {
+		return text
+	}
+	sort.SliceStable(inserts, func(i, j int) bool { return inserts[i].pos < inserts[j].pos })
+	var b strings.Builder
+	prev := 0
+	for _, ins := range inserts {
+		b.WriteString(text[prev:ins.pos])
+		b.WriteByte(' ')
+		b.WriteString(ins.url)
+		prev = ins.pos
+	}
+	b.WriteString(text[prev:])
+	for _, u := range tail {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(u)
+	}
+	return b.String()
 }
 
 type tgCallback struct {
