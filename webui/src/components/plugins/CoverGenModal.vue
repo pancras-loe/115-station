@@ -345,14 +345,16 @@ defineExpose({ loadCovers })
                「选择要【忽略】的媒体库」勾选框；标题自动生成（中文=库名，英文后端推断） -->
           <FieldRow label="选择要【忽略】的媒体库" wide hint="勾选的库不生成封面；不勾 = 全部生成。标题自动按库名生成（中文 = 库名，英文自动推断）。">
             <div class="lib-checks">
-              <label v-for="lib in liveLibs" :key="lib" class="lib-check">
+              <!-- HCheckbox 根元素本身就是 label：外层再套一层 label 会把一次点击
+                   派发两次切换（开了又关），看起来就是「点不动」。外层用 div -->
+              <div v-for="lib in liveLibs" :key="lib" class="lib-check">
                 <HCheckbox
                   :model-value="(form.exclude_libraries ?? []).includes(lib)"
                   :aria-label="`忽略 ${lib}`"
                   @update:model-value="(v: boolean) => toggleExcludeLib(lib, Boolean(v))"
                 />
                 <span>{{ lib }}</span>
-              </label>
+              </div>
               <p v-if="!liveLibs.length" class="muted">还没读到媒体库列表（先配置 Emby 或等库同步）。</p>
             </div>
           </FieldRow>
