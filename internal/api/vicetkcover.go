@@ -228,8 +228,10 @@ func coverDesignKaleido(img *image.RGBA, zh, en string, posters []image.Image) {
 	ph := int(float64(h) * .82)
 	mx := (w - pw) / 2
 	my := (h - ph) / 2
-	// VICETK（对照设计稿）：去掉奶白垫层——设计稿中央海报直接压在叠影上，无白边
+	// VICETK（对照设计稿）：去掉奶白垫层，主图压在叠影上；
+	// 主图轻压 0.85（设计稿中央比两翼更暗，44 vs 65/42）
 	coverCrop(img, main, image.Rect(mx, my, mx+pw, my+ph))
+	vicetkDarkenRect(img, image.Rect(mx, my, mx+pw, my+ph), 0.85)
 
 	// 标题区：底部深色渐变 + 白字
 	coverShade(img, image.Rect(0, h*3/4, w, h), color.RGBA{A: 255}, 0, .6, false)
@@ -279,6 +281,22 @@ func vicetkKaleidoLayer(img *image.RGBA, poster image.Image, dx, dy, dw, dh int,
 	}
 }
 
+
+
+// vicetkDarkenRect 矩形区域压暗（factor 0–1）。与 vicetkDarkenLayer 同法但限区域。
+func vicetkDarkenRect(img *image.RGBA, r image.Rectangle, factor float64) {
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(float64(c.R) * factor),
+				G: uint8(float64(c.G) * factor),
+				B: uint8(float64(c.B) * factor),
+				A: c.A,
+			})
+		}
+	}
+}
 
 // vicetkDarkenLayer 叠影层整体压暗（factor 0–1，1 为不变）。RGB 直乘。
 func vicetkDarkenLayer(img *image.RGBA, factor float64) {
