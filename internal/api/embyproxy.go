@@ -228,12 +228,18 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 				continue
 			}
 			id, _ := ms["Id"].(string)
+			// VICETK（2026-11-30 需求）：PlaybackInfo 里显示 STRM 的 302 直链本体
+			// （http://直连域名/电影/…/xxx.mkv/d/{pickcode}.mkv?/…），客户端拿到后
+			// 直接请求该 URL——/d/ 入口按请求 UA 换链 302，播放行为与原来完全一致。
+			// STRM 读不出直链时退回本站 stream 入口（原行为）。
 			streamURL := embyStreamURL(resp.Request, match[1], id)
+			if directURL := readStrmDirectURL(db, cfg, strmPath); directURL != "" {
+				streamURL = directURL
+			}
 			if pc != "" {
 				prefetchPickcodeLink(db, cfg, pc, resp.Request.UserAgent())
 			}
-			// 参考 MediaWarp 的流入口接管：让客户端请求本站的 stream，
-			// 由实际播放请求的 UA 换链。DirectStream 此时返回 302，不传媒体字节。
+			// 直链已带完整路径，客户端直接打它；不再依赖 /Videos stream 中转。
 			ms["Path"] = streamURL
 			ms["DirectStreamUrl"] = streamURL
 			ms["Protocol"] = "Http"
