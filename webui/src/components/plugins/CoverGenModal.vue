@@ -356,9 +356,9 @@ defineExpose({ loadCovers })
                    派发两次切换（开了又关），看起来就是「点不动」。外层用 div -->
               <div v-for="lib in liveLibs" :key="lib" class="lib-check">
                 <HCheckbox
-                  :model-value="(form.exclude_libraries ?? []).includes(lib)"
+                  :checked="(form.exclude_libraries ?? []).includes(lib)"
                   :aria-label="`忽略 ${lib}`"
-                  @update:model-value="(v: boolean) => toggleExcludeLib(lib, Boolean(v))"
+                  @update:checked="(v: boolean) => toggleExcludeLib(lib, Boolean(v))"
                 />
                 <span>{{ lib }}</span>
               </div>
