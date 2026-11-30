@@ -235,12 +235,26 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			streamURL := embyStreamURL(resp.Request, match[1], id)
 			// Path 有两种形态：本地 .strm 路径（读内容取直链）或 Emby 探测后已持久化的
 			// 直链本体（http://…/d/{pc}.mkv?/…）——后者直接用，就是目标格式。
+			direct := ""
 			if strings.HasPrefix(strmPath, "http://") || strings.HasPrefix(strmPath, "https://") {
-				streamURL = strmPath
-			} else if directURL := readStrmDirectURL(db, cfg, strmPath); directURL != "" {
-				streamURL = directURL
+				direct = strmPath
+			} else if d := readStrmDirectURL(db, cfg, strmPath); d != "" {
+				direct = d
+			}
+			if direct != "" {
+				streamURL = direct
 			} else {
 				vlog("[播放] ○ STRM 直链读不出（path=%q），退回 stream 入口", strmPath)
+			}
+			// VICETK：直链域名要换成「客户端访问本站的地址」——STRM 里写的直连域名
+			// 可能是容器网桥/NAS 内网名（如 172.17.0.1），只有本机 Emby 可达；
+			// 客户端（Windows/手机）直连会失败。客户端连得上本站反代的地址
+			// 就是 X-Original-Host（访问 Emby 用的同源地址），换上去必然可达。
+			if clientHost != "" {
+				if u, perr := url.Parse(streamURL); perr == nil && u.Host != "" && u.Host != clientHost {
+					u.Host = clientHost
+					streamURL = u.String()
+				}
 			}
 			if pc != "" {
 				prefetchPickcodeLink(db, cfg, pc, resp.Request.UserAgent())
