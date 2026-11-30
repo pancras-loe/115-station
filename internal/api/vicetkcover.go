@@ -294,9 +294,10 @@ func vicetkMacaronize(img *image.RGBA) {
 				continue
 			}
 			ss = math.Max(.3, math.Min(.7, ss))
-			// VICETK（对照设计稿 2026-11-30）：原 .6–.85 把整体提得太亮
-			// （亮部占比 20.4% vs 设计稿 6.4%），压到 .45–.7 更贴近设计的暗调
-			ll = math.Max(.45, math.Min(.7, ll))
+			// VICETK（对照设计稿 2026-11-30）：原 .6–.85 把整体提得太亮。
+			// 下限不能高——高下限会把暗部抬亮（v1 20.4%→v2 .45 反而 46.1%）。
+			// 设计稿亮部 6.4% = 暗部保持暗、亮部压下：铌 .25–.7
+			ll = math.Max(.25, math.Min(.7, ll))
 			img.Set(x, y, coverFromHSL(hh, ss, ll))
 		}
 	}
