@@ -887,7 +887,7 @@ func coverCompose(cfg coverGenCfg, name string, posters []image.Image, coverItem
 	case "editorial_b":
 		coverDesignB(img, zh, en, posters)
 	case "vicetk_kaleido": // VICETK: 幻彩叠影（ETK 单图1）
-		coverDesignKaleido(img, zh, en, posters)
+		coverDesignKaleidoETK(img, zh, en, posters)
 	case "editorial_d":
 		coverDesignD(img, zh, en, posters)
 	case "editorial_e":
