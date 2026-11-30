@@ -218,6 +218,8 @@ watch(show, async (v) => {
   }
   void loadSamples()
   void loadCovers()
+  // 「标题与范围」页签的忽略勾选框要库列表——打开弹窗就拉一次，不等用户切预览
+  void loadLive()
   // 已选样式可能排在列表后面，打开时把它滚进可视区。
   await nextTick()
   thumbsEl.value?.querySelector('.thumb.on')?.scrollIntoView({ block: 'nearest' })
