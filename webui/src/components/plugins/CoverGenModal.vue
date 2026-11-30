@@ -127,6 +127,11 @@ async function loadLive() {
   } catch (e) {
     if (seq !== liveSeq) return
     liveImage.value = ''
+    // 400 的错误体里也带 libraries（如「电视节目」空库没海报）——勾选框要用
+    if (e && typeof e === 'object' && 'libraries' in (e as Record<string, unknown>)) {
+      const libs = (e as { libraries?: string[] }).libraries
+      if (libs?.length) liveLibs.value = libs
+    }
     liveErr.value = e instanceof Error ? e.message : '预览失败'
   } finally {
     if (seq === liveSeq) liveLoading.value = false

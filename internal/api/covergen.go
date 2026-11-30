@@ -1268,19 +1268,31 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if len(libs) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "没有可用媒体库，请检查包含/排除设置与 Emby 配置"})
-		return
-	}
 	names := make([]string, 0, len(libs))
-	lib := libs[0]
-	for _, l := range libs {
-		names = append(names, l.Name)
-		if l.Name == req.Library {
-			lib = l
+	// VICETK：请求了特定库先取它；取不到海报的库（空库/纯文件夹库如「电视节目」）
+	// 跳过顺延到下一个有海报的——不然一个空库把整个预览打挂，「忽略的媒体库」
+	// 勾选框也拿不到列表。全都没有才报错（库名照样回，前端勾选框要它）。
+	var lib *coverLib
+	for i := range libs {
+		names = append(names, libs[i].Name)
+		if lib == nil && (req.Library == "" || libs[i].Name == req.Library) &&
+			len(h.coverPreviewPosters(cfg, libs[i])) > 0 {
+			lib = &libs[i]
 		}
 	}
-	imgs := h.coverPreviewPosters(cfg, lib)
+	if lib == nil {
+		for i := range libs {
+			if len(h.coverPreviewPosters(cfg, libs[i])) > 0 {
+				lib = &libs[i]
+				break
+			}
+		}
+	}
+	if lib == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "所有媒体库都没有可用海报（空库或条目无海报）", "libraries": names})
+		return
+	}
+	imgs := h.coverPreviewPosters(cfg, *lib)
 	if len(imgs) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "媒体库《" + lib.Name + "》没有可用海报", "libraries": names})
 		return
