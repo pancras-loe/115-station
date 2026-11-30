@@ -304,7 +304,8 @@ func TestFnosProxyRedirectsThirdPartyClient(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&info)
 	resp.Body.Close()
-	if len(info.MediaSources) != 1 || !strings.HasPrefix(fmt.Sprint(info.MediaSources[0]["DirectStreamUrl"]), "/Videos/i1/stream?") {
+	// 2026-11-30 起 PlaybackInfo 显示 STRM 直链本体（fixture strm 指向 station.example）
+	if len(info.MediaSources) != 1 || !strings.HasPrefix(fmt.Sprint(info.MediaSources[0]["DirectStreamUrl"]), "https://station.example/d/") {
 		t.Fatalf("PlaybackInfo 没改写: %+v", info)
 	}
 

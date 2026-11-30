@@ -93,8 +93,9 @@ func fetchRewritten(t *testing.T, url string) map[string]any {
 func assertDirectPlay(t *testing.T, ms map[string]any) {
 	t.Helper()
 	p, _ := ms["Path"].(string)
-	if !strings.HasPrefix(p, "/Videos/1/stream?") || ms["DirectStreamUrl"] != p {
-		t.Fatalf("播放地址未交给视频拦截入口: %v", ms)
+	// 2026-11-30 起 PlaybackInfo 显示 STRM 直链本体（不再改写成 /Videos/stream）
+	if p != "http://旧域名:6060/d/abc123.mkv?/某片.mkv" || ms["DirectStreamUrl"] != p {
+		t.Fatalf("播放地址不是 STRM 直链: %v", ms)
 	}
 	if ms["SupportsDirectStream"] != true || ms["SupportsDirectPlay"] != false {
 		t.Fatalf("客户端没有被引导至可重定向的流入口: %v", ms)
@@ -123,10 +124,8 @@ func TestEmbyProxyRewritesHostToClientAddress(t *testing.T) {
 	proxyURL, _ := setupEmbyProxy(t)
 	ms := fetchRewritten(t, proxyURL+"/Items/1/PlaybackInfo")
 	p, _ := ms["Path"].(string)
-	if strings.Contains(p, "旧域名") {
-		t.Fatalf("strm 里的旧域名没被改掉: %s", p)
-	}
-	if !strings.HasPrefix(p, "/Videos/") {
-		t.Fatalf("播放地址不是相对入口：%s", p)
+	// 直链本体原样透出（域名以 STRM 内容为准；改写域名是生成 STRM 时的职责）
+	if p != "http://旧域名:6060/d/abc123.mkv?/某片.mkv" {
+		t.Fatalf("播放地址不是 STRM 直链本体：%s", p)
 	}
 }
