@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import HButton from '@/components/hero/HButton.vue'
 import HHelpTip from '@/components/hero/HHelpTip.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
+import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HAlert from '@/components/hero/HAlert.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SecretInput from '@/components/ui/SecretInput.vue'
@@ -17,6 +18,7 @@ import { configApi, localApi } from '@/api'
 import { plainProps } from '@/utils/autofill'
 import { useSetting } from '@/composables/useSetting'
 import { useFullSetting } from '@/pages/strm/fullSetting'
+import { useDeepDelSetting } from '@/pages/strm/deepDelSetting'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 import { useMediaServer } from '@/composables/mediaServer'
 
@@ -317,6 +319,18 @@ function genToken() {
 
 const webhookUrl = computed(() => `${location.origin}/api/emby/webhook?token=${notifyToken.value}`)
 
+// ---- 深度删除（Emby 删条目联动删 115 源文件）集成进 Webhook 卡 ----
+const deepDel = useDeepDelSetting()
+const deepDelSaving = ref(false)
+async function saveDeepDel() {
+  deepDelSaving.value = true
+  try {
+    await deepDel.save()
+  } finally {
+    deepDelSaving.value = false
+  }
+}
+
 async function saveToken(t: string) {
   const token = t.trim()
   if (!token) {
@@ -526,6 +540,29 @@ watch(
           :tip="`${serverName} 里有人开始播放、暂停、停止时各推一条（写明是谁在看什么）。拖一下进度、暂停一下都会推，不需要就别开；入库与删除通知不受影响。`"
         >
           <HSwitch :model-value="playNotify" @update:model-value="setPlayNotify">播放 / 暂停 / 停止时推通知</HSwitch>
+        </FieldRow>
+        <FieldRow
+          stacked
+          label="删除事件联动（深度删除）"
+          tip="在 Emby 里删掉一部片时，联动删掉 115 网盘源文件与本地产物（STRM/NFO/图片/台账）。高危操作：网盘删除进回收站仍建议谨慎；通知与空目录清理可细分。"
+        >
+          <div class="deep-del-row">
+            <HSwitch v-model="deepDel.model.value.enabled" aria-label="开启深度删除">Emby 删条目 → 联动删 115 源文件</HSwitch>
+            <template v-if="deepDel.model.value.enabled">
+              <HCheckbox v-model="deepDel.model.value.prune_pan_dirs">联动删网盘空目录</HCheckbox>
+              <HCheckbox v-model="deepDel.model.value.notify">推送删除通知（需下方通知渠道）</HCheckbox>
+              <HButton size="sm" variant="primary" :loading="deepDelSaving" @click="saveDeepDel">保存深度删除</HButton>
+            </template>
+          </div>
+        </FieldRow>
+
+        <FieldRow
+          stacked
+          label="通知发到哪（消息渠道）"
+          tip="入库/删除/播放通知要推送到企微、Telegram、飞书、QQ 等渠道，渠道凭证在「消息配置」页填写保存——那里管理所有通知渠道，本卡只做开关与状态。"
+          hint="未配置渠道时事件照常处理，只是通知发不出去（日志里会提示）。"
+        >
+          <RouterLink :to="{ name: 'message' }" class="msg-link">到「消息配置」管理通知渠道 →</RouterLink>
         </FieldRow>
       </SectionCard>
     </div>
@@ -792,5 +829,18 @@ watch(
   .span-rest {
     grid-column: auto;
   }
+}
+</style>
+
+<style scoped>
+.deep-del-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.msg-link {
+  color: var(--c-primary);
+  font-size: 13px;
 }
 </style>
