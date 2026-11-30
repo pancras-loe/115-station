@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import HColorInput from '@/components/hero/HColorInput.vue'
 import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HSlider from '@/components/hero/HSlider.vue'
@@ -7,7 +7,6 @@ import HSwitch from '@/components/hero/HSwitch.vue'
 import HButton from '@/components/hero/HButton.vue'
 import HSpinner from '@/components/hero/HSpinner.vue'
 import HTabs from '@/components/hero/HTabs.vue'
-import HModal from '@/components/hero/HModal.vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
@@ -20,7 +19,6 @@ import { pluginsApi } from '@/api'
 import type { CoverGenConfig } from '@/api/plugins'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 
-const show = defineModel<boolean>('show', { required: true })
 const { message } = useFeedback()
 
 const DEFAULTS: CoverGenConfig = {
@@ -153,7 +151,6 @@ function schedule(fn: () => void) {
 watch(
   () => [form.value.background, form.value.custom_color, form.value.color_ratio, form.value.blur, form.value.titles, liveLib.value],
   () => {
-    if (!show.value) return
     schedule(() => {
       void loadSamples()
       if (liveOn.value) void loadLive()
@@ -164,7 +161,7 @@ watch(
 watch(
   () => [form.value.style, form.value.strategy, form.value.poster_count, form.value.include, form.value.blacklist],
   () => {
-    if (show.value && liveOn.value) schedule(() => void loadLive())
+    if (liveOn.value) schedule(() => void loadLive())
   },
 )
 
@@ -203,8 +200,7 @@ async function clean() {
 }
 
 // ============ 打开 / 保存 ============
-watch(show, async (v) => {
-  if (!v) return
+onMounted(async () => {
   tab.value = 'style'
   liveOn.value = false
   liveImage.value = ''
@@ -230,7 +226,6 @@ async function save() {
   try {
     await pluginsApi.saveCoverGen({ ...form.value, cron: form.value.cron.trim() })
     message.success('配置已保存')
-    show.value = false
   } catch (e) {
     toastError(e, '保存失败')
   } finally {
@@ -238,11 +233,23 @@ async function save() {
   }
 }
 
+defineProps<{ running?: boolean }>()
+const emit = defineEmits<{ run: [] }>()
 defineExpose({ loadCovers })
 </script>
 
 <template>
-  <HModal v-model:show="show" title="媒体库海报" class="cg-modal" width="920px">
+  <div class="cg-page">
+    <header class="cg-head">
+      <div>
+        <h2 class="cg-title">媒体库海报</h2>
+        <p class="cg-desc">从 Emby 媒体库选海报合成带库名的封面并推送；支持定时。改完配置点保存，点「立即生成」马上出图。</p>
+      </div>
+      <div class="cg-actions">
+        <HButton variant="tertiary" :disabled="saving" @click="save">保存</HButton>
+        <HButton variant="primary" :loading="running" @click="emit('run')">立即生成</HButton>
+      </div>
+    </header>
     <div class="h-tabs-page">
 <HTabs v-model="tab" :items="[{ value: 'style', label: '封面样式' }, { value: 'title', label: '标题与范围' }, { value: 'run', label: '生成与定时' }, { value: 'gallery', label: '已生成', count: covers.length }, { value: 'log', label: '日志' }]" />
 <template v-if="tab === 'style'">
@@ -411,14 +418,7 @@ defineExpose({ loadCovers })
 </template>
 <PluginLogPanel v-if="tab === 'log'" plugin-key="covergen" class="pane" />
 </div>
-
-    <template #footer>
-      <div class="foot">
-        <HButton variant="tertiary" @click="show = false">取消</HButton>
-        <HButton variant="primary" :loading="saving" @click="save">保存</HButton>
-      </div>
-    </template>
-  </HModal>
+  </div>
 </template>
 
 <style scoped>
