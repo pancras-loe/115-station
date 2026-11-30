@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,12 +48,11 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "读取请求失败"})
 		return
 	}
-	var payload map[string]interface{}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		// Emby 通知里内容类型选成 form 时会走到这里，把开头打出来一眼就能看出来
+	payload, ok := webhookPayload(body)
+	if !ok {
 		h.noteEmbyWebhook("reject", "请求体不是 JSON（Emby 里的内容类型要选 application/json）")
-		webhookRejectLog("json", "[Emby Webhook] ✗ 来自 %s 的请求体不是 JSON（Content-Type=%q）: %v，开头: %q",
-			c.ClientIP(), c.ContentType(), err, truncateStr(string(body), 200))
+		webhookRejectLog("json", "[Emby Webhook] ✗ 来自 %s 的请求体不是 JSON（Content-Type=%q），开头: %q",
+			c.ClientIP(), c.ContentType(), truncateStr(string(body), 200))
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 JSON"})
 		return
 	}
@@ -478,4 +478,48 @@ func embyIsDirItemType(t string) bool {
 		return true
 	}
 	return false
+}
+
+// webhookPayload 解析 Webhook 请求体：直接 JSON；不行再试 multipart 里 name=data 的 JSON part。
+// 返回 ok=false 时调用方按「不是 JSON」拒收。
+func webhookPayload(body []byte) (map[string]interface{}, bool) {
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err == nil {
+		return payload, true
+	}
+	if inner, ok := multipartJSONPart(body); ok {
+		var p map[string]interface{}
+		if err := json.Unmarshal(inner, &p); err == nil {
+			return p, true
+		}
+	}
+	return nil, false
+}
+
+// multipartJSONPart 从 multipart/form-data 请求体里剥出 name=data 的 JSON part。
+// Emby Webhooks 插件的 Multipart 模式把整个 JSON 塞在一个 part 里；Go 的
+// multipart.Reader 要求按 boundary 逐 part 读，这里手拆更快也更宽容
+// （boundary 行、headers 大小写、尾随 \\r\\n 都不挑）。
+func multipartJSONPart(body []byte) ([]byte, bool) {
+	i := bytes.Index(body, []byte("name=data"))
+	if i < 0 {
+		return nil, false
+	}
+	// part 的 JSON 从空行（\r\n\r\n）之后开始
+	rest := body[i:]
+	j := bytes.Index(rest, []byte("\r\n\r\n"))
+	if j < 0 {
+		return nil, false
+	}
+	rest = rest[j+4:]
+	// 到下一个 boundary（--...）为止
+	k := bytes.Index(rest, []byte("\r\n--"))
+	if k < 0 {
+		k = len(rest)
+	}
+	part := bytes.TrimSpace(rest[:k])
+	if len(part) == 0 || part[0] != '{' {
+		return nil, false
+	}
+	return part, true
 }
