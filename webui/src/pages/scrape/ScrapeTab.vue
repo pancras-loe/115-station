@@ -157,20 +157,25 @@ onMounted(() => {
             <ChevronRight :size="14" class="emby-chev" />
           </summary>
           <div class="emby-body">
-            <p>在 Emby「媒体库 → 编辑媒体库」里（每个媒体库都要改）：</p>
-            <ol>
-              <li>元数据读取器：只勾 <b>Nfo</b></li>
-              <li>元数据下载器：<b>全部取消勾选</b></li>
-              <li>元数据存储方式：选 <b>Nfo</b></li>
-              <li>图像获取器：<b>全部取消勾选</b></li>
-              <li>关闭「保存媒体图片到媒体文件夹中」「在服务器的元数据文件夹中保留图像的缓存副本」「预先下载图像」</li>
-            </ol>
-            <p>不改的话 Emby 会自己再联网刮一遍、再下一遍图，最终以 Emby 的结果为准，本站刮的白刮，还多耗流量。</p>
+            <p>这是<b>可选优化</b>，不是必须——按你的使用习惯取舍：</p>
+            <table class="emby-tradeoff">
+              <tr><th></th><th>下载器保持开启（Emby 默认）</th><th>关掉 TMDB 下载器</th></tr>
+              <tr>
+                <td>好处</td>
+                <td>手动更换海报/背景/Logo 有图可取；「重新识别」能取到新信息；Emby 正常工作</td>
+                <td>零重复请求：本站写什么 Emby 读什么，不联网重刮</td>
+              </tr>
+              <tr>
+                <td>代价</td>
+                <td>本站自动刮削后 Emby 刷新会再联网拉一遍（TMDB 请求 + 流量）；个别字段可能被 Emby 的结果覆盖</td>
+                <td><b>手动换图没有来源、重新识别取不到新信息</b>（只能读本站 NFO）</td>
+              </tr>
+            </table>
+            <p>折中方案（多数人适用）：下载器保持开启，元数据读取器只勾 <b>Nfo</b>、元数据存储方式选 <b>Nfo</b>——
+              Emby 优先读本站 NFO，只在缺什么时才联网补。想要零联网再考虑全关下载器。</p>
             <p>
-              <b>想切回 Emby 自己刮削</b>：在页面顶部的「刮削方式」选「Emby 刮削」，再在 Emby 里勾回元数据下载器与图像获取器（TheMovieDb 等）。
-              本站已写好的 NFO 与海报不会浪费：Nfo 读取器保持勾选时 Emby 先读现成的，只联网补缺；
-              媒体目录里的海报 Emby 本来就会读，不需要为此打开「保存媒体图片到媒体文件夹中」。
-              那个开关管的是 Emby <b>新下载</b>的图片写到哪 —— 要让媒体库的「上传到 115」把 Emby 的刮削结果回传 115 才需要打开。
+              <b>切回 Emby 自己刮削</b>：页面顶部「刮削方式」选「Emby 刮削」，下载器保持开启即可。
+              本站已写好的 NFO 与海报不会浪费：Nfo 读取器勾选时 Emby 先读现成的，只联网补缺。
               想让 Emby 完全按自己的重刮，对媒体库「刷新元数据」并选「替换所有元数据 / 图像」。
             </p>
           </div>
@@ -354,4 +359,21 @@ onMounted(() => {
   background: #f7893d;
   color: #000;
 }
-</style>
+.emby-tradeoff {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      font-size: 12.5px;
+    }
+    .emby-tradeoff th,
+    .emby-tradeoff td {
+      border: 1px solid var(--border, #ddd);
+      padding: 6px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .emby-tradeoff th:first-child {
+      width: 3.5em;
+      white-space: nowrap;
+    }
+  </style>
