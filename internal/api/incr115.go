@@ -153,6 +153,14 @@ type incrParams struct {
 	Limit     int
 }
 
+
+// harmlessIncrEvents 115 生活事件流里与媒体库无关、可静默消费的事件类型。
+// upload_image_file = 网页版图床/聊天/相册的图片上传（logo.gif、勋章这类素材图），
+// 一逛图墙就是几十条，逐条打日志是纯噪音。
+var harmlessIncrEvents = map[string]bool{
+	"upload_image_file": true,
+}
+
 // incrSummary 增量同步结果摘要
 type incrSummary struct {
 	Round            uint64 `json:"round"` // 轮次号，对应日志里的 [同步#N]
@@ -808,6 +816,13 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.Structural++
 		default:
 			sum.Structural++
+			// VICETK：已知无害的事件（115 网页素材/图床/聊天图片上传等，与媒体库
+			// 无关）静默消费：连 vlog 都不打——网页版逛一下图墙就是几十条，纯噪音。
+			// 账单里用 Ignored 计数汇总；别的未知类型保留逐条日志（真有新事件类型时能看到）。
+			if harmlessIncrEvents[ev.Type] {
+				sum.Ignored++
+				continue
+			}
 			lg.vlogf("○ 未处理的事件: 类型=%s 文件=%s", ev.Type, ev.FileName)
 		}
 	}
@@ -1193,10 +1208,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 				n, sum.DirsOutside, sum.DirsGone, sum.DirsNoParent)
 		}
 		bill := fmt.Sprintf("本轮账单：事件 拉取%d/新增%d/处理%d · 直推 %d · 回退目录 %d（深%d 浅%d，访问 %d 个，列目录 %d 次）"+
-			" · 删 %d · 移改 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
+			" · 删 %d · 移改 %d · 无关 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
 			sum.EventsTotal, sum.EventsFresh, sum.EventsPending, preciseDone,
 			sum.DirsShallow+sum.DirsDeep, sum.DirsDeep, sum.DirsShallow, sum.DirsVisited, sum.ListCalls,
-			sum.Deleted, sum.Moved, sum.StrmCreated, sum.StrmExisting,
+			sum.Deleted, sum.Moved, sum.Ignored, sum.StrmCreated, sum.StrmExisting,
 			sum.AssetsDownloaded, sum.AssetsSkipped, sum.AssetsFailed, perm,
 			sum.Elapsed, outcome, sum.PendingLeft)
 		// 平平无奇的轮次（全是整理自产、或本来就无关的事件）只在详细日志里留账：
