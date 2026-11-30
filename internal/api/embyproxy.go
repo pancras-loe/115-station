@@ -235,6 +235,8 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			streamURL := embyStreamURL(resp.Request, match[1], id)
 			if directURL := readStrmDirectURL(db, cfg, strmPath); directURL != "" {
 				streamURL = directURL
+			} else {
+				vlog("[播放] ○ STRM 直链读不出（path=%q），退回 stream 入口", strmPath)
 			}
 			if pc != "" {
 				prefetchPickcodeLink(db, cfg, pc, resp.Request.UserAgent())
