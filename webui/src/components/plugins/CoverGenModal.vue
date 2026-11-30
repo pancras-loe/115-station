@@ -431,7 +431,8 @@ defineExpose({ loadCovers })
 
 .pane-style {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 236px;
+  /* VICETK：右侧样式列表加宽（236→320），预览区相应收窄 */
+  grid-template-columns: minmax(0, 1fr) 320px;
   gap: 16px;
   overflow: hidden;
 }
@@ -444,6 +445,10 @@ defineExpose({ loadCovers })
 }
 .stage {
   position: relative;
+  /* VICETK：预览框限宽居中，不再撑满整个左栏 */
+  max-width: 560px;
+  width: 100%;
+  margin: 0 auto;
   aspect-ratio: 16 / 9;
   object-fit: cover;
   border-radius: 12px;

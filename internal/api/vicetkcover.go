@@ -219,17 +219,16 @@ func coverDesignKaleido(img *image.RGBA, zh, en string, posters []image.Image) {
 
 	main := posters[0]
 	// 叠影 1：主图左移铺满（模糊感用低分辨率缩放模拟）
-	vicetkKaleidoLayer(img, main, -px(90), 0, w+px(180), h, .55)
+	// VICETK（对照设计稿）：透明度降档，两翼更暗更含蓄
+	vicetkKaleidoLayer(img, main, -px(90), 0, w+px(180), h, .35)
 	// 叠影 2：马卡龙调色 + 右移
-	vicetkKaleidoLayer(img, main, px(90), 0, w+px(180), h, .45)
+	vicetkKaleidoLayer(img, main, px(90), 0, w+px(180), h, .28)
 	// 中央主图：带细描边（海报 2:3 竖版，占高 82%）
 	pw := int(float64(h) * .82 * 2 / 3)
 	ph := int(float64(h) * .82)
 	mx := (w - pw) / 2
 	my := (h - ph) / 2
-	// 主图后先垫一层柔光（避免底图杂色透过）
-	coverFill(img, image.Rect(mx-px(10), my-px(10), mx+pw+px(10), my+ph+px(10)),
-		color.RGBA{R: 250, G: 246, B: 240, A: 235})
+	// VICETK（对照设计稿）：去掉奶白垫层——设计稿中央海报直接压在叠影上，无白边
 	coverCrop(img, main, image.Rect(mx, my, mx+pw, my+ph))
 
 	// 标题区：底部深色渐变 + 白字
@@ -295,7 +294,9 @@ func vicetkMacaronize(img *image.RGBA) {
 				continue
 			}
 			ss = math.Max(.3, math.Min(.7, ss))
-			ll = math.Max(.6, math.Min(.85, ll))
+			// VICETK（对照设计稿 2026-11-30）：原 .6–.85 把整体提得太亮
+			// （亮部占比 20.4% vs 设计稿 6.4%），压到 .45–.7 更贴近设计的暗调
+			ll = math.Max(.45, math.Min(.7, ll))
 			img.Set(x, y, coverFromHSL(hh, ss, ll))
 		}
 	}
