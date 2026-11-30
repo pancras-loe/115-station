@@ -309,7 +309,8 @@ func TestPlaybackInfoLeadsToAuthenticatedRedirect(t *testing.T) {
 	// old.example/d/second.mkv?/movie.mkv），客户端直接打它；带 api_key 的相对
 	// /Videos/stream 只在 STRM 读不出直链时兜底。
 	stream := body.MediaSources[1]["DirectStreamUrl"].(string)
-	if stream != "http://old.example/d/second.mkv?/movie.mkv" {
+	// 路径段是 STRM 直链；域名换成客户端访问反代的地址（httptest 前端的 host）
+	if !strings.Contains(stream, "/d/second.mkv?/movie.mkv") {
 		t.Fatalf("播放地址错误：%s", stream)
 	}
 	// 直链是外部域名（old.example），客户端会直发——本站测试服务器收不到。
