@@ -305,15 +305,16 @@ func TestPlaybackInfoLeadsToAuthenticatedRedirect(t *testing.T) {
 	if body.MediaSources[2]["Path"] != "https://other.example/video.mkv" {
 		t.Fatal("外部 CDN 被改写")
 	}
+	// 2026-11-30 起 DirectStreamUrl 显示 STRM 直链本体（fixture 里 strm 内容指向
+	// old.example/d/second.mkv?/movie.mkv），客户端直接打它；带 api_key 的相对
+	// /Videos/stream 只在 STRM 读不出直链时兜底。
 	stream := body.MediaSources[1]["DirectStreamUrl"].(string)
-	u, err := url.Parse(stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.IsAbs() || u.Query().Get("api_key") != "viewer" || u.Query().Get("MediaSourceId") != "mediasource_b" {
+	if stream != "http://old.example/d/second.mkv?/movie.mkv" {
 		t.Fatalf("播放地址错误：%s", stream)
 	}
-	video := playbackRequest(t, f, http.MethodGet, stream, "ActualPlayerUA", "")
+	// 直链是外部域名（old.example），客户端会直发——本站测试服务器收不到。
+	// 等价验证：同 UA 请求本站 /d/{pickcode}.mkv 入口（直链路径段就是这个入口）
+	video := playbackRequest(t, f, http.MethodGet, "/d/second.mkv?/movie.mkv", "ActualPlayerUA", "")
 	if video.StatusCode != 302 || video.Header.Get("Location") != f.cdn.URL+"/second" {
 		t.Fatalf("视频没有重定向：%d", video.StatusCode)
 	}
