@@ -352,8 +352,10 @@ func vicetkRotateExpand(card *image.RGBA, angle float64) *image.RGBA {
 	for y := 0; y < nh; y++ {
 		for x := 0; x < nw; x++ {
 			dx, dy := float64(x)-nx, float64(y)-ny
-			sx := cos*dx + sin*dy + cx
-			sy := -sin*dx + cos*dy + cy
+			// 逆时针 angle（对齐 PIL Image.rotate：正角度逆时针、→ 变 ↗）。
+			// 此前 sin 符号反了，成了顺时针（→ 变 ↘），缎带数字方向错。
+			sx := cos*dx - sin*dy + cx
+			sy := sin*dx + cos*dy + cy
 			if sx >= 0 && sx < float64(w)-1 && sy >= 0 && sy < float64(h)-1 {
 				out.SetRGBA(x, y, vicetkBilinear(card, sx, sy))
 			}
