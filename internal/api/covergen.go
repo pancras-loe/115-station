@@ -1237,7 +1237,9 @@ var coverSampleCache sync.Map // string → map[string]string
 const coverPosterTTL = 5 * time.Minute
 
 func (h *Handler) coverPreviewPosters(cfg coverGenCfg, lib coverLib) []image.Image {
-	key := fmt.Sprintf("%s|%s|%d", lib.Name, cfg.Strategy, cfg.PosterCount)
+	// key 必须含 Style：幻彩叠影取背景图（Backdrop），其他样式取海报（Primary），
+	// 缓存不区分 Style 会导致幻彩叠影命中海报缓存（此前「还是海报」的根因）
+	key := fmt.Sprintf("%s|%s|%d|%s", lib.Name, cfg.Strategy, cfg.PosterCount, cfg.Style)
 	coverPosterMu.Lock()
 	for k, e := range coverPosterCache {
 		if time.Since(e.at) > coverPosterTTL {

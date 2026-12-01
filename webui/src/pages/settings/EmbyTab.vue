@@ -549,8 +549,8 @@ watch(
           <div class="deep-del-row">
             <HSwitch v-model="deepDel.model.value.enabled" aria-label="开启深度删除">Emby 删条目 → 联动删 115 源文件</HSwitch>
             <template v-if="deepDel.model.value.enabled">
-              <HCheckbox v-model="deepDel.model.value.prune_pan_dirs">联动删网盘空目录</HCheckbox>
-              <HCheckbox v-model="deepDel.model.value.notify">推送删除通知（需下方通知渠道）</HCheckbox>
+              <HCheckbox :checked="deepDel.model.value.prune_pan_dirs" @update:checked="(v: boolean) => (deepDel.model.value.prune_pan_dirs = v)">联动删网盘空目录</HCheckbox>
+              <HCheckbox :checked="deepDel.model.value.notify" @update:checked="(v: boolean) => (deepDel.model.value.notify = v)">推送删除通知（需下方通知渠道）</HCheckbox>
               <HButton size="sm" variant="primary" :loading="deepDelSaving" @click="saveDeepDel">保存深度删除</HButton>
             </template>
           </div>
