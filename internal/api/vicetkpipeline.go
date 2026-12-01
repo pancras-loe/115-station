@@ -51,8 +51,39 @@ func (h *Handler) strmModuleDisabled() bool {
 
 // pipelineCfg setting "pipeline" 的结构
 type pipelineCfg struct {
-	Enabled bool   `json:"enabled"` // 定时一条龙开关
+	Enabled bool   `json:"enabled"` // 定时执行开关（cron）
 	Cron    string `json:"cron"`    // 定时表达式（空 = 未启用）
+	// Sequence 任务序列：按序执行的子任务 id（效仿 ETK 低频维护任务链）。
+	// 空 = 全部九阶段按默认顺序（整理→strm→刮削→翻译→复查→入库→同步→海报→海报墙）
+	Sequence []string `json:"sequence"`
+	// MaxRunMinutes 最大运行时长（分钟，0 = 不限）。超时发停止信号：当前阶段跑完后停止
+	MaxRunMinutes int `json:"max_run_minutes"`
+}
+
+// pipeline 阶段 id → 名称（序列配置用；与 execPipelineJob 的 stage 名对应）
+var pipelineStageNames = map[string]string{
+	"organize": "① 自动整理",
+	"strm":     "② STRM 增量",
+	"scrape":   "③ 影视刮削",
+	"people":   "④ 演职补全",
+	"verify":   "⑤ 复查",
+	"ingest":   "⑥ 通知 Emby 入库",
+	"synclib":  "⑦ 同步 Emby 媒体库",
+	"cover":    "⑧ 生成媒体库海报",
+	"poster":   "⑨ 海报墙刷新",
+}
+
+// PipelineStageList GET /pipeline/stages —— 可选阶段列表（前端配置任务序列用）
+func (h *Handler) PipelineStageList(c *gin.Context) {
+	type stage struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := make([]stage, 0, len(pipelineStageNames))
+	for _, id := range []string{"organize", "strm", "scrape", "people", "verify", "ingest", "synclib", "cover", "poster"} {
+		out = append(out, stage{ID: id, Name: pipelineStageNames[id]})
+	}
+	c.JSON(http.StatusOK, gin.H{"data": out})
 }
 
 func (h *Handler) loadPipelineCfg() pipelineCfg {
@@ -121,6 +152,20 @@ type pipelineStage struct {
 // 本地刮削与海报墙刷新仍然有价值），只在结果里如实记录。
 func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	res := pipelineResult{Stages: []pipelineStage{}}
+	// 配置：任务序列（空 = 全部九阶段）+ 最大运行时长（0 = 不限）
+	cfg := h.loadPipelineCfg()
+	enabledStages := map[string]bool{}
+	for _, id := range cfg.Sequence {
+		if pipelineStageNames[id] != "" {
+			enabledStages[id] = true
+		}
+	}
+	if len(enabledStages) == 0 {
+		for id := range pipelineStageNames {
+			enabledStages[id] = true
+		}
+	}
+	began := time.Now()
 	stage := func(name string) func(note string, status ...string) {
 		t0 := time.Now()
 		s := pipelineStage{Name: name, Status: "done"}
@@ -142,6 +187,11 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		if jobStopRequested() {
 			return true
 		}
+		// 最大运行时长：超了就算超时停止（当前阶段照常跑完收尾，之后不再进新阶段）
+		if cfg.MaxRunMinutes > 0 && time.Since(began) > time.Duration(cfg.MaxRunMinutes)*time.Minute {
+			log.Printf("[一条龙] ⚠ 达到最大运行时长 %d 分钟，跳过后续阶段", cfg.MaxRunMinutes)
+			return true
+		}
 		select {
 		case <-stopCh:
 			return true
@@ -149,10 +199,13 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			return false
 		}
 	}
+	skipStage := func(id string) bool { return !enabledStages[id] }
 
 	// ---- ① 自动整理（incr.cron 为空 = 整理功能禁用，跳过） ----
 	fin := stage("① 自动整理")
-	if orgCron := h.loadIncrCron(); strings.TrimSpace(orgCron) == "" {
+	if skipStage("organize") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else if orgCron := h.loadIncrCron(); strings.TrimSpace(orgCron) == "" {
 		fin("自动整理定时未配置（功能禁用），跳过", "skipped")
 	} else {
 		if stop() {
@@ -261,7 +314,9 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	// ---- ⑥ 通知 Emby 入库（条目级 / 库级定向刷新已由刮削与增量的 defer 触发过，
 	//        这里把漏网的整库刷一遍——新增路径定位不到条目时 Emby 需要重扫）
 	fin = stage("⑥ 通知 Emby 入库")
-	{
+	if skipStage("ingest") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else {
 		cfg, ok := loadEmbyRefreshCfg()
 		if !ok || !cfg.enabled() {
 			fin("Emby 通知未配置或未开启，跳过", "skipped")
@@ -277,7 +332,12 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 
 	// ---- ⑦ 同步 Emby 媒体库（库级 Refresh，Recursive 重扫文件结构）----
 	fin = stage("⑦ 同步 Emby 媒体库")
-	{
+	if stop() {
+		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
+	}
+	if skipStage("synclib") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else {
 		cfg, ok := loadEmbyRefreshCfg()
 		if !ok || !cfg.enabled() {
 			fin("Emby 未配置，跳过", "skipped")
@@ -303,7 +363,12 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 
 	// ---- ⑧ 生成媒体库海报 ----
 	fin = stage("⑧ 生成媒体库海报")
-	{
+	if stop() {
+		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
+	}
+	if skipStage("cover") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else {
 		if _, _, _, err := h.runCoverGen(); err != nil {
 			fin("海报生成失败："+err.Error(), "failed")
 		} else {
@@ -313,7 +378,12 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 
 	// ---- ⑨ 海报墙刷新 ----
 	fin = stage("⑨ 海报墙刷新")
-	{
+	if stop() {
+		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
+	}
+	if skipStage("poster") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else {
 		forgetLocalTitles() // 台账片目缓存清空，下次打开海报墙按新状态重建
 		fin("海报墙缓存已刷新（下次打开按最新台账重建）")
 	}

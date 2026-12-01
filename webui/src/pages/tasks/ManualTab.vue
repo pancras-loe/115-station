@@ -2,10 +2,15 @@
 import { computed, onMounted, ref } from 'vue'
 import { useQueueStore } from '@/stores/queue'
 import SectionCard from '@/components/ui/SectionCard.vue'
+import FieldRow from '@/components/ui/FieldRow.vue'
 import HButton from '@/components/hero/HButton.vue'
+import HInput from '@/components/hero/HInput.vue'
+import HSwitch from '@/components/hero/HSwitch.vue'
+import HCheckbox from '@/components/hero/HCheckbox.vue'
+import HNumberInput from '@/components/hero/HNumberInput.vue'
 import { useFeedback } from '@/composables/useFeedback'
 import { pluginsApi, organizeApi, syncApi } from '@/api'
-import { getSetting } from '@/api/config'
+import { getSetting, saveSetting } from '@/api/config'
 import { toastError } from '@/composables/useFeedback'
 
 /**
@@ -31,9 +36,83 @@ async function loadStrmState() {
     strmDisabled.value = false
   }
 }
-onMounted(loadStrmState)
+onMounted(() => {
+  void loadStrmState()
+  void loadChainCfg()
+})
 
 /** 增量同步：增量生成 strm → 新 strm 刮削/翻译/入库 → 同步媒体数据 → 生成媒体库封面 */
+// ==================== 维护任务链配置（效仿 ETK 低频维护任务链） ====================
+// setting "pipeline"：enabled + cron（定时执行）、sequence（任务序列）、max_run_minutes（最大运行时长）
+const STAGE_ORDER = [
+  { id: 'organize', label: '① 自动整理' },
+  { id: 'strm', label: '② STRM 增量' },
+  { id: 'scrape', label: '③ 影视刮削' },
+  { id: 'people', label: '④ 演职补全（翻译）' },
+  { id: 'verify', label: '⑤ 复查' },
+  { id: 'ingest', label: '⑥ 通知 Emby 入库' },
+  { id: 'synclib', label: '⑦ 同步 Emby 媒体库' },
+  { id: 'cover', label: '⑧ 生成媒体库海报' },
+  { id: 'poster', label: '⑨ 海报墙刷新' },
+]
+const chainCfg = ref<{ enabled: boolean; cron: string; sequence: string[]; max_run_minutes: number }>({
+  enabled: false,
+  cron: '0 4 * * *',
+  sequence: STAGE_ORDER.map((x) => x.id),
+  max_run_minutes: 0,
+})
+const cfgSaving = ref(false)
+const cfgVisible = ref(false)
+const chainRunning2 = ref(false)
+
+async function loadChainCfg() {
+  try {
+    const d = await getSetting<{ enabled?: boolean; cron?: string; sequence?: string[]; max_run_minutes?: number }>('pipeline', {})
+    const seq = Array.isArray(d.sequence) && d.sequence.length > 0 ? d.sequence : STAGE_ORDER.map((x) => x.id)
+    chainCfg.value = {
+      enabled: !!d.enabled,
+      cron: (d.cron ?? '').trim() || '0 4 * * *',
+      sequence: seq,
+      max_run_minutes: d.max_run_minutes ?? 0,
+    }
+  } catch {
+    /* 未配置过用默认 */
+  }
+}
+function toggleStage(id: string, on: boolean) {
+  const cur = chainCfg.value.sequence
+  if (on) {
+    // 勾选时按固定顺序插入（保持 ①→⑨ 的次序，不按点击顺序）
+    chainCfg.value.sequence = STAGE_ORDER.map((x) => x.id).filter((x) => cur.includes(x) || x === id)
+  } else {
+    chainCfg.value.sequence = cur.filter((x) => x !== id)
+  }
+}
+async function saveChainCfg() {
+  cfgSaving.value = true
+  try {
+    await saveSetting('pipeline', { ...chainCfg.value })
+    message.success('维护任务链配置已保存')
+  } catch (e) {
+    toastError(e, '保存失败')
+  } finally {
+    cfgSaving.value = false
+  }
+}
+/** 执行任务：按当前序列跑一遍维护任务链（先保存配置再入队，改动的序列立即生效） */
+async function runChainTasks() {
+  chainRunning2.value = true
+  try {
+    await saveSetting('pipeline', { ...chainCfg.value })
+    await pluginsApi.runPipeline()
+    message.success('维护任务链已入队，进度看「进行中」')
+  } catch (e) {
+    toastError(e, '触发失败')
+  } finally {
+    chainRunning2.value = false
+  }
+}
+
 const chainRunning = ref(false)
 async function runChain() {
   chainRunning.value = true
@@ -159,8 +238,45 @@ async function runTranslate() {
   <div class="manual">
     <SectionCard
       title="维护任务"
-      hint="低频维护任务链：跑一遍完整流程（夜间/闲时执行合适），进度在「进行中」页签看"
+      hint="低频维护任务链：按配置的序列定时/手动执行，进度在「进行中」页签看"
     >
+      <!-- 任务链配置：定时执行（cron）、最大运行时长、任务序列 -->
+      <div class="chain-cfg">
+        <div class="chain-row">
+          <FieldRow
+            label="定时执行 (CRON)"
+            tip="开启后按 cron 定时跑任务序列。标准 5 字段（分 时 日 月 周），如 0 4 * * * = 每天凌晨 4 点"
+          >
+            <div class="cfg-inline">
+              <HSwitch v-model="chainCfg.enabled" aria-label="定时执行" />
+              <HInput v-model="chainCfg.cron" placeholder="0 4 * * *" class="cron-input" mono />
+            </div>
+          </FieldRow>
+          <FieldRow
+            label="最大运行时长 (分钟)"
+            tip="防止夜间任务链无休止运行：超过时长后当前阶段跑完即停，后续阶段跳过。0 = 不限制"
+          >
+            <HNumberInput v-model="chainCfg.max_run_minutes" :min="0" :max="1440" class="time-input" />
+          </FieldRow>
+        </div>
+        <FieldRow label="任务序列" tip="勾选维护链要执行的步骤并按 ①→⑨ 顺序执行；全不勾 = 默认全部执行">
+          <div class="stage-checks">
+            <label v-for="st in STAGE_ORDER" :key="st.id" class="stage-check">
+              <HCheckbox
+                :checked="chainCfg.sequence.includes(st.id)"
+                @update:checked="(v) => toggleStage(st.id, v)"
+              >{{ st.label }}</HCheckbox>
+            </label>
+          </div>
+        </FieldRow>
+        <div class="chain-actions">
+          <HButton class="manual-btn" :loading="cfgSaving" :disabled="cfgVisible" @click="saveChainCfg">配置</HButton>
+          <HButton class="manual-btn chain-run" :loading="chainRunning2" :disabled="busy && !chainRunning2" @click="runChainTasks">
+            执行任务
+          </HButton>
+        </div>
+      </div>
+
       <div class="btn-grid">
         <div class="task-btn">
           <HButton class="manual-btn" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
@@ -228,6 +344,48 @@ async function runTranslate() {
 </template>
 
 <style scoped>
+/* 维护任务链配置区 */
+.chain-cfg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px dashed var(--c-border);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  background: var(--c-bg-raised);
+}
+.chain-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.cfg-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cron-input {
+  width: 170px;
+}
+.time-input {
+  width: 110px;
+}
+.stage-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  max-width: 640px;
+}
+.stage-check {
+  display: inline-flex;
+}
+.chain-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* 手动任务分区按键：小圆角方框、宝石蓝边框与文字；hover 过渡为绿色填充 + 白字 */
 .manual {
   display: flex;
