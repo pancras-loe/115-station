@@ -300,7 +300,10 @@ defineExpose({ loadCovers })
                 <HSlider v-model="form.blur" :min="0" :max="95" :step="1" aria-label="遮罩浓度" />
                 <div class="knob-hint">越大海报越暗、标题越清楚</div>
               </div>
-              <!-- VICETK（ETK 媒体库封面并入）：数字角标 -->
+            </div>
+
+            <!-- VICETK（ETK 媒体库封面并入）：数字角标（所有样式显示） -->
+            <div class="knobs">
               <div class="knob">
                 <label class="count-toggle">
                   <HSwitch v-model="form.show_item_count" aria-label="显示媒体数量" />

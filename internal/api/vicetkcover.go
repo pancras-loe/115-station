@@ -85,7 +85,7 @@ func vicetkCountText(n int) string {
 
 // vicetkDrawBadge 徽章样式（rounded_rectangle + 白字 + 轻阴影）
 func vicetkDrawBadge(img *image.RGBA, text string, fs int, base color.RGBA, hasBase bool) {
-	face := coverFaceFor(float64(fs), coverWenKai)
+	face := coverFaceFor(float64(fs), coverWD)
 	tw := vicetkBadgeTextWidth(text, face)
 	th := fs
 	padH := fs * 2 / 5
@@ -125,7 +125,7 @@ func vicetkDrawRibbon(img *image.RGBA, text string, fs int) {
 		}
 	}
 	// 数字：独立层画深棕字 + 阴影，旋转 45° 贴到 position_factor 位置（ETK 同款）
-	face := coverFaceFor(float64(fs*7/10), coverWenKai)
+	face := coverFaceFor(float64(fs), coverWD)
 	tw := vicetkBadgeTextWidth(text, face)
 	th := fs
 	pad := fs

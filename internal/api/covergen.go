@@ -44,17 +44,22 @@ var coverSmileyBytes []byte
 //go:embed assets/zcoolxiaowei-regular.ttf
 var coverXiaoWeiBytes []byte
 
+//go:embed assets/wdch.ttf
+var coverWDBytes []byte
+
 type coverFont uint8
 
 const (
 	coverWenKai coverFont = iota
 	coverSmiley
 	coverXiaoWei
+	// coverWD ETK 数字角标字体（WDCH 黑体，zh_font.ttf）——徽章/缎带数字专用
+	coverWD
 )
 
 var (
-	coverFontOnce [3]sync.Once
-	coverFontObj  [3]*opentype.Font
+	coverFontOnce [4]sync.Once
+	coverFontObj  [4]*opentype.Font
 	coverRunMu    sync.Mutex
 	coverLastRun  string
 )
@@ -383,6 +388,8 @@ func coverFaceFor(size float64, family coverFont) font.Face {
 			data = coverSmileyBytes
 		case coverXiaoWei:
 			data = coverXiaoWeiBytes
+		case coverWD:
+			data = coverWDBytes
 		}
 		coverFontObj[family], _ = opentype.Parse(data)
 	})
