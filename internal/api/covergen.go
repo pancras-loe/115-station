@@ -236,6 +236,12 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 				lib.PosterIDs = append(lib.PosterIDs, item.ID)
 			}
 		}
+		// 空库兜底：库内无条目（如合集库常只有库封面、没有 BoxSet 条目）时，
+		// 用库本身的封面图（Primary）兜底。coverPosters 对幻彩叠影取 backdrop
+		// 失败会回退 primary（即库封面）；普通样式直接取库封面。
+		if len(lib.PosterIDs) == 0 {
+			lib.PosterIDs = append(lib.PosterIDs, f.ItemID)
+		}
 		libs = append(libs, lib)
 	}
 	return libs, nil
