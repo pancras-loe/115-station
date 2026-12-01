@@ -507,6 +507,28 @@ type EmbyPersonMark struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// EmbyMeta VICETK「同步媒体数据」：Emby 已入库影片/剧集的文本元数据快照（api/vicetkembymeta.go）。
+// 只存文本（编号 / 标题 / 年份 / 类型 / 演员 / 简介 / 路径 / 集数），图片与媒体文件不落库。
+// 海报墙、自动整理确认、元数据补全、演员信息、媒体库统计都读这张表，不再每次去 Emby 分页拉
+type EmbyMeta struct {
+	ItemID     string    `json:"item_id" gorm:"primaryKey;size:64"` // Emby 条目 id（Movie / Series）
+	Type       string    `json:"type" gorm:"size:20;index"`        // movie / tv
+	Name       string    `json:"name" gorm:"size:512"`             // Emby 条目名
+	TmdbID     string    `json:"tmdb_id" gorm:"size:32;index"`     // ProviderIds.Tmdb（空 = Emby 没认出）
+	ImdbID     string    `json:"imdb_id" gorm:"size:24"`
+	Year       int       `json:"year"`
+	GenresJSON string    `json:"genres_json" gorm:"size:512"`   // 类型（JSON 数组）
+	PeopleJSON string    `json:"people_json" gorm:"type:text"`  // 演职人员（JSON：name/character/role/tmdb_person_id）
+	Overview   string    `json:"overview" gorm:"type:text"`     // 简介
+	Path       string    `json:"path" gorm:"size:1024;index"`   // Emby 条目路径（换算本地用）
+	LocalKey   string    `json:"local_key" gorm:"size:512;index"` // 对上的台账片目 key（对不上为空）
+	CommunityRating float64 `json:"community_rating"`
+	RuntimeMin  int       `json:"runtime_min"`
+	HasPoster  bool      `json:"has_poster"` // Emby 里有主图（图片本身不下载，只记有无）
+	HasBackdrop bool     `json:"has_backdrop"`
+	SyncedAt   time.Time `json:"synced_at" gorm:"index"`
+}
+
 // MetaFillMark 媒体信息补全（影视刮削页，api/metafill.go）对片目补刮的记账（按台账片目 key）。
 // 补刮过、缺的还是那几样（TMDB 上就是没有背景图、目录名认不出条目 …）的片目，不记账的话每次定时都要白刮一遍。
 // Lack 记当时缺什么（「背景图,3 集 NFO」）：缺的东西变了（新加了几集）就不算同一回事，照常补
@@ -886,6 +908,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&VicetkTextMeta{},
 		&VicetkDoubanCast{},
 		&MetaFillMark{},
+		&EmbyMeta{},
 		&ScrapeArtGap{},
 		&Subscription{},
 		&SubAttempt{},

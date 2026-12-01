@@ -569,6 +569,10 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/pipeline/config", h.PipelineGetConfig)
 		protected.POST("/pipeline/config", h.PipelineSaveConfig)
 		protected.POST("/pipeline/run", h.PipelineRun)
+
+		// VICETK：同步媒体数据（Emby → 库内文本元数据，vicetkembymeta.go）
+		protected.POST("/embymeta/run", h.EmbyMetaRun)
+		protected.GET("/embymeta/status", h.EmbyMetaStatus)
 		protected.GET("/covergen/list", h.CoverGenList)
 		protected.POST("/covergen/clean", h.CoverGenClean)
 		protected.POST("/covergen/sample", h.CoverGenSample)

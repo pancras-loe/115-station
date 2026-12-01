@@ -46,6 +46,20 @@ async function runChain() {
   }
 }
 
+/** 同步媒体数据：Emby 已入库的影片/剧集文本元数据拉回库内（图片/媒体文件不下载） */
+const metaSyncRunning = ref(false)
+async function runMediaSync() {
+  metaSyncRunning.value = true
+  try {
+    await pluginsApi.runEmbyMetaSync()
+    message.success('同步媒体数据已入队：拉 Emby 条目文本落库，海报墙/统计/补全改读库内数据')
+  } catch (e) {
+    toastError(e, '触发失败')
+  } finally {
+    metaSyncRunning.value = false
+  }
+}
+
 const fullRunning = ref(false)
 async function runFull() {
   fullRunning.value = true
@@ -146,10 +160,16 @@ async function runTranslate() {
     >
       <div class="btn-grid">
         <div class="task-btn">
-          <HButton variant="primary" :loading="chainRunning" :disabled="busy && !chainRunning" @click="runChain">
+          <HButton variant="primary" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
             同步媒体数据
           </HButton>
-          <p class="hint">一条龙：整理（可跳过）→ strm → 刮削 → 翻译 → 复查 → Emby → 媒体库海报 → 海报墙</p>
+          <p class="hint">Emby 已入库影片/剧集的文本元数据（编号/演员/简介/类型）拉回库内；图片与媒体文件不下载。同步后海报墙/统计/元数据补全直接读库，不再逐次对账</p>
+        </div>
+        <div class="task-btn">
+          <HButton :loading="chainRunning" :disabled="busy && !chainRunning" @click="runChain">
+            同步媒体库（一条龙）
+          </HButton>
+          <p class="hint">整理（可跳过）→ strm → 刮削 → 翻译 → 复查 → Emby → 媒体库海报 → 海报墙</p>
         </div>
         <div class="task-btn">
           <HButton :loading="fullRunning" :disabled="strmDisabled || (busy && !fullRunning)" @click="runFull">

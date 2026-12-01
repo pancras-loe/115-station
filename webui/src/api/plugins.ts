@@ -162,6 +162,11 @@ export const pipelineConfig = () => http.get<{ data?: Partial<PipelineConfig> }>
 export const savePipelineConfig = (body: PipelineConfig) => http.post('/pipeline/config', body)
 export const runPipeline = () => http.post('/pipeline/run', undefined, { timeoutMs: 60 * 60_000 })
 
+/** 同步媒体数据（VICETK vicetkembymeta.go）：Emby 已入库影片/剧集文本元数据拉回库内（图片/媒体文件不下载） */
+export const runEmbyMetaSync = () => http.post('/embymeta/run', undefined, { timeoutMs: 30 * 60_000 })
+export const embyMetaStatus = () =>
+  http.get<{ total: number; movies: number; tvs: number; no_tmdb: number; last_sync: string }>('/embymeta/status')
+
 /** 预览：live=false 返回五种样式的示意图；live=true 用某个库的真实海报按当前（未保存）配置出一张 */
 export interface CoverGenSample {
   samples?: Record<string, string>
