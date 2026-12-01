@@ -564,6 +564,11 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/covergen/config", h.CoverGenGetConfig)
 		protected.POST("/covergen/config", h.CoverGenSaveConfig)
 		protected.POST("/covergen/run", h.CoverGenRun)
+
+		// VICETK：同步媒体库一条龙（vicetkpipeline.go）
+		protected.GET("/pipeline/config", h.PipelineGetConfig)
+		protected.POST("/pipeline/config", h.PipelineSaveConfig)
+		protected.POST("/pipeline/run", h.PipelineRun)
 		protected.GET("/covergen/list", h.CoverGenList)
 		protected.POST("/covergen/clean", h.CoverGenClean)
 		protected.POST("/covergen/sample", h.CoverGenSample)

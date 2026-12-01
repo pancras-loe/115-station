@@ -225,6 +225,11 @@ func StartSyncScheduler(h *Handler) {
 			if cron := h.loadIncrCron(); cron != "" && CronMatch(cron, now) {
 				h.runScheduledTick()
 			}
+
+			// VICETK：同步媒体库一条龙（vicetkpipeline.go）——独立 cron，与整理互不影响
+			if pc := h.loadPipelineCfg(); pc.Enabled && pc.Cron != "" && CronMatch(pc.Cron, now) {
+				h.runScheduledPipeline()
+			}
 		}
 	}()
 	h.startIncrPoller()

@@ -153,6 +153,15 @@ export const uploadCoverFont = (file: File) => {
 }
 export const coverGenFonts = () => http.get<{ fonts: string[] }>('/covergen/fonts')
 
+/** 同步媒体库一条龙（VICETK vicetkpipeline.go）：整理→strm→刮削→翻译→复查→Emby→媒体库海报→海报墙 */
+export interface PipelineConfig {
+  enabled?: boolean
+  cron?: string
+}
+export const pipelineConfig = () => http.get<{ data?: Partial<PipelineConfig> }>('/pipeline/config')
+export const savePipelineConfig = (body: PipelineConfig) => http.post('/pipeline/config', body)
+export const runPipeline = () => http.post('/pipeline/run', undefined, { timeoutMs: 60 * 60_000 })
+
 /** 预览：live=false 返回五种样式的示意图；live=true 用某个库的真实海报按当前（未保存）配置出一张 */
 export interface CoverGenSample {
   samples?: Record<string, string>
