@@ -1230,6 +1230,10 @@ var (
 	coverPosterCache = map[string]coverPosterEntry{}
 )
 
+// coverSampleCache 示意海报缩略图缓存（含幻彩叠影的 Python 渲染，打开页面最慢的一项）。
+// key = 库名 + 除 Style 外的配置序列化；演示图固定、分辨率固定 480p，命中即秒回。
+var coverSampleCache sync.Map // string → map[string]string
+
 const coverPosterTTL = 5 * time.Minute
 
 func (h *Handler) coverPreviewPosters(cfg coverGenCfg, lib coverLib) []image.Image {
@@ -1301,6 +1305,15 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 		if name == "" {
 			name = "电影"
 		}
+		// 缓存 key：库名 + 配置（Style 排除，缩略图渲染全部样式与当前选中无关）
+		keyCfg := cfg
+		keyCfg.Style = ""
+		kb, _ := json.Marshal(keyCfg)
+		cacheKey := name + "|" + string(kb)
+		if v, ok := coverSampleCache.Load(cacheKey); ok {
+			c.JSON(http.StatusOK, gin.H{"samples": v})
+			return
+		}
 		posters := coverDemoPosters(6)
 		samples := gin.H{}
 		for _, style := range coverSampleStyles {
@@ -1317,6 +1330,7 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 			}
 			samples[style] = u
 		}
+		coverSampleCache.Store(cacheKey, samples)
 		c.JSON(http.StatusOK, gin.H{"samples": samples})
 		return
 	}

@@ -127,7 +127,7 @@ def image_to_base64(image):
     return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
 # ========== 主函数 ==========
-def create_style_single_1(image_path, title, font_path, font_size=(1,1), blur_size=50, color_ratio=0.8, item_count=None, config=None):
+def create_style_single_1(image_path, title, font_path, font_size=(1,1), blur_size=50, color_ratio=0.8, item_count=None, config=None, canvas_size=(1920, 1080)):
     try:
         zh_font_path, en_font_path = font_path
         title_zh, title_en = title

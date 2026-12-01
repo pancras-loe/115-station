@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -581,8 +582,9 @@ func coverDesignKaleidoETK(img *image.RGBA, zh, en string, posters []image.Image
 	}
 	f.Close()
 
-	// 调 ETK 原版渲染器（1920×1080 PNG 输出到 stdout）
-	cmd := exec.Command("python3", "/app/kaleido/render.py", f.Name(), zh, en)
+	// 调 ETK 原版渲染器，按目标分辨率直接渲染（省 1080p 高斯模糊 + 缩放）
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	cmd := exec.Command("python3", "/app/kaleido/render.py", f.Name(), zh, en, strconv.Itoa(w), strconv.Itoa(h))
 	out, err := cmd.Output()
 	if err != nil {
 		coverKaleidoFallback(img, zh, en, posters)
@@ -593,6 +595,5 @@ func coverDesignKaleidoETK(img *image.RGBA, zh, en string, posters []image.Image
 		coverKaleidoFallback(img, zh, en, posters)
 		return
 	}
-	scaled := vicetkScale(rendered, img.Bounds().Dx(), img.Bounds().Dy())
-	draw.Draw(img, img.Bounds(), scaled, image.Point{}, draw.Src)
+	draw.Draw(img, img.Bounds(), rendered, image.Point{}, draw.Src)
 }
