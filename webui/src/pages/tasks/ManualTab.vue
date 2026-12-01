@@ -236,8 +236,8 @@ async function runTranslate() {
 }
 .manual :deep(.manual-btn) {
   border-radius: 8px;
-  border: 1px solid #1e62c8;
-  color: #1e62c8;
+  border: 1px solid #ff8000;
+  color: #ff8000;
   background: transparent;
   transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
 }
