@@ -507,6 +507,10 @@ defineExpose({ loadCovers })
   max-width: 560px;
   width: 100%;
   margin: 0 auto;
+  /* 关键：作为 flex 列成员默认 flex-shrink:1，设置项变多时会把预览框从 315px 压到
+     100px 出头，封面被裁成一条横带（「比例不对、没显示完整」）。禁止收缩，保持 16:9，
+     下方设置项在 .studio 内滚动。 */
+  flex-shrink: 0;
   aspect-ratio: 16 / 9;
   object-fit: cover;
   border-radius: 12px;
