@@ -367,33 +367,7 @@ func vicetkRotateExpand(card *image.RGBA, angle float64) *image.RGBA {
 // ---- 贴图（alpha over 混合） ----
 
 func vicetkComposite(dst, src *image.RGBA, ox, oy int) {
-	sb := src.Bounds()
-	dl, dt := dst.Bounds().Dx(), dst.Bounds().Dy()
-	for y := 0; y < sb.Dy(); y++ {
-		dy := oy + y
-		if dy < 0 || dy >= dt {
-			continue
-		}
-		for x := 0; x < sb.Dx(); x++ {
-			dx := ox + x
-			if dx < 0 || dx >= dl {
-				continue
-			}
-			sr, sg, sbv, sa := src.At(x, y).RGBA()
-			a := uint32(sa >> 8)
-			if a == 0 {
-				continue
-			}
-			dr, dg, db, _ := dst.At(dx, dy).RGBA()
-			na := 255 - a
-			dst.SetRGBA(dx, dy, color.RGBA{
-				uint8((dr*na + (sr>>8)*a) / 255),
-				uint8((dg*na + (sg>>8)*a) / 255),
-				uint8((db*na + (sbv>>8)*a) / 255),
-				255,
-			})
-		}
-	}
+	draw.Draw(dst, image.Rect(ox, oy, ox+src.Bounds().Dx(), oy+src.Bounds().Dy()), src, image.Point{}, draw.Over)
 }
 
 // vicetkShadowRotate ETK add_shadow_and_rotate：阴影层高斯模糊后与卡分别旋转 expand 再贴
