@@ -262,16 +262,25 @@ onMounted(async () => {
   thumbsEl.value?.querySelector('.thumb.on')?.scrollIntoView({ block: 'nearest' })
 })
 
-async function save() {
+async function save(): Promise<boolean> {
   saving.value = true
   try {
     await pluginsApi.saveCoverGen({ ...form.value, cron: form.value.cron.trim() })
     message.success('配置已保存')
+    return true
   } catch (e) {
     toastError(e, '保存失败')
+    return false
   } finally {
     saving.value = false
   }
+}
+
+// 「立即生成」先保存当前所选样式/数字/字体，再触发生成——否则生成用的是上次已保存
+// 的旧配置，用户改了样式没点「保存」就会「选 B 却生成 A」。
+async function runNow() {
+  if (!(await save())) return
+  emit('run')
 }
 
 defineProps<{ running?: boolean }>()
@@ -288,7 +297,7 @@ defineExpose({ loadCovers })
       </div>
       <div class="cg-actions">
         <HButton variant="tertiary" :disabled="saving" @click="save">保存</HButton>
-        <HButton variant="primary" :loading="running" @click="emit('run')">立即生成</HButton>
+        <HButton variant="primary" :loading="running" @click="runNow">立即生成</HButton>
       </div>
     </header>
     <div class="h-tabs-page">

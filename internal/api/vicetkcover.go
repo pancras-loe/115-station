@@ -133,7 +133,7 @@ func vicetkDrawRibbon(img *image.RGBA, text string, fs int) {
 	lx := layer.Bounds().Dx() / 2
 	ly := layer.Bounds().Dy() / 2
 	vicetkBadgeText(layer, text, face, lx+2, ly+2, color.RGBA{A: 80})                   // 阴影 (0,0,0,80)
-	vicetkBadgeText(layer, text, face, lx, ly, color.RGBA{R: 89, G: 52, B: 2, A: 245}) // 深棕
+	vicetkBadgeText(layer, text, face, lx, ly, color.RGBA{R: 140, G: 35, B: 0, A: 245}) // 数字 #8C2300
 	rot := vicetkRotateExpand(layer, 45)
 	px := rw * 38 / 100 // ETK position_factor 0.38
 	py := rw * 38 / 100
