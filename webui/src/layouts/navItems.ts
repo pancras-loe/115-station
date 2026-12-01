@@ -45,8 +45,6 @@ export const navItems: NavItem[] = [
   // 刮削是整理流水线的下一环，紧跟自动整理
   { name: 'scrape', label: '影视刮削', icon: Clapperboard },
   { name: 'media-poster', label: '媒体库海报', icon: Images },
-  // VICETK：同步媒体库一条龙（2026-12-02）——把各自独立调度的环节串成一条流程
-  { name: 'pipeline', label: '同步媒体库', icon: RefreshCcw },
   { name: 'files', label: '网盘文件', icon: FolderTree },
   { name: 'local', label: '海报墙', icon: LayoutGrid },
   // 任务中心看的是整理 / 同步 / 刮削这些媒体库任务的进度与记录，跟它们放在一组。

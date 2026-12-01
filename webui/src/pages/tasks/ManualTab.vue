@@ -33,12 +33,15 @@ async function loadStrmState() {
 }
 onMounted(loadStrmState)
 
+/** 增量同步：增量生成 strm → 新 strm 刮削/翻译/入库 → 同步媒体数据 → 生成媒体库封面 */
 const chainRunning = ref(false)
 async function runChain() {
   chainRunning.value = true
   try {
+    // pipeline 任务本身编排了完整链路（strm 禁用时自动跳过网盘侧）；
+    // 这里直接触发它——阶段日志会如实显示每一步
     await pluginsApi.runPipeline()
-    message.success('同步媒体库（一条龙）已入队，进度看「进行中」')
+    message.success('增量同步已入队：增量 strm → 刮削/翻译/入库 → 同步媒体数据 → 媒体库封面')
   } catch (e) {
     toastError(e, '触发失败')
   } finally {
@@ -160,19 +163,13 @@ async function runTranslate() {
     >
       <div class="btn-grid">
         <div class="task-btn">
-          <HButton variant="primary" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
+          <HButton class="manual-btn" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
             同步媒体数据
           </HButton>
           <p class="hint">Emby 已入库影片/剧集的文本元数据（编号/演员/简介/类型）拉回库内；图片与媒体文件不下载。同步后海报墙/统计/元数据补全直接读库，不再逐次对账</p>
         </div>
         <div class="task-btn">
-          <HButton :loading="chainRunning" :disabled="busy && !chainRunning" @click="runChain">
-            同步媒体库（一条龙）
-          </HButton>
-          <p class="hint">整理（可跳过）→ strm → 刮削 → 翻译 → 复查 → Emby → 媒体库海报 → 海报墙</p>
-        </div>
-        <div class="task-btn">
-          <HButton :loading="fullRunning" :disabled="strmDisabled || (busy && !fullRunning)" @click="runFull">
+          <HButton class="manual-btn" :loading="fullRunning" :disabled="strmDisabled || (busy && !fullRunning)" @click="runFull">
             全量复查
           </HButton>
           <p class="hint">
@@ -188,13 +185,19 @@ async function runTranslate() {
     >
       <div class="btn-grid">
         <div class="task-btn">
-          <HButton :loading="orgRunning" :disabled="busy && !orgRunning" @click="runOrganize">
+          <HButton class="manual-btn" :loading="chainRunning" :disabled="busy && !chainRunning" @click="runChain">
+            增量同步
+          </HButton>
+          <p class="hint">增量生成 strm → 新 strm 刮削 / 翻译 / 入库 → 同步媒体数据 → 生成媒体库封面</p>
+        </div>
+        <div class="task-btn">
+          <HButton class="manual-btn" :loading="orgRunning" :disabled="busy && !orgRunning" @click="runOrganize">
             自动整理
           </HButton>
           <p class="hint">识别 → 搬移 → 写 strm（只处理网盘待整理目录里的新内容）</p>
         </div>
         <div class="task-btn">
-          <HButton :loading="incrRunning" :disabled="strmDisabled || (busy && !incrRunning)" @click="runIncr">
+          <HButton class="manual-btn" :loading="incrRunning" :disabled="strmDisabled || (busy && !incrRunning)" @click="runIncr">
             扫描监控目录
           </HButton>
           <p class="hint">
@@ -202,19 +205,19 @@ async function runTranslate() {
           </p>
         </div>
         <div class="task-btn">
-          <HButton :loading="metaRunning" :disabled="busy && !metaRunning" @click="runMeta">
+          <HButton class="manual-btn" :loading="metaRunning" :disabled="busy && !metaRunning" @click="runMeta">
             补齐媒体元数据
           </HButton>
           <p class="hint">媒体信息补全：只补「自动刮新片」库里缺失的 NFO / 图片</p>
         </div>
         <div class="task-btn">
-          <HButton :loading="personRunning" :disabled="busy && !personRunning" @click="runPerson">
+          <HButton class="manual-btn" :loading="personRunning" :disabled="busy && !personRunning" @click="runPerson">
             演员数据补充
           </HButton>
           <p class="hint">演职人员补全：头像、中文名（TMDB 缺时按开关走 AI）</p>
         </div>
         <div class="task-btn">
-          <HButton :loading="personRunning" :disabled="busy && !personRunning" @click="runTranslate">
+          <HButton class="manual-btn" :loading="personRunning" :disabled="busy && !personRunning" @click="runTranslate">
             演职中文化
           </HButton>
           <p class="hint">演员中文名 / 角色名 / 简介的翻译（zh_name_ai / role_translate 开关控制）</p>
@@ -225,10 +228,27 @@ async function runTranslate() {
 </template>
 
 <style scoped>
+/* 手动任务分区按键：小圆角方框、宝石蓝边框与文字；hover 过渡为绿色填充 + 白字 */
 .manual {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.manual :deep(.manual-btn) {
+  border-radius: 8px;
+  border: 1px solid #1e62c8;
+  color: #1e62c8;
+  background: transparent;
+  transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+}
+.manual :deep(.manual-btn:hover:not(:disabled)),
+.manual :deep(.manual-btn:focus-visible:not(:disabled)) {
+  background-color: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+}
+.manual :deep(.manual-btn:disabled) {
+  opacity: 0.45;
 }
 .btn-grid {
   display: grid;
