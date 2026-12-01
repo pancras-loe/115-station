@@ -235,24 +235,24 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if stop() {
 		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
 	}
-	{
-		if h.strmModuleDisabled() {
-			fin("Strm 管理模块已禁用：跳过网盘目录监控，只监控本地目录（监控上传仍运行）", "skipped")
+	if skipStage("strm") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else if h.strmModuleDisabled() {
+		fin("Strm 管理模块已禁用：跳过网盘目录监控，只监控本地目录（监控上传仍运行）", "skipped")
+	} else {
+		p := h.incrParamsFromConfig()
+		if p.Cid == "" || p.Cid == "0" {
+			fin("未配置 115 媒体库目录，跳过", "skipped")
 		} else {
-			p := h.incrParamsFromConfig()
-			if p.Cid == "" || p.Cid == "0" {
-				fin("未配置 115 媒体库目录，跳过", "skipped")
+			sum, err := h.executeIncrementalSync(p)
+			markIncrRun()
+			if err != nil {
+				fin("增量失败："+err.Error(), "failed")
+			} else if sum.EventsTotal == 0 {
+				fin("无新事件（网盘侧无外部变更）", "empty")
 			} else {
-				sum, err := h.executeIncrementalSync(p)
-				markIncrRun()
-				if err != nil {
-					fin("增量失败："+err.Error(), "failed")
-				} else if sum.EventsTotal == 0 {
-					fin("无新事件（网盘侧无外部变更）", "empty")
-				} else {
-					fin(fmt.Sprintf("事件 %d，新增 STRM %d（已存在 %d），附属下载 %d",
-						sum.EventsTotal, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded))
-				}
+				fin(fmt.Sprintf("事件 %d，新增 STRM %d（已存在 %d），附属下载 %d",
+					sum.EventsTotal, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded))
 			}
 		}
 	}
@@ -264,7 +264,9 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if stop() {
 		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
 	}
-	{
+	if skipStage("scrape") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else {
 		n := h.waitQueueDrain("scrape", 30*time.Minute)
 		if n == 0 {
 			fin("没有排队的刮削任务（本轮无新片目，或刮削时机开关未命中）", "empty")
@@ -277,7 +279,9 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if stop() {
 		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
 	}
-	{
+	if skipStage("people") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else {
 		n := h.waitQueueDrain(jobKindPerson, 30*time.Minute)
 		if n == 0 {
 			fin("没有排队的演职补全任务", "empty")
@@ -291,24 +295,24 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if stop() {
 		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
 	}
-	{
-		if h.strmModuleDisabled() {
-			fin("Strm 管理模块已禁用：跳过网盘侧全量复查", "skipped")
-		} else if h.orphanDetectEnabled() {
-			p := h.fullParamsFromConfig()
-			if p.Cid == "" || p.Cid == "0" {
-				fin("未配置媒体库 cid，跳过复查", "skipped")
-			} else {
-				sum, err := h.executeFullSync(p)
-				if err != nil {
-					fin("全量复查失败："+err.Error(), "failed")
-				} else {
-					fin(fmt.Sprintf("视频 %d（新增 STRM %d，失效标记 %d）", sum.Total, sum.Created, sum.Orphans))
-				}
-			}
+	if skipStage("verify") {
+		fin("任务序列未选这一步，跳过", "skipped")
+	} else if h.strmModuleDisabled() {
+		fin("Strm 管理模块已禁用：跳过网盘侧全量复查", "skipped")
+	} else if h.orphanDetectEnabled() {
+		p := h.fullParamsFromConfig()
+		if p.Cid == "" || p.Cid == "0" {
+			fin("未配置媒体库 cid，跳过复查", "skipped")
 		} else {
-			fin("失效 STRM 检测未开启，跳过全量复查（增量已覆盖当日变更）", "skipped")
+			sum, err := h.executeFullSync(p)
+			if err != nil {
+				fin("全量复查失败："+err.Error(), "failed")
+			} else {
+				fin(fmt.Sprintf("视频 %d（新增 STRM %d，失效标记 %d）", sum.Total, sum.Created, sum.Orphans))
+			}
 		}
+	} else {
+		fin("失效 STRM 检测未开启，跳过全量复查（增量已覆盖当日变更）", "skipped")
 	}
 
 	// ---- ⑥ 通知 Emby 入库（条目级 / 库级定向刷新已由刮削与增量的 defer 触发过，
