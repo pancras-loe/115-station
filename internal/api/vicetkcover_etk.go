@@ -1,11 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/draw"
+	"image/png"
 	"math"
 	"math/rand"
+	"os"
+	"os/exec"
 	"sort"
 	"time"
 
@@ -473,8 +477,8 @@ func vicetkTextMetrics(size float64, family coverFont) (ascent, height int) {
 	return face.Metrics().Ascent.Ceil(), face.Metrics().Height.Ceil()
 }
 
-// coverDesignKaleidoETK ETK style_single_1 忠实移植
-func coverDesignKaleidoETK(img *image.RGBA, zh, en string, posters []image.Image) {
+// coverKaleidoFallback Go 移植版（Python 渲染器不可用时的兜底，本地测试也走这里）
+func coverKaleidoFallback(img *image.RGBA, zh, en string, posters []image.Image) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	if len(posters) == 0 {
 		coverFill(img, img.Bounds(), color.RGBA{16, 14, 20, 255})
@@ -551,4 +555,44 @@ func coverDesignKaleidoETK(img *image.RGBA, zh, en string, posters []image.Image
 	vicetkGaussian(shadowLayer, max(1, int(12*s)))
 	vicetkComposite(img, shadowLayer, 0, 0)
 	vicetkComposite(img, textLayer, 0, 0)
+}
+
+// coverDesignKaleidoETK 幻彩叠影（ETK 单图1）——直接调用 ETK 原版 Python/PIL 渲染器，
+// 100% 复现原版效果（不再用 Go 手写翻译，规避 HSV/高斯模糊/旋转/字体的细节偏差）。
+// Python 输出固定 1920×1080 PNG，缩放到 img 尺寸；Python 不可用时回退 Go 实现。
+func coverDesignKaleidoETK(img *image.RGBA, zh, en string, posters []image.Image) {
+	if len(posters) == 0 {
+		coverFill(img, img.Bounds(), color.RGBA{16, 14, 20, 255})
+		return
+	}
+	main := posters[0]
+
+	// 海报写临时文件（Python 侧按路径读）
+	f, err := os.CreateTemp("", "kaleido_poster_*.png")
+	if err != nil {
+		coverKaleidoFallback(img, zh, en, posters)
+		return
+	}
+	defer os.Remove(f.Name())
+	if err := png.Encode(f, main); err != nil {
+		f.Close()
+		coverKaleidoFallback(img, zh, en, posters)
+		return
+	}
+	f.Close()
+
+	// 调 ETK 原版渲染器（1920×1080 PNG 输出到 stdout）
+	cmd := exec.Command("python3", "/app/kaleido/render.py", f.Name(), zh, en)
+	out, err := cmd.Output()
+	if err != nil {
+		coverKaleidoFallback(img, zh, en, posters)
+		return
+	}
+	rendered, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		coverKaleidoFallback(img, zh, en, posters)
+		return
+	}
+	scaled := vicetkScale(rendered, img.Bounds().Dx(), img.Bounds().Dy())
+	draw.Draw(img, img.Bounds(), scaled, image.Point{}, draw.Src)
 }
