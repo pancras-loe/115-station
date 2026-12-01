@@ -20,6 +20,9 @@ import (
 
 var vicetkEtkRand = rand.New(rand.NewSource(time.Now().UnixNano()))
 
+// vicetkGrainIntensity 胶片颗粒强度（原版 0.03；预览 480p 下可调低）
+var vicetkGrainIntensity = 0.012
+
 // ---- 标准 HSV（对齐 colorsys.rgb_to_hsv：s=d/max, v=max）----
 
 func vicetkHSV(c color.RGBA) (h, s, v float64) {
@@ -424,7 +427,10 @@ func vicetkFilmGrain(img *image.RGBA, intensity float64) {
 	for y := bd.Min.Y; y < bd.Max.Y; y++ {
 		for x := bd.Min.X; x < bd.Max.X; x++ {
 			c := img.RGBAAt(x, y)
-			n := int(vicetkGaussRand() * intensity * 255)
+			// 每通道独立高斯噪声（原版 np.random.normal shape(h,w,3)）
+			nr := int(vicetkGaussRand() * intensity * 255)
+			ng := int(vicetkGaussRand() * intensity * 255)
+			nb := int(vicetkGaussRand() * intensity * 255)
 			clamp := func(v int) uint8 {
 				if v < 0 {
 					return 0
@@ -434,7 +440,7 @@ func vicetkFilmGrain(img *image.RGBA, intensity float64) {
 				}
 				return uint8(v)
 			}
-			img.SetRGBA(x, y, color.RGBA{clamp(int(c.R) + n), clamp(int(c.G) + n), clamp(int(c.B) + n), 255})
+			img.SetRGBA(x, y, color.RGBA{clamp(int(c.R) + nr), clamp(int(c.G) + ng), clamp(int(c.B) + nb), 255})
 		}
 	}
 }
@@ -495,7 +501,7 @@ func coverDesignKaleidoETK(img *image.RGBA, zh, en string, posters []image.Image
 		}
 	}
 	draw.Draw(img, img.Bounds(), bg, image.Point{}, draw.Src)
-	vicetkFilmGrain(img, 0.03)
+	vicetkFilmGrain(img, vicetkGrainIntensity)
 
 	// 三卡：中心裁方 + CatmullRom 缩放；辅卡模糊后与卡色混合（0.5 / 0.6）
 	cardSize := int(float64(h) * 0.7)
