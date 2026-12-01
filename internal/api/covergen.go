@@ -255,6 +255,22 @@ func (h *Handler) coverEmbyPoster(id string) image.Image {
 	return im
 }
 
+// coverEmbyBackdrop 取 Emby 条目的背景图（Backdrop，横版壁纸）。
+// 幻彩叠影（ETK 单图1）原版用 backdrop 而非海报（single_use_primary 默认 false）。
+func (h *Handler) coverEmbyBackdrop(id string) image.Image {
+	base, key, _ := h.embyServerInfo()
+	r, err := embyRequest(http.MethodGet, base, key, "/Items/"+url.PathEscape(id)+"/Images/Backdrop/0", url.Values{"MaxWidth": {"1920"}}, nil)
+	if err != nil {
+		return nil
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		return nil
+	}
+	im, _, _ := image.Decode(io.LimitReader(r.Body, 16<<20))
+	return im
+}
+
 func coverSortItems(items []model.MediaLibrary, strategy string) {
 	switch strategy {
 	case "title":
@@ -965,11 +981,22 @@ func (h *Handler) coverLibraries(cfg coverGenCfg) ([]coverLib, error) {
 
 func (h *Handler) coverPosters(cfg coverGenCfg, lib coverLib) []image.Image {
 	imgs := []image.Image{}
+	// 幻彩叠影（ETK 单图1）原版用背景图（Backdrop）而非海报——卡片是背景图中心裁方
+	useBackdrop := cfg.Style == "vicetk_kaleido"
 	for _, id := range lib.PosterIDs {
 		if len(imgs) >= cfg.PosterCount {
 			break
 		}
-		if im := h.coverEmbyPoster(id); im != nil {
+		var im image.Image
+		if useBackdrop {
+			im = h.coverEmbyBackdrop(id)
+			if im == nil {
+				im = h.coverEmbyPoster(id) // 无背景图时退回海报
+			}
+		} else {
+			im = h.coverEmbyPoster(id)
+		}
+		if im != nil {
 			imgs = append(imgs, im)
 		}
 	}
@@ -1227,6 +1254,32 @@ func (h *Handler) coverPreviewPosters(cfg coverGenCfg, lib coverLib) []image.Ima
 	return imgs
 }
 
+// coverDemoBackdrops 合成占位背景图（横版 16:9，模拟 Emby Backdrop）。
+// 幻彩叠影（ETK 单图1）卡片是背景图中心裁方，示意海报要用横版图才符合真实效果。
+func coverDemoBackdrops(n int) []image.Image {
+	out := make([]image.Image, 0, n)
+	for i := 0; i < n; i++ {
+		top := coverPalette[i%len(coverPalette)]
+		bot := coverPalette[(i+2)%len(coverPalette)]
+		img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+		for y := 0; y < 180; y++ {
+			for x := 0; x < 320; x++ {
+				// 对角线渐变，模拟背景图的明暗层次
+				t := float64(x+y) / 499
+				c := color.RGBA{
+					uint8(float64(top.R)*(1-t) + float64(bot.R)*t*.7),
+					uint8(float64(top.G)*(1-t) + float64(bot.G)*t*.7),
+					uint8(float64(top.B)*(1-t) + float64(bot.B)*t*.7),
+					255,
+				}
+				img.SetRGBA(x, y, c)
+			}
+		}
+		out = append(out, img)
+	}
+	return out
+}
+
 // CoverGenSample 渲染预览。body 是弹窗里当前（可能未保存）的配置：
 //
 //	{"config": {...}, "live": false}                → {"samples": {"editorial_a": dataURL, ...}}
@@ -1252,7 +1305,12 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 		samples := gin.H{}
 		for _, style := range coverSampleStyles {
 			cfg.Style = style
-			u, err := coverJPEGDataURL(coverCompose(cfg, name, posters, -1))
+			// 幻彩叠影用横版占位背景图（ETK 单图1 卡片是背景图中心裁方）
+			p := posters
+			if style == "vicetk_kaleido" {
+				p = coverDemoBackdrops(6)
+			}
+			u, err := coverJPEGDataURL(coverCompose(cfg, name, p, -1))
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "渲染失败"})
 				return
