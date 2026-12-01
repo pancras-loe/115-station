@@ -90,7 +90,7 @@ func vicetkDrawBadge(img *image.RGBA, text string, fs int, base color.RGBA, hasB
 	th := fs
 	padH := fs * 2 / 5
 	padV := fs / 5
-	margin := fs / 2
+	margin := img.Bounds().Dy() * 4 / 100 // ETK canvas_height * 0.04
 	bw := tw + padH*2
 	bh := th + padV*2
 
@@ -124,20 +124,25 @@ func vicetkDrawRibbon(img *image.RGBA, text string, fs int) {
 			img.Set(x, y, color.RGBA{})
 		}
 	}
-	// 数字沿 45° 线排（ETK 旋转 45° 的等价实现：逐字符沿对角线放下）
+	// 数字：独立层画深棕字 + 阴影，旋转 45° 贴到 position_factor 位置（ETK 同款）
 	face := coverFaceFor(float64(fs*7/10), coverWenKai)
-	tx, ty := fold+fs/4, fold+fs/4
-	dx := 0
-	for _, ch := range []rune(text) {
-		cw := vicetkBadgeTextWidth(string(ch), face)
-		vicetkBadgeText(img, string(ch), face, tx+dx+cw/2, ty+dx, color.RGBA{R: 89, G: 52, B: 2, A: 245})
-		dx += cw + fs/8
-	}
+	tw := vicetkBadgeTextWidth(text, face)
+	th := fs
+	pad := fs
+	layer := image.NewRGBA(image.Rect(0, 0, tw+pad*2, th+pad*2))
+	lx := layer.Bounds().Dx() / 2
+	ly := layer.Bounds().Dy() / 2
+	vicetkBadgeText(layer, text, face, lx+2, ly+2, color.RGBA{A: 80})                   // 阴影 (0,0,0,80)
+	vicetkBadgeText(layer, text, face, lx, ly, color.RGBA{R: 89, G: 52, B: 2, A: 245}) // 深棕
+	rot := vicetkRotateExpand(layer, 45)
+	px := rw * 38 / 100 // ETK position_factor 0.38
+	py := rw * 38 / 100
+	vicetkComposite(img, rot, px-rot.Bounds().Dx()/2, py-rot.Bounds().Dy()/2)
 }
 
-// vicetkDarkenCh ETK _darken_color 通道版
+// vicetkDarkenCh ETK _darken_color：color × factor（factor 越小越暗；ETK badge 底色用 0.3）
 func vicetkDarkenCh(ch uint8, f float64) uint8 {
-	return uint8(float64(ch) * (1 - f))
+	return uint8(float64(ch) * f)
 }
 
 // vicetkRoundedRect 圆角矩形（ETK rounded_rectangle；角半径 > 边长一半时钳到一半）

@@ -135,6 +135,9 @@ type coverLib struct {
 	Name, ItemID string
 	Items        []model.MediaLibrary
 	PosterIDs    []string
+	// ItemCount 库内条目总数（角标「显示媒体数量」用；Emby 库取 TotalRecordCount，
+	// 本地台账库取 len(Items)）
+	ItemCount int
 }
 
 func coverLines(s string) map[string]bool {
@@ -221,7 +224,8 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 			return nil, fmt.Errorf("获取媒体库《%s》项目失败", f.Name)
 		}
 		var payload struct {
-			Items []struct {
+			TotalRecordCount int `json:"TotalRecordCount"`
+			Items            []struct {
 				ID string `json:"Id"`
 			} `json:"Items"`
 		}
@@ -230,7 +234,7 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 		if r.StatusCode != http.StatusOK || decodeErr != nil {
 			return nil, fmt.Errorf("获取媒体库《%s》项目失败：HTTP %d", f.Name, r.StatusCode)
 		}
-		lib := coverLib{Name: f.Name, ItemID: f.ItemID}
+		lib := coverLib{Name: f.Name, ItemID: f.ItemID, ItemCount: payload.TotalRecordCount}
 		for _, item := range payload.Items {
 			if item.ID != "" {
 				lib.PosterIDs = append(lib.PosterIDs, item.ID)
@@ -1041,7 +1045,11 @@ func (h *Handler) runCoverGen() (int, []string, []string, error) {
 			skipped = append(skipped, lib.Name+"：没有可用海报")
 			continue
 		}
-		data, err := coverRender(cfg, lib.Name, imgs, len(lib.Items))
+		count := lib.ItemCount
+		if count <= 0 {
+			count = len(lib.Items)
+		}
+		data, err := coverRender(cfg, lib.Name, imgs, count)
 		if err != nil {
 			skipped = append(skipped, lib.Name+"：渲染失败")
 			continue
@@ -1380,7 +1388,8 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 	if cfg.Resolution == "1080p" {
 		cfg.Resolution = "720p"
 	}
-	u, err := coverJPEGDataURL(coverCompose(cfg, lib.Name, imgs, -1))
+	// 实时预览也画角标（此前 -1 不画，用户看不到数字角标效果）
+	u, err := coverJPEGDataURL(coverCompose(cfg, lib.Name, imgs, lib.ItemCount))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "渲染失败"})
 		return
