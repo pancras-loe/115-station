@@ -567,6 +567,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/covergen/list", h.CoverGenList)
 		protected.POST("/covergen/clean", h.CoverGenClean)
 		protected.POST("/covergen/sample", h.CoverGenSample)
+		protected.POST("/covergen/font", h.CoverGenUploadFont)
+		protected.GET("/covergen/fonts", h.CoverGenListFonts)
 		protected.GET("/personfill/config", h.PersonFillGetConfig)
 		protected.POST("/personfill/config", h.PersonFillSaveConfig)
 		protected.POST("/personfill/run", h.PersonFillRun)

@@ -134,6 +134,10 @@ export interface CoverGenConfig {
   badge_size_ratio?: number
   /** 勾选忽略的媒体库（ETK exclude_libraries） */
   exclude_libraries?: string[]
+  /** 分类名称（标题）上传字体文件名，空 = 默认内嵌字体 */
+  title_font?: string
+  /** 角标数字上传字体文件名，空 = 默认 WDCH */
+  badge_font?: string
 }
 
 export const coverGenConfig = () => http.get<{ data?: Partial<CoverGenConfig> }>('/covergen/config')
@@ -142,6 +146,12 @@ export const runCoverGen = () => http.post<{ message?: string; warnings?: string
 export const coverGenList = () =>
   http.get<{ data?: { name: string; time?: string }[] }>('/covergen/list')
 export const cleanCoverGen = () => http.post<{ message?: string }>('/covergen/clean')
+export const uploadCoverFont = (file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return http.upload<{ name: string }>('/covergen/font', form)
+}
+export const coverGenFonts = () => http.get<{ fonts: string[] }>('/covergen/fonts')
 
 /** 预览：live=false 返回五种样式的示意图；live=true 用某个库的真实海报按当前（未保存）配置出一张 */
 export interface CoverGenSample {

@@ -85,6 +85,9 @@ type coverGenCfg struct {
 	BadgeStyle  string   `json:"badge_style"`      // badge 徽章 / ribbon 缎带
 	BadgeSize   float64  `json:"badge_size_ratio"` // 0.08–0.20
 	ExcludeLibs []string `json:"exclude_libraries"` // 勾选的忽略媒体库
+	// VICETK：上传字体文件名（空 = 默认内嵌字体）
+	TitleFont string `json:"title_font"` // 分类名称（标题）字体
+	BadgeFont string `json:"badge_font"` // 角标数字字体
 }
 
 func defaultCoverGenCfg() coverGenCfg {
@@ -378,7 +381,76 @@ func coverCrop(dst draw.Image, src image.Image, rect image.Rectangle) {
 	draw.Draw(dst, rect, scaled, image.Pt(max(0, (dw-rect.Dx())/2), max(0, (dh-rect.Dy())/2)), draw.Src)
 }
 
+// ---- 上传字体（VICETK：分类名称/角标数字可指定上传的字体文件）----
+
+var (
+	coverCustomTitleFont string
+	coverCustomBadgeFont string
+	coverFileFontMu      sync.Mutex
+	coverFileFontCache   = map[string]*opentype.Font{}
+)
+
+// coverFontDir 上传字体目录（dataDir/fonts）。
+func coverFontDir() string {
+	if notifyConfigSource != nil {
+		return filepath.Join(notifyConfigSource.DataDir, "fonts")
+	}
+	return ""
+}
+
+// coverSetCustomFonts 按配置设置上传字体路径（文件名 → 绝对路径，文件不存在则回落默认）。
+func coverSetCustomFonts(cfg coverGenCfg) {
+	dir := coverFontDir()
+	coverCustomTitleFont = ""
+	coverCustomBadgeFont = ""
+	if cfg.TitleFont != "" && dir != "" {
+		p := filepath.Join(dir, filepath.Base(cfg.TitleFont))
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			coverCustomTitleFont = p
+		}
+	}
+	if cfg.BadgeFont != "" && dir != "" {
+		p := filepath.Join(dir, filepath.Base(cfg.BadgeFont))
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			coverCustomBadgeFont = p
+		}
+	}
+}
+
+// coverFaceFromFile 从字体文件加载 face（按路径缓存解析结果）。
+func coverFaceFromFile(path string, size float64) font.Face {
+	coverFileFontMu.Lock()
+	obj := coverFileFontCache[path]
+	if obj == nil {
+		if data, err := os.ReadFile(path); err == nil {
+			obj, _ = opentype.Parse(data)
+		}
+		coverFileFontCache[path] = obj
+	}
+	coverFileFontMu.Unlock()
+	if obj == nil {
+		return nil
+	}
+	face, _ := opentype.NewFace(obj, &opentype.FaceOptions{Size: size, DPI: 72})
+	return face
+}
+
 func coverFaceFor(size float64, family coverFont) font.Face {
+	// 上传字体优先：标题（coverWenKai）/角标（coverWD）可指定用户上传的字体文件
+	switch family {
+	case coverWenKai:
+		if coverCustomTitleFont != "" {
+			if f := coverFaceFromFile(coverCustomTitleFont, size); f != nil {
+				return f
+			}
+		}
+	case coverWD:
+		if coverCustomBadgeFont != "" {
+			if f := coverFaceFromFile(coverCustomBadgeFont, size); f != nil {
+				return f
+			}
+		}
+	}
 	coverFontOnce[family].Do(func() {
 		var data []byte
 		switch family {
@@ -909,6 +981,7 @@ func coverRender(cfg coverGenCfg, name string, posters []image.Image, itemCount 
 // 半透明色一律用 color.NRGBA：color.RGBA 是预乘 alpha，写成 {255,255,255,205}
 // 这种「白色 80%」是非法值，合成出来文字带彩边、叠色发黑、沉浸背景的遮罩把海报整个盖死。
 func coverCompose(cfg coverGenCfg, name string, posters []image.Image, coverItemCount int) *image.RGBA {
+	coverSetCustomFonts(cfg) // 上传字体（标题/角标）按配置生效
 	w, h := coverResolution(cfg.Resolution)
 	zh, en := coverTitle(name, cfg.Titles)
 	bg := coverBackground(cfg, name, posters)
@@ -1164,6 +1237,56 @@ func (h *Handler) CoverGenList(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"data": out})
 }
+// CoverGenUploadFont 上传字体文件（.ttf/.otf）到 dataDir/fonts，供标题/角标数字使用。
+func (h *Handler) CoverGenUploadFont(c *gin.Context) {
+	file, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择字体文件"})
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	if ext != ".ttf" && ext != ".otf" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "仅支持 .ttf / .otf 字体文件"})
+		return
+	}
+	dir := filepath.Join(h.Config.DataDir, "fonts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建字体目录失败"})
+		return
+	}
+	name := filepath.Base(file.Filename) // 防路径穿越
+	dst := filepath.Join(dir, name)
+	if err := c.SaveUploadedFile(file, dst); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存字体失败"})
+		return
+	}
+	coverFileFontMu.Lock()
+	delete(coverFileFontCache, dst) // 换字体后重载
+	coverFileFontMu.Unlock()
+	c.JSON(http.StatusOK, gin.H{"name": name})
+}
+
+// CoverGenListFonts 列出已上传的字体文件。
+func (h *Handler) CoverGenListFonts(c *gin.Context) {
+	dir := filepath.Join(h.Config.DataDir, "fonts")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"fonts": []string{}})
+		return
+	}
+	fonts := []string{}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext == ".ttf" || ext == ".otf" {
+			fonts = append(fonts, e.Name())
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"fonts": fonts})
+}
+
 func (h *Handler) CoverGenClean(c *gin.Context) {
 	dir := filepath.Clean(coverOutDir(h.Config.DataDir))
 	entries, err := os.ReadDir(dir)

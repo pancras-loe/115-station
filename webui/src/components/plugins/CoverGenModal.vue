@@ -48,6 +48,45 @@ const tab = ref('style')
 const thumbsEl = ref<HTMLElement | null>(null)
 const saving = ref(false)
 
+// ---- 上传字体（分类名称 / 角标数字）----
+const fonts = ref<string[]>([])
+const uploading = ref(false)
+const fontInput = ref<HTMLInputElement | null>(null)
+const titleFontOptions = computed(() => [
+  { label: '默认（霞鹜文楷）', value: '' },
+  ...fonts.value.map((f) => ({ label: f, value: f })),
+])
+const badgeFontOptions = computed(() => [
+  { label: '默认（WDCH 黑体）', value: '' },
+  ...fonts.value.map((f) => ({ label: f, value: f })),
+])
+async function loadFonts() {
+  try {
+    fonts.value = (await pluginsApi.coverGenFonts()).fonts ?? []
+  } catch {
+    fonts.value = []
+  }
+}
+function pickFont() {
+  fontInput.value?.click()
+}
+async function onFontChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  uploading.value = true
+  try {
+    await pluginsApi.uploadCoverFont(file)
+    message.success('字体已上传')
+    await loadFonts()
+  } catch (err) {
+    toastError(err, '字体上传失败')
+  } finally {
+    uploading.value = false
+    input.value = ''
+  }
+}
+
 const STYLES = [
   { v: 'editorial_a', label: 'A · 电影档案馆', desc: '宋体标题 · 阶梯海报' },
   // VICETK: 幻彩叠影（ETK 单图1），排 B；原 B 起顺延
@@ -216,6 +255,8 @@ onMounted(async () => {
   void loadCovers()
   // 「标题与范围」页签的忽略勾选框要库列表——打开弹窗就拉一次，不等用户切预览
   void loadLive()
+  // 上传字体列表（分类名称 / 角标数字可选字体）
+  void loadFonts()
   // 已选样式可能排在列表后面，打开时把它滚进可视区。
   await nextTick()
   thumbsEl.value?.querySelector('.thumb.on')?.scrollIntoView({ block: 'nearest' })
@@ -327,6 +368,20 @@ defineExpose({ loadCovers })
                   <HSlider v-model="form.badge_size_ratio" :min="0.08" :max="0.20" :step="0.01" aria-label="数字大小" />
                 </div>
               </template>
+            </div>
+
+            <!-- VICETK：上传字体（分类名称 / 角标数字） -->
+            <div class="knobs">
+              <div class="knob">
+                <div class="knob-label">字体</div>
+                <div class="font-row">
+                  <HSelect v-model="form.title_font" :options="titleFontOptions" aria-label="分类名称字体" />
+                  <HSelect v-model="form.badge_font" :options="badgeFontOptions" aria-label="角标数字字体" />
+                  <HButton size="sm" variant="secondary" :loading="uploading" @click="pickFont">上传字体</HButton>
+                </div>
+                <div class="knob-hint">分类名称默认霞鹜文楷、角标数字默认 WDCH 黑体；上传 .ttf/.otf 后可选用</div>
+              </div>
+              <input ref="fontInput" type="file" accept=".ttf,.otf" style="display: none" @change="onFontChange" />
             </div>
           </div>
 
@@ -555,6 +610,16 @@ defineExpose({ loadCovers })
   margin-top: 4px;
   font-size: 11.5px;
   color: var(--c-text-3);
+}
+/* VICETK：上传字体选择行 */
+.font-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.font-row :deep(.h-select) {
+  flex: 1;
+  min-width: 0;
 }
 
 .thumbs {
