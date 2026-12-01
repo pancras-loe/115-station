@@ -38,6 +38,17 @@ import (
 
 const jobKindPipeline = "pipeline"
 
+// strmModuleDisabled 「Strm 管理」功能模块的启用开关（setting "strm" 的 enabled，默认启用）。
+// 禁用时：跳过监控网盘目录（增量轮询 / 转存守望者的网盘侧 / 全量同步都停），
+// 只保留本地目录的监控（监控上传 / 海报墙刮削产物回传）。
+func (h *Handler) strmModuleDisabled() bool {
+	var cfg struct {
+		Enabled *bool `json:"enabled"`
+	}
+	_ = json.Unmarshal([]byte(h.getSettingValue("strm")), &cfg)
+	return cfg.Enabled != nil && !*cfg.Enabled
+}
+
 // pipelineCfg setting "pipeline" 的结构
 type pipelineCfg struct {
 	Enabled bool   `json:"enabled"` // 定时一条龙开关
@@ -166,24 +177,29 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	}
 
 	// ---- ② STRM 增量（补外部变更；独立轮询开着时这里多半空转，如实记录） ----
+	// Strm 管理模块禁用：跳过网盘侧（增量同步 / 全量），只保留本地目录监控
 	fin = stage("② STRM 增量同步")
 	if stop() {
 		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
 	}
 	{
-		p := h.incrParamsFromConfig()
-		if p.Cid == "" || p.Cid == "0" {
-			fin("未配置 115 媒体库目录，跳过", "skipped")
+		if h.strmModuleDisabled() {
+			fin("Strm 管理模块已禁用：跳过网盘目录监控，只监控本地目录（监控上传仍运行）", "skipped")
 		} else {
-			sum, err := h.executeIncrementalSync(p)
-			markIncrRun()
-			if err != nil {
-				fin("增量失败："+err.Error(), "failed")
-			} else if sum.EventsTotal == 0 {
-				fin("无新事件（网盘侧无外部变更）", "empty")
+			p := h.incrParamsFromConfig()
+			if p.Cid == "" || p.Cid == "0" {
+				fin("未配置 115 媒体库目录，跳过", "skipped")
 			} else {
-				fin(fmt.Sprintf("事件 %d，新增 STRM %d（已存在 %d），附属下载 %d",
-					sum.EventsTotal, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded))
+				sum, err := h.executeIncrementalSync(p)
+				markIncrRun()
+				if err != nil {
+					fin("增量失败："+err.Error(), "failed")
+				} else if sum.EventsTotal == 0 {
+					fin("无新事件（网盘侧无外部变更）", "empty")
+				} else {
+					fin(fmt.Sprintf("事件 %d，新增 STRM %d（已存在 %d），附属下载 %d",
+						sum.EventsTotal, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded))
+				}
 			}
 		}
 	}
@@ -223,7 +239,9 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
 	}
 	{
-		if h.orphanDetectEnabled() {
+		if h.strmModuleDisabled() {
+			fin("Strm 管理模块已禁用：跳过网盘侧全量复查", "skipped")
+		} else if h.orphanDetectEnabled() {
 			p := h.fullParamsFromConfig()
 			if p.Cid == "" || p.Cid == "0" {
 				fin("未配置媒体库 cid，跳过复查", "skipped")

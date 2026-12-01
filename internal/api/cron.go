@@ -256,7 +256,9 @@ func (h *Handler) startIncrPoller() {
 			case <-stopCh:
 				return
 			}
-			if h.loadIncrInterval() > 0 {
+			// Strm 管理模块禁用：跳过监控网盘目录（VICETK 2026-12-02）。
+			// 本地目录的监控（监控上传）不受影响
+			if h.loadIncrInterval() > 0 && !h.strmModuleDisabled() {
 				h.runIncrPollTick()
 			}
 		}

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import HButton from '@/components/hero/HButton.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
+import HSwitch from '@/components/hero/HSwitch.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import FormActions from '@/components/ui/FormActions.vue'
@@ -16,6 +17,10 @@ import { useSetting } from '@/composables/useSetting'
 // keep_ext 后端存的是字符串 'true'/'false' 而不是布尔（旧版遗留），
 // 这里保持原样，改成布尔会让老配置读出来是 undefined
 const { model, loading, saving, saved, save, reset } = useSetting('strm', {
+  // enabled 是 VICETK 模块级开关（2026-12-02）：false = 禁用「Strm 管理」，
+  // 跳过监控网盘目录（增量轮询 / 转存守望者 / 全量），只监控本地目录（监控上传）。
+  // undefined = 默认启用（老配置没这个字段）
+  enabled: true,
   domain: '',
   format: 'pick_code_name',
   keep_ext: 'true',
@@ -94,6 +99,14 @@ async function onSave() {
   <!-- 页签切换有过渡动画，模板要单根：两张卡片包一层 -->
   <div class="cards">
     <SectionCard title="STRM 配置" hint="直链域名与格式，全量 / 增量同步生成 STRM 时都按这里的规则写。STRM 文件名是视频名去掉扩展名（xxx.mkv → xxx.strm），与网盘上同基名的 NFO / 字幕 / 缩略图配对">
+      <!-- VICETK（2026-12-02）：模块级启用开关。禁用 = 跳过监控网盘目录，只监控本地目录 -->
+      <FieldRow
+        label="启用"
+        tip="Strm 管理功能模块的开关。禁用后：跳过监控网盘目录（增量轮询、转存守望者、全量同步都停），只监控本地目录（监控上传 / 刮削产物回传不受影响）。一条龙同步媒体库也会自动跳过 strm 环节：自动整理开 → 整理本地目录 > 刮削 > 翻译 > 入库 > 同步 > 媒体库海报 > 海报墙。"
+      >
+        <HSwitch v-model="model.enabled" aria-label="Strm 管理启用" />
+      </FieldRow>
+
       <FieldRow
         label="STRM 直连域名"
         required
