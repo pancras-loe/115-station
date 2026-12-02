@@ -307,7 +307,7 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 	on, prefix := vicetkPeopleRoleCfg()
 	var roleZh roleZhLookup
 	if on {
-		zh := vicetkZhRolesFor(nfoRoleNeeds(string(raw)))
+		zh, _ := vicetkZhRolesForStats("《"+t.Name+"》", nfoRoleNeeds(string(raw)))
 		roleZh = func(_ int, character string) string {
 			if z := zh[character]; z != "" {
 				return vicetkWithRolePrefix(z, prefix)

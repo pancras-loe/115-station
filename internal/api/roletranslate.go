@@ -81,12 +81,13 @@ type vicetkRoleStats struct {
 // 返回 原文 → 中文 的映射；翻译失败的原语不出现在结果里（NFO 保持原文）。
 // 整个函数不含 AI 调用之外的网络与 115 请求，刮削管线内可安全同步调用。
 func vicetkZhRolesFor(needs []vicetkRoleNeed) map[string]string {
-	out, _ := vicetkZhRolesForStats(needs)
+	out, _ := vicetkZhRolesForStats("", needs)
 	return out
 }
 
-// vicetkZhRolesForStats vicetkZhRolesFor 的带计数版（日志汇总要用）
-func vicetkZhRolesForStats(needs []vicetkRoleNeed) (map[string]string, vicetkRoleStats) {
+// vicetkZhRolesForStats vicetkZhRolesFor 的带计数版（日志汇总要用）。
+// ctx 是日志里的上下文（片名之类，ETK「上下文: 'title'」同款），空则不带。
+func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]string, vicetkRoleStats) {
 	var st vicetkRoleStats
 	out := map[string]string{}
 	if len(needs) == 0 || model.DB == nil {
@@ -162,15 +163,15 @@ func vicetkZhRolesForStats(needs []vicetkRoleNeed) (map[string]string, vicetkRol
 	// 标签 + 词条/批次进度 + 收尾「翻译统计汇总」
 	if len(pending) == 0 {
 		// 全在缓存里：不刷屏，详细模式留一行就够（ETK：所有词条均在缓存中找到）
-		vlog("  ➜ [角色名翻译] %d 个词条无需调用 AI（缓存命中 %d，退避中 %d）。", st.Pending, st.CacheHit, st.Backoff)
+		vlog("  ➜ [角色名翻译] %s%d 个词条无需调用 AI（缓存命中 %d，退避中 %d）。", ctxLabel(ctx), st.Pending, st.CacheHit, st.Backoff)
 		return out, st
 	}
 	st.Submit = vicetkUniqChars(pending)
 	st.Batches = (len(pending) + vicetkRoleBatch - 1) / vicetkRoleBatch
 	if st.Batches > 1 {
-		log.Printf("  ➜ [角色名翻译] 数据量较大，已自动分块。共 %d 个词条，分为 %d 个批次，每批最多 %d 个。", st.Submit, st.Batches, vicetkRoleBatch)
+		log.Printf("  ➜ [角色名翻译] %s数据量较大，已自动分块。共 %d 个词条，分为 %d 个批次，每批最多 %d 个。", ctxLabel(ctx), st.Submit, st.Batches, vicetkRoleBatch)
 	} else {
-		log.Printf("  ➜ [角色名翻译] 开始处理 %d 个词条...", st.Submit)
+		log.Printf("  ➜ [角色名翻译] %s开始处理 %d 个词条...", ctxLabel(ctx), st.Submit)
 	}
 	for i := 0; i < len(pending); i += vicetkRoleBatch {
 		end := i + vicetkRoleBatch
@@ -179,22 +180,22 @@ func vicetkZhRolesForStats(needs []vicetkRoleNeed) (map[string]string, vicetkRol
 		}
 		no := i/vicetkRoleBatch + 1
 		if st.Batches > 1 {
-			log.Printf("  ➜ [角色名翻译] 正在处理批次 %d/%d", no, st.Batches)
+			log.Printf("  ➜ [角色名翻译] %s正在处理批次 %d/%d", ctxLabel(ctx), no, st.Batches)
 		}
 		before := st.Filled
 		vicetkTranslateBatch(pending[i:end], out, &st)
 		if st.Batches > 1 {
-			log.Printf("  ➜ [角色名翻译] 批次 %d/%d 完成，成功 %d 个词条。", no, st.Batches, st.Filled-before)
+			log.Printf("  ➜ [角色名翻译] %s批次 %d/%d 完成，成功 %d 个词条。", ctxLabel(ctx), no, st.Batches, st.Filled-before)
 		}
 	}
-	vicetkLogRoleStats(st)
+	vicetkLogRoleStats(ctx, st)
 	return out, st
 }
 
 // vicetkLogRoleStats 打印四项统计（排版照 ETK tasks/helpers.py 的「翻译统计汇总」）
-func vicetkLogRoleStats(st vicetkRoleStats) {
+func vicetkLogRoleStats(ctx string, st vicetkRoleStats) {
 	skip := st.Blank + st.Same + st.NoHan
-	log.Printf("  ➜ [角色名翻译] 翻译统计汇总")
+	log.Printf("  ➜ [角色名翻译] 翻译统计汇总%s", ctxTail(ctx))
 	log.Printf("  ➜ 待翻词条: 角色 %d", st.Pending)
 	log.Printf("  ➜ 缓存命中: 角色 %d | 退避中 %d", st.CacheHit, st.Backoff)
 	log.Printf("  ➜ 实际提交: 角色 %d（%d 个批次）", st.Submit, st.Batches)
@@ -202,6 +203,19 @@ func vicetkLogRoleStats(st vicetkRoleStats) {
 	if skip > 0 {
 		log.Printf("  ➜ 跳过明细: 回空 %d | 与原文相同 %d | 无汉字 %d", st.Blank, st.Same, st.NoHan)
 	}
+}
+
+// ctxLabel 日志里的上下文前缀：有片名就「《空军一号》」，没有就空串
+func ctxLabel(ctx string) string {
+	return strings.TrimSpace(ctx)
+}
+
+// ctxTail 汇总行尾的上下文：有片名就「（《空军一号》）」，没有就空串
+func ctxTail(ctx string) string {
+	if ctx = strings.TrimSpace(ctx); ctx == "" {
+		return ""
+	}
+	return "（" + ctx + "）"
 }
 
 // vicetkUniqChars 列表里去重后的角色名个数（统计「词条」用）
