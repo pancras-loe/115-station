@@ -105,37 +105,46 @@ func hostOnly(addr string) string {
 	return addr
 }
 
-// playFileLabel 这个 pickcode 对应的片名：/d/ 地址里带的原名优先，其次台账、分享登记，
-// 都没有就退回 pickcode（此时和第一段重复，但宁可重复也别少一段）。
+// playFileLabel 这个 pickcode 对应的片名：/d/ 地址里带的原名优先，其次台账、分享登记。
+// 都查不到返回空 —— 调用方会省掉这一段，不让「pickcode - pickcode」占两格。
 func playFileLabel(db *gorm.DB, pc, hint string) string {
 	if h := strings.Trim(hint, "/"); h != "" {
 		if v, err := url.PathUnescape(h); err == nil && v != "" {
 			return path.Base(v)
 		}
 	}
-	if db != nil {
-		if isSharePlayID(pc) {
-			if _, fid, ok := parseSharePlayID(pc); ok {
-				var f model.ShareFile
-				if db.Select("name").Where("file_id = ?", fid).First(&f).Error == nil && f.Name != "" {
-					return f.Name
-				}
-			}
-			return pc
-		}
-		_, raw := decodePlayID(pc)
-		var sf model.SyncedFile
-		if db.Select("rel_path").Where("pick_code = ?", raw).First(&sf).Error == nil && sf.RelPath != "" {
-			return strings.TrimSuffix(path.Base(sf.RelPath), ".strm")
-		}
+	if db == nil {
+		return ""
 	}
-	return pc
+	if isSharePlayID(pc) {
+		if _, fid, ok := parseSharePlayID(pc); ok {
+			var f model.ShareFile
+			if db.Select("name").Where("file_id = ?", fid).First(&f).Error == nil && f.Name != "" {
+				return f.Name
+			}
+		}
+		return ""
+	}
+	// 直链里是 {账号}~{pickcode}.mkv 这种带扩展名的形态，台账存的是纯 pickcode，先归一化再查
+	_, raw := decodePlayID(normalizePlaybackID(pc))
+	if raw == "" {
+		return ""
+	}
+	var sf model.SyncedFile
+	if db.Select("rel_path").Where("pick_code = ?", raw).First(&sf).Error == nil && sf.RelPath != "" {
+		return strings.TrimSuffix(path.Base(sf.RelPath), ".strm")
+	}
+	return ""
 }
 
 // playLogLine 拼「动作 - pickcode - 文件名 - 客户端 - IP」。
 // extra 非空时接在最后（取链耗时、缓存命中之类）。
 func playLogLine(db *gorm.DB, pc, hint, ip, ua, extra string) string {
-	line := pc + " - " + playFileLabel(db, pc, hint) + " - " + playClientLabel(ip, ua) + " - " + hostOnly(ip)
+	line := pc + " - "
+	if name := playFileLabel(db, pc, hint); name != "" && name != pc {
+		line += name + " - "
+	}
+	line += playClientLabel(ip, ua) + " - " + hostOnly(ip)
 	if extra != "" {
 		line += "（" + extra + "）"
 	}

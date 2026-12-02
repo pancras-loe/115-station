@@ -83,8 +83,9 @@ func TestPlayLogLinePrefersURLFilename(t *testing.T) {
 func TestPlayLogLineStripsPort(t *testing.T) {
 	playLogTestDB(t)
 	line := playLogLine(model.DB, "pc2", "", "10.0.0.9:54321", "", "")
-	if !strings.HasSuffix(line, " - 10.0.0.9") {
-		t.Errorf("IP 段不应带端口，得到 %s", line)
+	// 台账里没有这条：名字段整段省略，不出现「pc2 - pc2」
+	if line != "pc2 - 未知客户端 - 10.0.0.9" {
+		t.Errorf("查不到片名时应省掉名字段，得到 %s", line)
 	}
 }
 
@@ -102,5 +103,18 @@ func TestPlayLogFirstWindow(t *testing.T) {
 	// 带端口的同一个 IP 仍算同一台机器
 	if playLogFirst(pc, "10.1.1.1:5000") {
 		t.Error("ip:port 应归并到同一 IP")
+	}
+}
+
+func TestPlayFileLabelStripsExt(t *testing.T) {
+	playLogTestDB(t)
+	const pc = "evl5f4n95n5rqzzgi"
+	model.DB.Create(&model.SyncedFile{RelPath: "剧集/伟大的长征/伟大的长征.S01E01.strm", PickCode: pc})
+	// 直链里带扩展名（STRM 用 pick_code_name 格式），台账存纯 pickcode
+	if got := playFileLabel(model.DB, pc+".mkv", ""); got != "伟大的长征.S01E01" {
+		t.Errorf("应剥扩展名后查台账，得到 %q", got)
+	}
+	if got := playFileLabel(model.DB, pc+".mkv", ""); got == pc+".mkv" {
+		t.Error("不该把 pickcode 当文件名")
 	}
 }
