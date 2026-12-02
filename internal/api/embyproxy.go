@@ -197,6 +197,8 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			restore()
 			return nil
 		}
+		// 日志里显示片名而不是只有 Emby 的 GUID（timing.log 是 defer，这里赋值来得及）
+		timing.title, _ = root["Name"].(string)
 		rememberEmbyResponseUser(resp.Request)
 		sources, _ := root["MediaSources"].([]interface{})
 		timing.sources = describePlaybackSources(db, cfg, sources)
@@ -311,6 +313,7 @@ func stationElapsed(req *http.Request) time.Duration {
 
 // playbackInfoTiming 一次 PlaybackInfo 的耗时摘要（defer 打印：改写中途返回的分支也要留一行）
 type playbackInfoTiming struct {
+	title     string // 片名（响应里的 Name）
 	item, ua  string
 	ip        string
 	status    int
@@ -328,8 +331,13 @@ func (t *playbackInfoTiming) log() {
 	if src == "" {
 		src = "无"
 	}
-	log.Printf("[播放] ⏱ PlaybackInfo - %s - %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个",
-		t.item, playClientLabel(t.ip, t.ua), took, t.status, src, t.rewritten)
+	// 片名在前、item id 在后：日志是给人看的，GUID 只在核对 Emby 时才有用
+	who := t.title
+	if who == "" {
+		who = "（未知片名）"
+	}
+	log.Printf("[播放] ⏱ PlaybackInfo - %s [%s] - %s - %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个",
+		who, t.item, playClientLabel(t.ip, t.ua), hostOnly(t.ip), took, t.status, src, t.rewritten)
 }
 
 // describePlaybackSources 媒体源摘要：「iso 无轨道、mkv 视频1/音频2/字幕3」。

@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
+	"time"
 
 	"115-station/internal/model"
 
@@ -138,4 +140,37 @@ func playLogLine(db *gorm.DB, pc, hint, ip, ua, extra string) string {
 		line += "（" + extra + "）"
 	}
 	return line
+}
+
+// playLogWindow 同一 pickcode + IP 的播放日志在这个窗口内只打第一行。
+// 播放器起播要回来换好几次直链（ffprobe 探测、每次 Range 重连都是一次 302），
+// 每行都写日志会刷屏；30 秒足够盖住一次起播的所有重连，seek 间隔大的仍各记一行
+const playLogWindow = 30 * time.Second
+
+var playLogSeen struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}
+
+// playLogFirst 这个 pickcode 从这台机器来要直链，是不是窗口内第一次
+func playLogFirst(pc, ip string) bool {
+	now := time.Now()
+	key := pc + "|" + hostOnly(ip)
+	playLogSeen.mu.Lock()
+	defer playLogSeen.mu.Unlock()
+	if playLogSeen.m == nil {
+		playLogSeen.m = map[string]time.Time{}
+	}
+	if t, ok := playLogSeen.m[key]; ok && now.Sub(t) < playLogWindow {
+		return false
+	}
+	playLogSeen.m[key] = now
+	if len(playLogSeen.m) > 4096 { // 定期清过期项，防无界增长
+		for k, t := range playLogSeen.m {
+			if now.Sub(t) > playLogWindow {
+				delete(playLogSeen.m, k)
+			}
+		}
+	}
+	return true
 }

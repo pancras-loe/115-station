@@ -160,7 +160,15 @@ func handleProxyRedirect(c *gin.Context, db *gorm.DB, cfg *config.Config) {
 	// 原先这些也计数，同一部片子起播几秒就能把额度用光（p115strmhelper / qmediasync 入口都不限流，
 	// 只靠直链缓存与 115 侧节流；这里保留对未命中的限流）
 	if u, ok := playbackLinks.peek(pickcode, c.Request.UserAgent()); ok {
-		vlog("[播放] ➜ 获取直连成功 - %s", playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), "直链缓存，未请求 115"))
+		// 播放主事件：一行说清「哪部片、谁在看」。窗口内的重连只留详细日志
+		line := func() string {
+			return playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), "直链缓存，未请求 115")
+		}
+		if playLogFirst(pickcode, c.ClientIP()) {
+			log.Printf("[播放] ➜ 获取直连成功 - %s", line())
+		} else {
+			vlog("[播放] ➜ 获取直连成功 - %s", line())
+		}
 		playbackLinksServed.Add(1)
 		playbackRedirect(c.Writer, c.Request, u)
 		return
@@ -191,7 +199,13 @@ func servePickcodeDirect(c *gin.Context, db *gorm.DB, cfg *config.Config, pickco
 	}
 	// 带上来源 IP 与 UA：入库后紧跟着的 302 多半是神医助手 / Emby 用 ffprobe 探测 STRM，
 	// 不看 UA 分不清是真播放还是探测
-	log.Printf("[播放] ➜ 获取直连成功 - %s", playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), "取链 "+time.Since(start).Round(time.Millisecond).String()))
+	line := playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(),
+		"取链 "+time.Since(start).Round(time.Millisecond).String())
+	if playLogFirst(pickcode, c.ClientIP()) {
+		log.Printf("[播放] ➜ 获取直连成功 - %s", line)
+	} else {
+		vlog("[播放] ➜ 获取直连成功 - %s", line)
+	}
 	playbackLinksServed.Add(1)
 	playbackRedirect(c.Writer, c.Request, u)
 }

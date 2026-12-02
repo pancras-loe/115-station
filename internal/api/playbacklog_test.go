@@ -87,3 +87,20 @@ func TestPlayLogLineStripsPort(t *testing.T) {
 		t.Errorf("IP 段不应带端口，得到 %s", line)
 	}
 }
+
+func TestPlayLogFirstWindow(t *testing.T) {
+	pc := "dedup" + t.Name()
+	if !playLogFirst(pc, "10.1.1.1") {
+		t.Fatal("窗口内第一次应返回 true")
+	}
+	if playLogFirst(pc, "10.1.1.1") {
+		t.Error("同一 pickcode+IP 窗口内第二次应返回 false")
+	}
+	if !playLogFirst(pc, "10.1.1.2") {
+		t.Error("不同 IP 应各自算第一次")
+	}
+	// 带端口的同一个 IP 仍算同一台机器
+	if playLogFirst(pc, "10.1.1.1:5000") {
+		t.Error("ip:port 应归并到同一 IP")
+	}
+}
