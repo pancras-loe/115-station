@@ -169,7 +169,7 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 		// 起播耗时排查：Emby 处理 PlaybackInfo 用了多久（STRM 缺媒体信息时它会当场 ffprobe），
 		// 媒体源各自什么容器、带没带轨道。每次播放一行，不走详细日志
 		timing := playbackInfoTiming{item: match[1], status: resp.StatusCode, ua: resp.Request.UserAgent(),
-			took: stationElapsed(resp.Request)}
+			ip: playForwardedIP(resp.Request), took: stationElapsed(resp.Request)}
 		defer timing.log()
 		if resp.StatusCode != http.StatusOK {
 			return nil
@@ -312,6 +312,7 @@ func stationElapsed(req *http.Request) time.Duration {
 // playbackInfoTiming 一次 PlaybackInfo 的耗时摘要（defer 打印：改写中途返回的分支也要留一行）
 type playbackInfoTiming struct {
 	item, ua  string
+	ip        string
 	status    int
 	took      time.Duration
 	sources   string
@@ -327,8 +328,8 @@ func (t *playbackInfoTiming) log() {
 	if src == "" {
 		src = "无"
 	}
-	log.Printf("[播放] ⏱ PlaybackInfo 条目 %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个，UA=%q",
-		t.item, took, t.status, src, t.rewritten, t.ua)
+	log.Printf("[播放] ⏱ PlaybackInfo - %s - %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个",
+		t.item, playClientLabel(t.ip, t.ua), took, t.status, src, t.rewritten)
 }
 
 // describePlaybackSources 媒体源摘要：「iso 无轨道、mkv 视频1/音频2/字幕3」。

@@ -90,6 +90,14 @@ type proxyBucket struct {
 }
 
 func proxyRateAllow(ip string) bool {
+	return proxyRateAllowFor(ip, nil)
+}
+
+// proxyRateAllowFor 同 proxyRateAllow，note 是本条请求的档案（pickcode - 文件名 - 客户端 - IP），
+// 被限流时一并写进日志：只报 IP 的话，用户拿着日志也不知道是哪部片卡住了。
+// 传函数不传字符串：被限流的可能是遍历抓取，每分钟几十上百次，档案要查台账，
+// 不能每次请求都白查一遍（只在真打日志那一刻拼）
+func proxyRateAllowFor(ip string, note func() string) bool {
 	// 自家 Emby 免限流：探测一条 mp4（moov 在尾部）要回来换好几次直链，所有探测和播放又共用 Emby 这一个 IP，
 	// 探测间隔 3 秒时十来条就把额度耗光（2026-09-29 现场：从 E14 起全 429，连续失败触发熔断）
 	if proxyIsEmbyServer(ip) {
@@ -122,8 +130,12 @@ func proxyRateAllow(ip string) bool {
 	if b.tokens < 1 {
 		b.dropped++
 		if now.Sub(b.warnAt) >= time.Minute {
-			log.Printf("[播放] ✗ %s 换直链太频繁，已限流（每分钟 20 次，自上次提示拦下 %d 次）；若这是 Emby，核对本站 Emby 设置里的服务器地址是否解析到这个 IP（它免限流）",
-				ip, b.dropped)
+			line := ""
+			if note != nil {
+				line = " - " + note()
+			}
+			log.Printf("[播放] ✗ 换直链太频繁被限流（每分钟 20 次，自上次提示拦下 %d 次）%s；若这是 Emby，核对本站 Emby 设置里的服务器地址是否解析到这个 IP（它免限流）",
+				b.dropped, line)
 			b.warnAt, b.dropped = now, 0
 		}
 		return false
@@ -148,12 +160,15 @@ func handleProxyRedirect(c *gin.Context, db *gorm.DB, cfg *config.Config) {
 	// 原先这些也计数，同一部片子起播几秒就能把额度用光（p115strmhelper / qmediasync 入口都不限流，
 	// 只靠直链缓存与 115 侧节流；这里保留对未命中的限流）
 	if u, ok := playbackLinks.peek(pickcode, c.Request.UserAgent()); ok {
-		vlog("[播放] ✓ 返回 CDN 302（缓存，%s，UA=%q）", c.ClientIP(), c.Request.UserAgent())
+		vlog("[播放] ➜ 获取直连成功 - %s", playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), "直链缓存，未请求 115"))
 		playbackLinksServed.Add(1)
 		playbackRedirect(c.Writer, c.Request, u)
 		return
 	}
-	if !proxyRateAllow(c.ClientIP()) {
+	note := func() string {
+		return playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), "")
+	}
+	if !proxyRateAllowFor(c.ClientIP(), note) {
 		c.String(http.StatusTooManyRequests, "too many requests")
 		return
 	}
@@ -169,13 +184,14 @@ func servePickcodeDirect(c *gin.Context, db *gorm.DB, cfg *config.Config, pickco
 	if err != nil {
 		// 原因必须写进日志：Cookie 通道的失败只在这里冒出来（OpenAPI 那条自己打了），
 		// 不写的话用户只看到「取链失败」，无从判断是 115 拒绝、直链校验没过还是台账没命中
-		log.Printf("[播放] ✗ 取链失败，未启用中转（%s）：%v", time.Since(start).Round(time.Millisecond), err)
+		log.Printf("[播放] ✗ 获取直连失败（未启用中转，%s）- %s：%v", time.Since(start).Round(time.Millisecond),
+			playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), ""), err)
 		c.String(http.StatusBadGateway, "无法获取可直接播放的地址，请检查账号、播放器 UA 与直链通道")
 		return
 	}
 	// 带上来源 IP 与 UA：入库后紧跟着的 302 多半是神医助手 / Emby 用 ffprobe 探测 STRM，
 	// 不看 UA 分不清是真播放还是探测
-	vlog("[播放] ✓ 返回 CDN 302（取链 %s，%s，UA=%q）", time.Since(start).Round(time.Millisecond), c.ClientIP(), c.Request.UserAgent())
+	log.Printf("[播放] ➜ 获取直连成功 - %s", playLogLine(db, pickcode, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), "取链 "+time.Since(start).Round(time.Millisecond).String()))
 	playbackLinksServed.Add(1)
 	playbackRedirect(c.Writer, c.Request, u)
 }

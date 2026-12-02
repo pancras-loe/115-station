@@ -458,8 +458,9 @@ func servePickcodeProxy(c *gin.Context, db *gorm.DB, cfg *config.Config, id, who
 	ctx := c.Request.Context()
 	if err := proxyLimiter.acquire(ctx, acct, pcfg.MaxConns, proxyAcquireWait); err != nil {
 		if errors.Is(err, errProxyFull) {
-			log.Printf("[中转] ✗ %s 中转连接已满（%d/%d），这次播放没开始；要同时看的人多就调高「同时连接上限」",
-				proxyAcctLabel(db, acct), pcfg.MaxConns, pcfg.MaxConns)
+			log.Printf("[中转] ✗ 中转连接已满（%d/%d），这次播放没开始 - %s；要同时看的人多就调高「同时连接上限」",
+				pcfg.MaxConns, pcfg.MaxConns,
+				playLogLine(db, pc, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), proxyAcctLabel(db, acct)))
 			c.Header("Retry-After", "5")
 			c.String(http.StatusServiceUnavailable, "中转连接已满，请稍后再试")
 		}
@@ -473,7 +474,9 @@ func servePickcodeProxy(c *gin.Context, db *gorm.DB, cfg *config.Config, id, who
 	s := &proxySession{who: who, ip: c.ClientIP(), ua: c.Request.UserAgent(), pc: pc, acct: acct,
 		name: proxyFileName(db, c, pc), start: time.Now()}
 	if proxySessionStart(s) {
-		log.Printf("[中转] ▶ %s 开始看 %s（%s）", s.who, s.name, proxyAcctLabel(db, acct))
+		// 一行说清楚谁在看哪部片（ETK 播放日志同款五段）
+		log.Printf("[中转] ➜ 开始播放 - %s - %s（账号 %s）",
+			playLogLine(db, pc, c.Param("filename"), c.ClientIP(), c.Request.UserAgent(), ""), s.who, proxyAcctLabel(db, acct))
 	}
 	st := &proxyStream{ctx: ctx, db: db, cfg: cfg, pc: pc, acct: acct, w: c.Writer, sess: s, refreshLeft: proxyRefreshMax}
 	reason := st.serve(c.Request)
