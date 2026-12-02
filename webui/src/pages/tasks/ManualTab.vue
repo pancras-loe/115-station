@@ -4,9 +4,8 @@ import { useQueueStore } from '@/stores/queue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import HButton from '@/components/hero/HButton.vue'
-import HInput from '@/components/hero/HInput.vue'
-import HSwitch from '@/components/hero/HSwitch.vue'
-import HCheckbox from '@/components/hero/HCheckbox.vue'
+import SchedulePicker from '@/components/ui/SchedulePicker.vue'
+import { ArrowRight, Check } from '@lucide/vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import { useFeedback } from '@/composables/useFeedback'
 import { pluginsApi, organizeApi, syncApi } from '@/api'
@@ -61,6 +60,25 @@ const chainCfg = ref<{ enabled: boolean; cron: string; sequence: string[]; max_r
   sequence: STAGE_ORDER.map((x) => x.id),
   max_run_minutes: 0,
 })
+/** 定时开关：cron 非空 = 开（对齐「自动整理 → 定时整理」的口径，cron 留空就是不定时） */
+const chainCronOn = computed({
+  get: () => chainCfg.value.cron.trim() !== '',
+  set: (v: boolean) => {
+    chainCfg.value.cron = v ? chainCfg.value.cron.trim() || '0 4 * * *' : ''
+  },
+})
+/**
+ * 流程图节点：按固定顺序 ①→⑨ 展示（执行顺序就是展示顺序），
+ * on = 序列里勾着（参与执行），点击节点本身即切换勾选
+ */
+const flowNodes = computed(() =>
+  STAGE_ORDER.map((x) => ({ ...x, on: chainCfg.value.sequence.includes(x.id) })),
+)
+/** 勾选/去勾一个步骤（执行顺序固定 ①→⑨，勾选只决定参不参与） */
+function toggleStage(id: string, on: boolean) {
+  const cur = chainCfg.value.sequence
+  chainCfg.value.sequence = on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id)
+}
 const cfgSaving = ref(false)
 const cfgVisible = ref(false)
 const chainRunning2 = ref(false)
@@ -79,19 +97,12 @@ async function loadChainCfg() {
     /* 未配置过用默认 */
   }
 }
-function toggleStage(id: string, on: boolean) {
-  const cur = chainCfg.value.sequence
-  if (on) {
-    // 勾选时按固定顺序插入（保持 ①→⑨ 的次序，不按点击顺序）
-    chainCfg.value.sequence = STAGE_ORDER.map((x) => x.id).filter((x) => cur.includes(x) || x === id)
-  } else {
-    chainCfg.value.sequence = cur.filter((x) => x !== id)
-  }
-}
+
 async function saveChainCfg() {
   cfgSaving.value = true
   try {
-    await saveSetting('pipeline', { ...chainCfg.value })
+    // enabled 跟随 cron：留空 = 不定时（对齐「定时整理」），后端字段保持兼容
+    await saveSetting('pipeline', { ...chainCfg.value, enabled: chainCronOn.value })
     message.success('维护任务链配置已保存')
   } catch (e) {
     toastError(e, '保存失败')
@@ -103,7 +114,7 @@ async function saveChainCfg() {
 async function runChainTasks() {
   chainRunning2.value = true
   try {
-    await saveSetting('pipeline', { ...chainCfg.value })
+    await saveSetting('pipeline', { ...chainCfg.value, enabled: chainCronOn.value })
     await pluginsApi.runPipeline()
     message.success('维护任务链已入队，进度看「进行中」')
   } catch (e) {
@@ -240,34 +251,52 @@ async function runTranslate() {
       title="维护任务"
       hint="低频维护任务链：按配置的序列定时/手动执行，进度在「进行中」页签看"
     >
-      <!-- 任务链配置：定时执行（cron）、最大运行时长、任务序列 -->
+      <!-- 任务链配置：定时执行（对齐「定时整理」的 SchedulePicker）、最大运行时长、任务序列（可拖动排序） -->
       <div class="chain-cfg">
         <div class="chain-row">
           <FieldRow
-            label="定时执行 (CRON)"
-            tip="开启后按 cron 定时跑任务序列。标准 5 字段（分 时 日 月 周），如 0 4 * * * = 每天凌晨 4 点"
+            label="定时执行"
+            wide
+            tip="开启后按计划定时跑任务序列。与「自动整理 → 定时整理」同一套设置方式；关掉只是不定时跑，手动「执行任务」不受影响"
           >
-            <div class="cfg-inline">
-              <HSwitch v-model="chainCfg.enabled" aria-label="定时执行" />
-              <HInput v-model="chainCfg.cron" placeholder="0 4 * * *" class="cron-input" mono />
-            </div>
+            <SchedulePicker v-model="chainCfg.cron" v-model:enabled="chainCronOn" toggle placeholder="0 4 * * *" />
           </FieldRow>
           <FieldRow
-            label="最大运行时长 (分钟)"
+            label="最大运行时长"
             tip="防止夜间任务链无休止运行：超过时长后当前阶段跑完即停，后续阶段跳过。0 = 不限制"
           >
-            <HNumberInput v-model="chainCfg.max_run_minutes" :min="0" :max="1440" class="time-input" />
+            <div class="cfg-inline">
+              <HNumberInput v-model="chainCfg.max_run_minutes" :min="0" :max="1440" class="time-input" aria-label="最大运行时长（分钟）">
+                <template #suffix>分钟</template>
+              </HNumberInput>
+            </div>
           </FieldRow>
         </div>
-        <FieldRow label="任务序列" tip="勾选维护链要执行的步骤并按 ①→⑨ 顺序执行；全不勾 = 默认全部执行">
-          <div class="stage-checks">
-            <label v-for="st in STAGE_ORDER" :key="st.id" class="stage-check">
-              <HCheckbox
-                :checked="chainCfg.sequence.includes(st.id)"
-                @update:checked="(v) => toggleStage(st.id, v)"
-              >{{ st.label }}</HCheckbox>
-            </label>
+        <FieldRow
+          label="任务序列"
+          wide
+          tip="流程图从左到右按 ①→⑨ 固定顺序执行；高亮节点 = 参与执行，灰节点 = 跳过。点击节点切换参与/跳过；全部点亮 = 默认九步全执行"
+        >
+          <div class="flow">
+            <template v-for="(n, i) in flowNodes" :key="n.id">
+              <button
+                type="button"
+                class="flow-node"
+                :class="{ on: n.on }"
+                :title="n.on ? '点击设为跳过' : '点击设为执行'"
+                @click="toggleStage(n.id, !n.on)"
+              >
+                <span class="flow-dot"><Check v-if="n.on" :size="12" /></span>
+                <span class="flow-name">{{ n.label }}</span>
+              </button>
+              <ArrowRight v-if="i < flowNodes.length - 1" :size="14" class="flow-arrow" :class="{ dim: !n.on }" />
+            </template>
           </div>
+          <p class="flow-legend">
+            <span class="legend-item"><span class="flow-dot on" />执行</span>
+            <span class="legend-item"><span class="flow-dot" />跳过</span>
+            <span class="legend-note">（执行顺序固定 ①→⑨；当前 {{ chainCfg.sequence.length }} 步参与）</span>
+          </p>
         </FieldRow>
         <div class="chain-actions">
           <HButton class="manual-btn" :loading="cfgSaving" :disabled="cfgVisible" @click="saveChainCfg">配置</HButton>
@@ -277,22 +306,6 @@ async function runTranslate() {
         </div>
       </div>
 
-      <div class="btn-grid">
-        <div class="task-btn">
-          <HButton class="manual-btn" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
-            同步媒体数据
-          </HButton>
-          <p class="hint">Emby 已入库影片/剧集的文本元数据（编号/演员/简介/类型）拉回库内；图片与媒体文件不下载。同步后海报墙/统计/元数据补全直接读库，不再逐次对账</p>
-        </div>
-        <div class="task-btn">
-          <HButton class="manual-btn" :loading="fullRunning" :disabled="strmDisabled || (busy && !fullRunning)" @click="runFull">
-            全量复查
-          </HButton>
-          <p class="hint">
-            {{ strmDisabled ? 'Strm 管理模块已禁用，网盘侧全量跳过' : '整库扫描：补齐 STRM、标记失效（Strm 管理的全量同步）' }}
-          </p>
-        </div>
-      </div>
     </SectionCard>
 
     <SectionCard
@@ -305,6 +318,20 @@ async function runTranslate() {
             增量同步
           </HButton>
           <p class="hint">增量生成 strm → 新 strm 刮削 / 翻译 / 入库 → 同步媒体数据 → 生成媒体库封面</p>
+        </div>
+        <div class="task-btn">
+          <HButton class="manual-btn" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
+            同步媒体数据
+          </HButton>
+          <p class="hint">Emby 已入库影片/剧集的文本元数据（编号/演员/简介/类型）拉回库内；图片与媒体文件不下载</p>
+        </div>
+        <div class="task-btn">
+          <HButton class="manual-btn" :loading="fullRunning" :disabled="strmDisabled || (busy && !fullRunning)" @click="runFull">
+            全量复查
+          </HButton>
+          <p class="hint">
+            {{ strmDisabled ? 'Strm 管理模块已禁用，网盘侧全量跳过' : '整库扫描：补齐 STRM、标记失效（Strm 管理的全量同步）' }}
+          </p>
         </div>
         <div class="task-btn">
           <HButton class="manual-btn" :loading="orgRunning" :disabled="busy && !orgRunning" @click="runOrganize">
@@ -360,16 +387,103 @@ async function runTranslate() {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.cron-input {
+  width: 170px;
+}
+.time-input {
+  width: 150px;
+}
 .cfg-inline {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.cron-input {
-  width: 170px;
+/* 任务序列流程图：节点横向排列、箭头衔接；点击节点切换执行/跳过 */
+.flow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 720px;
+  padding: 12px 14px;
+  border: 1px dashed var(--c-border);
+  border-radius: 10px;
+  background: var(--c-bg-raised);
 }
-.time-input {
-  width: 110px;
+.flow-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 7px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-bg);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease, opacity 0.2s ease;
+  color: var(--c-text-4);
+  font-size: 12px;
+  line-height: 1.2;
+}
+.flow-node .flow-name {
+  white-space: nowrap;
+}
+.flow-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  flex: none;
+  color: inherit;
+}
+.flow-node.on {
+  border-color: #ff8000;
+  color: #ff8000;
+  background: rgba(255, 128, 0, 0.06);
+}
+.flow-node.on .flow-dot {
+  background: #ff8000;
+  border-color: #ff8000;
+  color: #fff;
+}
+.flow-node:hover {
+  border-color: #16a34a;
+  color: #16a34a;
+}
+.flow-arrow {
+  color: var(--c-text-3);
+  flex: none;
+  margin: 0 1px;
+}
+.flow-arrow.dim {
+  color: var(--c-border);
+}
+.flow-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--c-text-4);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legend-item .flow-dot {
+  width: 10px;
+  height: 10px;
+}
+.legend-item .flow-dot.on {
+  background: #ff8000;
+  border-color: #ff8000;
+}
+.legend-note {
+  color: var(--c-text-4);
 }
 .stage-checks {
   display: flex;

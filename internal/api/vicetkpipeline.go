@@ -73,14 +73,17 @@ var pipelineStageNames = map[string]string{
 	"poster":   "⑨ 海报墙刷新",
 }
 
+// pipelineDefaultOrder 默认阶段顺序（用户序列为空时用）
+var pipelineDefaultOrder = []string{"organize", "strm", "scrape", "people", "verify", "ingest", "synclib", "cover", "poster"}
+
 // PipelineStageList GET /pipeline/stages —— 可选阶段列表（前端配置任务序列用）
 func (h *Handler) PipelineStageList(c *gin.Context) {
 	type stage struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	out := make([]stage, 0, len(pipelineStageNames))
-	for _, id := range []string{"organize", "strm", "scrape", "people", "verify", "ingest", "synclib", "cover", "poster"} {
+	out := make([]stage, 0, len(pipelineDefaultOrder))
+	for _, id := range pipelineDefaultOrder {
 		out = append(out, stage{ID: id, Name: pipelineStageNames[id]})
 	}
 	c.JSON(http.StatusOK, gin.H{"data": out})
@@ -152,18 +155,22 @@ type pipelineStage struct {
 // 本地刮削与海报墙刷新仍然有价值），只在结果里如实记录。
 func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	res := pipelineResult{Stages: []pipelineStage{}}
-	// 配置：任务序列（空 = 全部九阶段）+ 最大运行时长（0 = 不限）
+	// 配置：任务序列（用户拖动的顺序即执行顺序；空 = 全部九阶段默认序）+ 最大运行时长（0 = 不限）
 	cfg := h.loadPipelineCfg()
-	enabledStages := map[string]bool{}
-	for _, id := range cfg.Sequence {
-		if pipelineStageNames[id] != "" {
-			enabledStages[id] = true
+	order := cfg.Sequence
+	{
+		valid := make([]string, 0, len(order))
+		seen := map[string]bool{}
+		for _, id := range order {
+			if pipelineStageNames[id] != "" && !seen[id] {
+				seen[id] = true
+				valid = append(valid, id)
+			}
 		}
-	}
-	if len(enabledStages) == 0 {
-		for id := range pipelineStageNames {
-			enabledStages[id] = true
+		if len(valid) == 0 {
+			valid = pipelineDefaultOrder
 		}
+		order = valid
 	}
 	began := time.Now()
 	stage := func(name string) func(note string, status ...string) {
@@ -199,22 +206,20 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			return false
 		}
 	}
-	skipStage := func(id string) bool { return !enabledStages[id] }
 
-	// ---- ① 自动整理（incr.cron 为空 = 整理功能禁用，跳过） ----
-	fin := stage("① 自动整理")
-	if skipStage("organize") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else if orgCron := h.loadIncrCron(); strings.TrimSpace(orgCron) == "" {
-		fin("自动整理定时未配置（功能禁用），跳过", "skipped")
-	} else {
-		if stop() {
-			return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-		}
-		_, details, _, err := h.executeOrganizeHeld()
-		if err != nil {
-			fin("整理失败："+err.Error(), "failed")
-		} else {
+	// 各阶段的执行体：id → 按序调用的函数。名字（①②…）只作展示，
+	// 顺序完全由 order 决定——用户拖成什么序，就按什么序跑
+	steps := map[string]func(fin func(note string, status ...string)){
+		"organize": func(fin func(note string, status ...string)) {
+			if orgCron := h.loadIncrCron(); strings.TrimSpace(orgCron) == "" {
+				fin("自动整理定时未配置（功能禁用），跳过", "skipped")
+				return
+			}
+			_, details, _, err := h.executeOrganizeHeld()
+			if err != nil {
+				fin("整理失败："+err.Error(), "failed")
+				return
+			}
 			n := 0
 			for _, d := range details {
 				if d.Status == "moved" || d.Status == "success" {
@@ -226,24 +231,17 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			} else {
 				fin(fmt.Sprintf("整理 %d 部（识别→搬移→写 STRM→刮削已由整理链路自带）", n))
 			}
-		}
-	}
-
-	// ---- ② STRM 增量（补外部变更；独立轮询开着时这里多半空转，如实记录） ----
-	// Strm 管理模块禁用：跳过网盘侧（增量同步 / 全量），只保留本地目录监控
-	fin = stage("② STRM 增量同步")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("strm") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else if h.strmModuleDisabled() {
-		fin("Strm 管理模块已禁用：跳过网盘目录监控，只监控本地目录（监控上传仍运行）", "skipped")
-	} else {
-		p := h.incrParamsFromConfig()
-		if p.Cid == "" || p.Cid == "0" {
-			fin("未配置 115 媒体库目录，跳过", "skipped")
-		} else {
+		},
+		"strm": func(fin func(note string, status ...string)) {
+			if h.strmModuleDisabled() {
+				fin("Strm 管理模块已禁用：跳过网盘目录监控，只监控本地目录（监控上传仍运行）", "skipped")
+				return
+			}
+			p := h.incrParamsFromConfig()
+			if p.Cid == "" || p.Cid == "0" {
+				fin("未配置 115 媒体库目录，跳过", "skipped")
+				return
+			}
 			sum, err := h.executeIncrementalSync(p)
 			markIncrRun()
 			if err != nil {
@@ -254,148 +252,110 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 				fin(fmt.Sprintf("事件 %d，新增 STRM %d（已存在 %d），附属下载 %d",
 					sum.EventsTotal, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded))
 			}
-		}
-	}
-
-	// ---- ③④ 刮削 + 演职补全（翻译）----
-	// 整理与增量各自会把新片目排进刮削任务（enqueueSyncScrape / flushScrape），
-	// 流水线等队列里的刮削任务跑完再继续（它们是独立 job，用等待函数）。
-	fin = stage("③ 影视刮削（NFO / 海报 / 演员头像）")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("scrape") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else {
-		n := h.waitQueueDrain("scrape", 30*time.Minute)
-		if n == 0 {
-			fin("没有排队的刮削任务（本轮无新片目，或刮削时机开关未命中）", "empty")
-		} else {
-			fin(fmt.Sprintf("等待并完成队列中的 %d 个刮削任务（NFO/图片/头像已写入）", n))
-		}
-	}
-
-	fin = stage("④ 演职人员补全（中文名 / 简介 / 头像，即翻译）")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("people") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else {
-		n := h.waitQueueDrain(jobKindPerson, 30*time.Minute)
-		if n == 0 {
-			fin("没有排队的演职补全任务", "empty")
-		} else {
-			fin(fmt.Sprintf("等待并完成 %d 个演职补全任务（演员中文名/简介已翻译）", n))
-		}
-	}
-
-	// ---- ⑤ 复查：全量 STRM 有效性 + 刮削成果 ----
-	fin = stage("⑤ 复查（STRM 有效性 / 刮削成果）")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("verify") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else if h.strmModuleDisabled() {
-		fin("Strm 管理模块已禁用：跳过网盘侧全量复查", "skipped")
-	} else if h.orphanDetectEnabled() {
-		p := h.fullParamsFromConfig()
-		if p.Cid == "" || p.Cid == "0" {
-			fin("未配置媒体库 cid，跳过复查", "skipped")
-		} else {
+		},
+		"scrape": func(fin func(note string, status ...string)) {
+			n := h.waitQueueDrain("scrape", 30*time.Minute)
+			if n == 0 {
+				fin("没有排队的刮削任务（本轮无新片目，或刮削时机开关未命中）", "empty")
+			} else {
+				fin(fmt.Sprintf("等待并完成队列中的 %d 个刮削任务（NFO/图片/头像已写入）", n))
+			}
+		},
+		"people": func(fin func(note string, status ...string)) {
+			n := h.waitQueueDrain(jobKindPerson, 30*time.Minute)
+			if n == 0 {
+				fin("没有排队的演职补全任务", "empty")
+			} else {
+				fin(fmt.Sprintf("等待并完成 %d 个演职补全任务（演员中文名/简介已翻译）", n))
+			}
+		},
+		"verify": func(fin func(note string, status ...string)) {
+			if h.strmModuleDisabled() {
+				fin("Strm 管理模块已禁用：跳过网盘侧全量复查", "skipped")
+				return
+			}
+			if !h.orphanDetectEnabled() {
+				fin("失效 STRM 检测未开启，跳过全量复查（增量已覆盖当日变更）", "skipped")
+				return
+			}
+			p := h.fullParamsFromConfig()
+			if p.Cid == "" || p.Cid == "0" {
+				fin("未配置媒体库 cid，跳过复查", "skipped")
+				return
+			}
 			sum, err := h.executeFullSync(p)
 			if err != nil {
 				fin("全量复查失败："+err.Error(), "failed")
 			} else {
 				fin(fmt.Sprintf("视频 %d（新增 STRM %d，失效标记 %d）", sum.Total, sum.Created, sum.Orphans))
 			}
-		}
-	} else {
-		fin("失效 STRM 检测未开启，跳过全量复查（增量已覆盖当日变更）", "skipped")
-	}
-
-	// ---- ⑥ 通知 Emby 入库（条目级 / 库级定向刷新已由刮削与增量的 defer 触发过，
-	//        这里把漏网的整库刷一遍——新增路径定位不到条目时 Emby 需要重扫）
-	fin = stage("⑥ 通知 Emby 入库")
-	if skipStage("ingest") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else {
-		cfg, ok := loadEmbyRefreshCfg()
-		if !ok || !cfg.enabled() {
-			fin("Emby 通知未配置或未开启，跳过", "skipped")
-		} else {
+		},
+		"ingest": func(fin func(note string, status ...string)) {
+			cfg, ok := loadEmbyRefreshCfg()
+			if !ok || !cfg.enabled() {
+				fin("Emby 通知未配置或未开启，跳过", "skipped")
+				return
+			}
 			libs := embyMediaFolders(cfg)
 			if len(libs) == 0 {
 				fin("取不到 Emby 媒体库列表，跳过", "failed")
-			} else {
-				fin(fmt.Sprintf("入库通知已由刮削/同步阶段触发；本次确认 %d 个媒体库可达", len(libs)))
+				return
 			}
-		}
-	}
-
-	// ---- ⑦ 同步 Emby 媒体库（库级 Refresh，Recursive 重扫文件结构）----
-	fin = stage("⑦ 同步 Emby 媒体库")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("synclib") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else {
-		cfg, ok := loadEmbyRefreshCfg()
-		if !ok || !cfg.enabled() {
-			fin("Emby 未配置，跳过", "skipped")
-		} else {
+			fin(fmt.Sprintf("入库通知已由刮削/同步阶段触发；本次确认 %d 个媒体库可达", len(libs)))
+		},
+		"synclib": func(fin func(note string, status ...string)) {
+			cfg, ok := loadEmbyRefreshCfg()
+			if !ok || !cfg.enabled() {
+				fin("Emby 未配置，跳过", "skipped")
+				return
+			}
 			libs := embyMediaFolders(cfg)
 			if len(libs) == 0 {
 				fin("取不到媒体库列表", "failed")
-			} else {
-				n := 0
-				for _, lib := range libs {
-					if embyRefreshItem(cfg, lib.ID) {
-						n++
-					}
-				}
-				if n == len(libs) {
-					fin(fmt.Sprintf("已提交 %d 个媒体库的库级刷新（Recursive 重扫）", n))
-				} else {
-					fin(fmt.Sprintf("媒体库刷新 %d/%d 成功", n, len(libs)), "failed")
+				return
+			}
+			n := 0
+			for _, lib := range libs {
+				if embyRefreshItem(cfg, lib.ID) {
+					n++
 				}
 			}
-		}
+			if n == len(libs) {
+				fin(fmt.Sprintf("已提交 %d 个媒体库的库级刷新（Recursive 重扫）", n))
+			} else {
+				fin(fmt.Sprintf("媒体库刷新 %d/%d 成功", n, len(libs)), "failed")
+			}
+		},
+		"cover": func(fin func(note string, status ...string)) {
+			if _, _, _, err := h.runCoverGen(); err != nil {
+				fin("海报生成失败："+err.Error(), "failed")
+			} else {
+				fin("媒体库封面已生成并推送 Emby")
+			}
+		},
+		"poster": func(fin func(note string, status ...string)) {
+			forgetLocalTitles() // 台账片目缓存清空，下次打开海报墙按新状态重建
+			fin("海报墙缓存已刷新（下次打开按最新台账重建）")
+		},
 	}
 
-	// ---- ⑧ 生成媒体库海报 ----
-	fin = stage("⑧ 生成媒体库海报")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("cover") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else {
-		if _, _, _, err := h.runCoverGen(); err != nil {
-			fin("海报生成失败："+err.Error(), "failed")
+	// 按用户排序执行：每个阶段先看停止/超时，再跑阶段自己的逻辑
+	for _, id := range order {
+		if stop() {
+			return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
+		}
+		fin := stage(pipelineStageNames[id])
+		if fn, ok := steps[id]; ok {
+			fn(fin)
 		} else {
-			fin("媒体库封面已生成并推送 Emby")
+			fin("未知阶段，跳过", "skipped")
 		}
-	}
-
-	// ---- ⑨ 海报墙刷新 ----
-	fin = stage("⑨ 海报墙刷新")
-	if stop() {
-		return jobOutcome{Message: "已按要求停止", Canceled: true, Result: res}, nil
-	}
-	if skipStage("poster") {
-		fin("任务序列未选这一步，跳过", "skipped")
-	} else {
-		forgetLocalTitles() // 台账片目缓存清空，下次打开海报墙按新状态重建
-		fin("海报墙缓存已刷新（下次打开按最新台账重建）")
 	}
 
 	// 汇总
 	var done, skipped, failed int
-	for _, s := range res.Stages {
-		switch s.Status {
+	for _, st := range res.Stages {
+		switch st.Status {
 		case "done":
 			done++
 		case "skipped", "empty":
@@ -404,7 +364,7 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			failed++
 		}
 	}
-	msg := fmt.Sprintf("同步媒体库完成：9 个阶段——成功 %d、跳过/空 %d、失败 %d", done, skipped, failed)
+	msg := fmt.Sprintf("同步媒体库完成：%d 个阶段——成功 %d、跳过/空 %d、失败 %d", len(res.Stages), done, skipped, failed)
 	if failed > 0 {
 		msg += "（失败详情见任务详情）"
 	}
