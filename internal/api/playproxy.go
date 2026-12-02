@@ -482,7 +482,8 @@ func servePickcodeProxy(c *gin.Context, db *gorm.DB, cfg *config.Config, id, who
 	reason := st.serve(c.Request)
 	proxySessionEnd(s)
 	n := s.bytes.Load()
-	msg := fmt.Sprintf("[中转] ■ %s · %s 传了 %s，用时 %s，%s", s.who, s.name, humanBytes(int(n)),
+	msg := fmt.Sprintf("[中转] ■ 结束播放 - %s - %s 传了 %s，用时 %s，%s",
+		playLogLine(db, pc, c.Param("filename"), s.ip, s.ua, ""), s.who, humanBytes(int(n)),
 		time.Since(s.start).Round(time.Second), reason)
 	if n >= 64<<20 || strings.HasPrefix(reason, "上游") {
 		log.Print(msg)
