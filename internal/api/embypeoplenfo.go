@@ -54,6 +54,7 @@ var (
 	reNFOActorID    = regexp.MustCompile(`<tmdbid>\s*(\d+)\s*</tmdbid>`)
 	reNFOActorType  = regexp.MustCompile(`(?s)<type>(.*?)</type>`)
 	reNFOActorThumb = regexp.MustCompile(`(?s)<thumb[^>]*>(.*?)</thumb>`)
+	reNFOActorRole  = regexp.MustCompile(`(?s)<role>(.*?)</role>`)
 	reNFOCrew       = regexp.MustCompile(`(?s)<(director|credits)>(.*?)</(?:director|credits)>`)
 )
 
@@ -75,7 +76,20 @@ func xmlText(s string) string {
 }
 
 // rewriteNFOPeople 换掉 NFO 里演员、导演、编剧的名字（纯函数）。返回新文本与演员列表（按 NFO 里的顺序）
+//
+// VICETK（2026-12-02）：actor 块里的英文 <role>（角色名）也一并换中文——
+// roleZh 按人物 TmdbID + 角色原文查 vicetk_role_meta 缓存，未命中的批量送 AI
+// （复用 roletranslate.go 的 vicetkZhRolesFor，含退避与缓存写入）。
+// 「演职中文化」按钮此前只换演员名不换角色名，Emby 里角色仍是英文的根因就在这。
 func rewriteNFOPeople(src string, namer nfoNamer) (string, []nfoPerson) {
+	return rewriteNFOPeopleRole(src, namer, nil)
+}
+
+// roleZhLookup 角色名查询：tmdbID + 原文 → 中文（空 = 不改）。由调用方注入缓存/AI 实现
+type roleZhLookup func(tmdbID int, character string) string
+
+// rewriteNFOPeopleRole rewriteNFOPeople 的完整版：roleZh 非空时角色名也中文化
+func rewriteNFOPeopleRole(src string, namer nfoNamer, roleZh roleZhLookup) (string, []nfoPerson) {
 	var actors []nfoPerson
 	out := reNFOActor.ReplaceAllStringFunc(src, func(block string) string {
 		m := reNFOActorName.FindStringSubmatchIndex(block)
@@ -98,6 +112,17 @@ func rewriteNFOPeople(src string, namer nfoNamer) (string, []nfoPerson) {
 		if n := namer(p.TmdbID, orig, typ); n != "" && n != orig {
 			p.Name = n
 			block = block[:m[2]] + xmlText(n) + block[m[3]:]
+		}
+		// VICETK：角色名（<role>）也换中文——英文角色名在 Emby 里全程英文的根因
+		if roleZh != nil {
+			if rm := reNFOActorRole.FindStringSubmatchIndex(block); rm != nil {
+				roleOrig := strings.TrimSpace(html.UnescapeString(block[rm[2]:rm[3]]))
+				if roleOrig != "" && !hasHan(roleOrig) {
+					if zh := roleZh(p.TmdbID, roleOrig); zh != "" && zh != roleOrig {
+						block = block[:rm[2]] + xmlText(zh) + block[rm[3]:]
+					}
+				}
+			}
 		}
 		if orig != "" && (typ == "Actor" || typ == "GuestStar") {
 			actors = append(actors, p)
@@ -250,7 +275,16 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 		vlog("[演职人员] ○ 《%s》的 NFO 是网盘镜像，不改写", t.Name)
 		return
 	}
-	text, actors := rewriteNFOPeople(string(raw), r.nfoNamerFor(t))
+	// VICETK：角色名中文化（roletranslate.go 管线：缓存 → AI → 落缓存）
+	on, prefix := vicetkPeopleRoleCfg()
+	roleZh := roleZhLookup(nil)
+	if on {
+		roleZh = func(tmdbID int, character string) string {
+			zh := vicetkZhRolesFor([]vicetkRoleNeed{{TmdbID: tmdbID, Character: character}})
+			return vicetkWithRolePrefix(zh[character], prefix)
+		}
+	}
+	text, actors := rewriteNFOPeopleRole(string(raw), r.nfoNamerFor(t), roleZh)
 	if text != string(raw) {
 		st0, had := stampOfPath(nfo)
 		uploaded := had && model.DB != nil && uploadStampDone(model.DB, nfo, st0)
