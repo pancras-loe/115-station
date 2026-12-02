@@ -254,6 +254,31 @@ func (r *personRunner) nfoNamerFor(t embyTitleItem) nfoNamer {
 	}
 }
 
+// nfoRoleNeeds 预扫 NFO 里的英文角色名，作为「一次批量翻译」的输入。
+// 同一角色名只留一条（<actor> 里多集重复很常见）；tmdbid 只用于落缓存，
+// 取不到给 0，照样翻 —— 缓存按 (tmdb_id, character) 认，0 行不影响演员行命中。
+func nfoRoleNeeds(src string) []vicetkRoleNeed {
+	seen := map[string]bool{}
+	out := make([]vicetkRoleNeed, 0, 16)
+	for _, block := range reNFOActor.FindAllString(src, -1) {
+		rm := reNFOActorRole.FindStringSubmatch(block)
+		if rm == nil {
+			continue
+		}
+		role := strings.TrimSpace(html.UnescapeString(rm[1]))
+		if role == "" || hasHan(role) || seen[role] {
+			continue
+		}
+		seen[role] = true
+		id := 0
+		if m := reNFOActorID.FindStringSubmatch(block); m != nil {
+			id, _ = strconv.Atoi(m[1])
+		}
+		out = append(out, vicetkRoleNeed{TmdbID: id, Character: role})
+	}
+	return out
+}
+
 // syncTitleNFO 把这一部片目的本地 NFO 与 Emby 对齐（见文件头）
 func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 	if !r.nfoSync {
@@ -276,12 +301,18 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 		return
 	}
 	// VICETK：角色名中文化（roletranslate.go 管线：缓存 → AI → 落缓存）
+	// 2026-12-02：先扫出这一部 NFO 里所有英文角色名，一次批量翻译。
+	// 原来按演员逐个调 vicetkZhRolesFor，一部片二三十人就是二三十次请求，
+	// 日志也刷成一串「开始处理 1 个词条」——ETK 是按整部片一次提交的
 	on, prefix := vicetkPeopleRoleCfg()
-	roleZh := roleZhLookup(nil)
+	var roleZh roleZhLookup
 	if on {
-		roleZh = func(tmdbID int, character string) string {
-			zh := vicetkZhRolesFor([]vicetkRoleNeed{{TmdbID: tmdbID, Character: character}})
-			return vicetkWithRolePrefix(zh[character], prefix)
+		zh := vicetkZhRolesFor(nfoRoleNeeds(string(raw)))
+		roleZh = func(_ int, character string) string {
+			if z := zh[character]; z != "" {
+				return vicetkWithRolePrefix(z, prefix)
+			}
+			return ""
 		}
 	}
 	text, actors := rewriteNFOPeopleRole(string(raw), r.nfoNamerFor(t), roleZh)

@@ -38,6 +38,8 @@ const (
 	vicetkRoleBatch = 40
 	// vicetkRoleTimeout 单次 AI 请求超时
 	vicetkRoleTimeout = 60 * time.Second
+	// vicetkRoleSkipDetail 每批最多打几条「跳过」明细（ETK 逐条打，本库角色多，封顶免刷屏）
+	vicetkRoleSkipDetail = 5
 )
 
 // vicetkRoleTranslateEnabled 读开关。Setting 里存 "on" 才开，其余（含没配）都关
@@ -58,96 +60,166 @@ type vicetkRoleNeed struct {
 	Character string
 }
 
+// vicetkRoleStats 一轮角色名翻译的计数。口径照 ETK tasks/helpers.py 的
+// 「翻译统计汇总」：待翻词条 → 缓存命中 → 实际提交 → 翻译结果，四项分开记，
+// 用户一眼能看出「这轮为什么慢/为什么还留着英文」。
+// 词条按角色名原文去重计（同一角色在多集/多演员里出现只算一个）。
+type vicetkRoleStats struct {
+	Pending  int // 待翻词条（去重后的角色名数）
+	CacheHit int // 缓存命中（vicetk_role_meta 里已有中文）
+	Backoff  int // 查过但失败，退避期内不再试
+	Submit   int // 实际提交给 AI 的词条
+	Batches  int // 实际分几个批次
+	Filled   int // 拿到中文并回填
+	Blank    int // AI 没给这一条
+	Same     int // 给了但和原文一样
+	NoHan    int // 给了但不含汉字
+	Failed   int // 请求失败 / 回复不是 JSON
+}
+
 // vicetkZhRolesFor 批量取角色名的中文版：先查缓存，未命中的批量送 AI 再写缓存。
 // 返回 原文 → 中文 的映射；翻译失败的原语不出现在结果里（NFO 保持原文）。
 // 整个函数不含 AI 调用之外的网络与 115 请求，刮削管线内可安全同步调用。
 func vicetkZhRolesFor(needs []vicetkRoleNeed) map[string]string {
+	out, _ := vicetkZhRolesForStats(needs)
+	return out
+}
+
+// vicetkZhRolesForStats vicetkZhRolesFor 的带计数版（日志汇总要用）
+func vicetkZhRolesForStats(needs []vicetkRoleNeed) (map[string]string, vicetkRoleStats) {
+	var st vicetkRoleStats
 	out := map[string]string{}
 	if len(needs) == 0 || model.DB == nil {
-		return out
+		return out, st
 	}
 
-	// 1. 查缓存（一次 IN 查询拿全部）
+	// 1. 归拢待翻的角色名：空 / 已是中文的跳过，同一 (人物, 角色) 只留一条
 	pending := make([]vicetkRoleNeed, 0, len(needs))
+	seenNeed := map[string]bool{}
+	seenChar := map[string]bool{}
 	for _, n := range needs {
 		if n.Character == "" || hasHan(n.Character) {
 			continue // 空角色名或已是中文的不翻
 		}
+		k := strconv.Itoa(n.TmdbID) + "\x00" + n.Character
+		if seenNeed[k] {
+			continue
+		}
+		seenNeed[k] = true
+		seenChar[n.Character] = true
 		out[n.Character] = "" // 先占位：最终没翻出来时保持原文
 		pending = append(pending, n)
 	}
+	st.Pending = len(seenChar)
 	if len(pending) == 0 {
-		return out
+		return out, st
 	}
 
+	// 2. 查缓存（一次 IN 查询拿全部）。键带上 tmdb_id：同一角色名在不同演员名下
+	// 各记一行，命中关系不再串号
 	ids := make([]int, 0, len(pending))
 	for _, n := range pending {
 		ids = append(ids, n.TmdbID)
 	}
 	var rows []model.VicetkRoleMeta
 	if err := model.DB.Where("tmdb_id IN ?", uniqueInts(ids)).Find(&rows).Error; err == nil {
-		cached := map[string]model.VicetkRoleMeta{}
+		cached := map[string]model.VicetkRoleMeta{} // (tmdb_id, character) → 行
+		byChar := map[string]model.VicetkRoleMeta{} // character → 行（ETK 语义：翻译按原文文本缓存）
 		for _, r := range rows {
-			cached[r.Character] = r
-		}
-		still := make([]vicetkRoleNeed, 0, len(pending))
-		for _, n := range pending {
-			if hit, ok := cached[n.Character]; ok {
-				if hit.ZhRole != "" {
-					out[n.Character] = hit.ZhRole
-				} else if time.Since(hit.FetchedAt) < vicetkRoleRetry {
-					// 查过但失败，退避期内不重试
-				} else {
-					still = append(still, n) // 退避过期，重新试
-				}
-			} else {
-				still = append(still, n)
+			cached[strconv.Itoa(r.TmdbID)+"\x00"+r.Character] = r
+			if r.ZhRole != "" {
+				byChar[r.Character] = r
 			}
 		}
+		still := make([]vicetkRoleNeed, 0, len(pending))
+		hit := map[string]bool{}
+		for _, n := range pending {
+			c, ok := cached[strconv.Itoa(n.TmdbID)+"\x00"+n.Character]
+			if !ok {
+				// 同一角色名换个人物/没写 tmdbid 的老 NFO：按原文复用，不再花 Token
+				c, ok = byChar[n.Character]
+			}
+			if ok {
+				switch {
+				case c.ZhRole != "":
+					out[n.Character] = c.ZhRole
+					hit[n.Character] = true
+				case time.Since(c.FetchedAt) < vicetkRoleRetry:
+					st.Backoff++ // 查过但失败，退避期内不重试
+				default:
+					still = append(still, n) // 退避过期，重新试
+				}
+				continue
+			}
+			still = append(still, n)
+		}
+		st.CacheHit = len(hit)
 		pending = still
 	}
 
-// 2. 未命中且不在退避期的，批量送 AI
-// 日志排版对齐 ETK（ai_translator.py）：➜ 前缀 + [角色名翻译] 标签 + 词条/批次统计
-if len(pending) > 0 {
-	batches := (len(pending) + vicetkRoleBatch - 1) / vicetkRoleBatch
-	if batches > 1 {
-		log.Printf("  ➜ [角色名翻译] 数据量较大，已自动分块。共 %d 个词条，分为 %d 个批次，每批最多 %d 个。", len(pending), batches, vicetkRoleBatch)
+	// 3. 未命中且不在退避期的，批量送 AI
+	// 日志排版对齐 ETK（ai_translator.py / tasks/helpers.py）：➜ 前缀 + [角色名翻译]
+	// 标签 + 词条/批次进度 + 收尾「翻译统计汇总」
+	if len(pending) == 0 {
+		// 全在缓存里：不刷屏，详细模式留一行就够（ETK：所有词条均在缓存中找到）
+		vlog("  ➜ [角色名翻译] %d 个词条无需调用 AI（缓存命中 %d，退避中 %d）。", st.Pending, st.CacheHit, st.Backoff)
+		return out, st
+	}
+	st.Submit = vicetkUniqChars(pending)
+	st.Batches = (len(pending) + vicetkRoleBatch - 1) / vicetkRoleBatch
+	if st.Batches > 1 {
+		log.Printf("  ➜ [角色名翻译] 数据量较大，已自动分块。共 %d 个词条，分为 %d 个批次，每批最多 %d 个。", st.Submit, st.Batches, vicetkRoleBatch)
 	} else {
-		log.Printf("  ➜ [角色名翻译] 开始处理 %d 个词条...", len(pending))
+		log.Printf("  ➜ [角色名翻译] 开始处理 %d 个词条...", st.Submit)
 	}
 	for i := 0; i < len(pending); i += vicetkRoleBatch {
 		end := i + vicetkRoleBatch
 		if end > len(pending) {
 			end = len(pending)
 		}
-		if batches > 1 {
-			log.Printf("  ➜ [角色名翻译] 正在处理批次 %d/%d", i/vicetkRoleBatch+1, batches)
+		no := i/vicetkRoleBatch + 1
+		if st.Batches > 1 {
+			log.Printf("  ➜ [角色名翻译] 正在处理批次 %d/%d", no, st.Batches)
 		}
-		vicetkTranslateBatch(pending[i:end], out)
+		before := st.Filled
+		vicetkTranslateBatch(pending[i:end], out, &st)
+		if st.Batches > 1 {
+			log.Printf("  ➜ [角色名翻译] 批次 %d/%d 完成，成功 %d 个词条。", no, st.Batches, st.Filled-before)
+		}
 	}
-	log.Printf("  ➜ [角色名翻译] 处理完成：命中翻译 %d / %d 个词条", len(out)-vicetkCountEmpty(out), len(pending))
-}
-return out
+	vicetkLogRoleStats(st)
+	return out, st
 }
 
-// vicetkCountEmpty out 里空值（翻不出来保持原文）的数量——统计用
-func vicetkCountEmpty(out map[string]string) int {
-	n := 0
-	for _, v := range out {
-		if v == "" {
-			n++
-		}
+// vicetkLogRoleStats 打印四项统计（排版照 ETK tasks/helpers.py 的「翻译统计汇总」）
+func vicetkLogRoleStats(st vicetkRoleStats) {
+	skip := st.Blank + st.Same + st.NoHan
+	log.Printf("  ➜ [角色名翻译] 翻译统计汇总")
+	log.Printf("  ➜ 待翻词条: 角色 %d", st.Pending)
+	log.Printf("  ➜ 缓存命中: 角色 %d | 退避中 %d", st.CacheHit, st.Backoff)
+	log.Printf("  ➜ 实际提交: 角色 %d（%d 个批次）", st.Submit, st.Batches)
+	log.Printf("  ➜ 翻译结果: 成功 %d | 跳过 %d | 请求失败 %d", st.Filled, skip, st.Failed)
+	if skip > 0 {
+		log.Printf("  ➜ 跳过明细: 回空 %d | 与原文相同 %d | 无汉字 %d", st.Blank, st.Same, st.NoHan)
 	}
-	return n
+}
+
+// vicetkUniqChars 列表里去重后的角色名个数（统计「词条」用）
+func vicetkUniqChars(list []vicetkRoleNeed) int {
+	seen := map[string]bool{}
+	for _, n := range list {
+		seen[n.Character] = true
+	}
+	return len(seen)
 }
 
 // vicetkTranslateBatch 一批角色名送 AI 翻译，结果直接写进 out 并落缓存
-func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
+func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string, st *vicetkRoleStats) {
 	cfg := loadAIRecognizeCfg()
 	if cfg == nil || cfg.URL == "" {
 		log.Printf("  ➜ [角色名翻译] AI未启用（未配置接口），角色名保持原文。到「系统配置 → AI 增强识别」填地址即可共用。")
 		vicetkCacheRoles(batch, "") // AI 没配也记账：退避期内不重复查询、不刷屏
+		st.Failed += vicetkUniqChars(batch)
 		return
 	}
 
@@ -163,7 +235,7 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 
 	// 提示词：影视角色名直译，JSON 返回，不给解释。
 	// 2026-11-28 强化：职位/身份词（Prosecutor→检察官）、韩文/日文角色名也必须翻，
-		// 此前「不确定的保留原文」让 AI 把这些通用词也拒翻了（138 条空退避的主因）
+	// 此前「不确定的保留原文」让 AI 把这些通用词也拒翻了（138 条空退避的主因）
 	prompt := "把下面这些影视作品里的角色名（character）翻译成简体中文。" +
 		"要求：人名照影视圈通行译法；职位/身份描述词也要翻（Prosecutor → 检察官、" +
 		"Interview → 受访者、Film Director → 电影导演）；韩文/日文角色名翻成中文；" +
@@ -178,9 +250,11 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 	if err != nil {
 		log.Printf("  ➜ [角色名翻译] 翻译时发生错误: %v。本批 %d 条保持原文，%s 后重试。", err, len(items), vicetkRoleRetry)
 		vicetkCacheRoles(batch, "") // 失败也记缓存（空值），进入退避
+		st.Failed += len(items)
 		return
 	}
-	log.Printf("  ➜ [角色名翻译] ○ AI 回复（%d 词条）: %.300s", len(items), strings.TrimSpace(reply))
+	// AI 原样回复只进详细日志（ETK 同款：原始文本 debug 级）
+	vlog("  ➜ [角色名翻译] ○ AI 回复（%d 词条）: %.300s", len(items), strings.TrimSpace(reply))
 
 	// 解析 AI 的 JSON 回复（容忍 ```json 包裹）；解析失败时按 ETK 的做法尝试提取修复
 	reply = strings.TrimSpace(reply)
@@ -199,26 +273,43 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string) {
 		if len(parsed) == 0 {
 			log.Printf("  ➜ [角色名翻译] 翻译出错：AI 回复不是合法 JSON，本批保持原文: %.120s", reply)
 			vicetkCacheRoles(batch, "")
+			st.Failed += len(items)
 			return
 		}
 	}
 
-	// 应用结果：只接受「非空、含汉字、≠原文」的翻译
+	// 应用结果：只接受「非空、含汉字、≠原文」的翻译；不接受的按 ETK 的
+	// 「- ➜ [跳过] 原名: 'x' -> 原因」逐条记（每批封顶几条，免刷屏）
 	now := time.Now()
-	rejected := 0
+	detail, skipped := 0, 0
 	for _, n := range batch {
 		zh := strings.TrimSpace(parsed[n.Character])
-		if zh == "" || zh == n.Character || !hasHan(zh) {
-			if zh != "" {
-				rejected++ // AI 回了但不含汉字——记一笔，排查 AI 偶发英文回复
-				log.Printf("  ➜ [角色名翻译] ○ 拒收（无汉字）%q → %q", n.Character, zh)
-			}
-			zh = ""
-		}
-		if zh != "" {
+		reason := ""
+		switch {
+		case zh == "":
+			st.Blank++
+			reason = "翻译结果为空"
+		case zh == n.Character:
+			st.Same++
+			reason = "结果与原文相同 (未变)"
+		case !hasHan(zh):
+			st.NoHan++ // AI 回了但不含汉字——排查 AI 偶发英文回复
+			reason = fmt.Sprintf("'%s' 不含汉字", zh)
+		default:
 			out[n.Character] = zh
+			st.Filled++
+			vicetkUpsertRoleMeta(model.VicetkRoleMeta{TmdbID: n.TmdbID, Character: n.Character, ZhRole: zh, FetchedAt: now})
+			continue
 		}
-		vicetkUpsertRoleMeta(model.VicetkRoleMeta{TmdbID: n.TmdbID, Character: n.Character, ZhRole: zh, FetchedAt: now})
+		skipped++
+		if detail < vicetkRoleSkipDetail {
+			detail++
+			log.Printf("    - ➜ [跳过] 原名: '%s' -> %s", n.Character, reason)
+		}
+		vicetkUpsertRoleMeta(model.VicetkRoleMeta{TmdbID: n.TmdbID, Character: n.Character, ZhRole: "", FetchedAt: now})
+	}
+	if skipped > detail {
+		log.Printf("    - ➜ [跳过] 其余 %d 条同类从略", skipped-detail)
 	}
 }
 
@@ -316,7 +407,7 @@ func vicetkPeopleRoleCfg() (bool, string) {
 }
 
 // rawHasPersonfillRoleKey personfill Setting 的 JSON 里有没有 role_translate 键
-//（区分「没配置过」与「明确关掉」）
+// （区分「没配置过」与「明确关掉」）
 func rawHasPersonfillRoleKey() bool {
 	if model.DB == nil {
 		return false

@@ -11,6 +11,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -78,6 +79,13 @@ func vicetkFillZhNames(zh map[int]string, cast []tmdbCastMember) map[int]string 
 	if len(items) == 0 {
 		return zh
 	}
+	// 日志口径照 ETK「翻译统计汇总」：待翻词条 → 缓存命中/退避 → 实际提交 → 结果
+	backoffN := countBackoff(backoff)
+	if backoffN > 0 {
+		log.Printf("  ➜ [演员名翻译] 开始处理 %d 个人名...（另有 %d 人查过失败，退避期内不重试）", len(items), backoffN)
+	} else {
+		log.Printf("  ➜ [演员名翻译] 开始处理 %d 个人名...", len(items))
+	}
 
 	// 提示词：任何语言的人名都给中文（含韩文谚文/日文假名/拉丁名）
 	prompt := "把下面这些影视演员的名字翻译成简体中文（中文演员名用规范汉字写法、" +
@@ -107,22 +115,60 @@ func vicetkFillZhNames(zh map[int]string, cast []tmdbCastMember) map[int]string 
 		}
 	}
 	now := time.Now()
-	filled := 0
+	filled, blank, same, noHan := 0, 0, 0, 0
+	detail := 0 // 跳过明细分批封顶，免刷屏（ETK 逐条打，本库一部片几十人）
+	skipped := 0
 	for name, c := range byName {
 		z := strings.TrimSpace(parsed[name])
-		if z == "" || z == name || !hasHan(z) {
-			z = "" // 翻译无效 → 记空退避
-		} else {
+		reason := ""
+		switch {
+		case z == "":
+			blank++
+			reason = "翻译结果为空"
+		case z == name:
+			same++
+			reason = "结果与原文相同 (未变)"
+		case !hasHan(z):
+			noHan++
+			reason = fmt.Sprintf("'%s' 不含汉字", z)
+		default:
 			zh[c.ID] = z
 			filled++
+		}
+		if reason != "" {
+			z = "" // 翻译无效 → 记空退避
+			skipped++
+			if detail < vicetkRoleSkipDetail {
+				detail++
+				log.Printf("    - ➜ [跳过] 原名: '%s' -> %s", name, reason)
+			}
 		}
 		model.DB.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tmdb_id"}},
 			DoUpdates: clause.AssignmentColumns([]string{"zh_name", "fetched_at"}),
 		}).Create(&model.PersonMeta{TmdbID: c.ID, Name: c.Name, ZhName: z, FetchedAt: now})
 	}
-	if filled > 0 {
-		log.Printf("  ➜ [演员名翻译] ✓ 本批 %d/%d 个演员名已中文化", filled, len(byName))
+	// 收尾汇总（ETK「翻译统计汇总」同款四项）
+	log.Printf("  ➜ [演员名翻译] 翻译统计汇总")
+	log.Printf("  ➜ 待翻词条: 人名 %d | 退避中 %d", len(items)+backoffN, backoffN)
+	log.Printf("  ➜ 实际提交: 人名 %d", len(items))
+	log.Printf("  ➜ 翻译结果: 成功 %d | 跳过 %d", filled, skipped)
+	if skipped > 0 {
+		log.Printf("  ➜ 跳过明细: 回空 %d | 与原文相同 %d | 无汉字 %d", blank, same, noHan)
+	}
+	if skipped > detail {
+		log.Printf("    - ➜ [跳过] 其余 %d 条同类从略", skipped-detail)
 	}
 	return zh
+}
+
+// countBackoff 退避表中的人数（统计用）
+func countBackoff(m map[int]bool) int {
+	n := 0
+	for _, v := range m {
+		if v {
+			n++
+		}
+	}
+	return n
 }
