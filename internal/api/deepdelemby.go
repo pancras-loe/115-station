@@ -76,6 +76,13 @@ func (h *Handler) processDeepDelEvent(payload map[string]interface{}, deep bool,
 	defer taskMu.Unlock()
 	cfg := h.loadDeepDelCfg()
 	if !cfg.Enabled {
+		// 静默丢弃的真实事故（2026-11-30 滚蛋吧！肿瘤君）：事件进来时开关还没开，
+		// goroutine 等到锁、读到 disabled、一声不吭 return——用户几分钟后打开开关，
+		// 后来的删除正常联动，这一条永远没人管，海报墙从此挂着一张 miss 卡。
+		// 等锁最长等了几分钟，配置完全可能中途变过；丢弃必须留痕
+		log.Printf("[深度删除] ○ 开关没开，事件不联动（%s %s）。刚打开开关的话，"+
+
+			"这条删除已经错过了：到海报墙手动刮削/删除该片，或对它的目录点「同步 STRM」重建", kind, rels)
 		return
 	}
 	if err := h.checkDeepDelScope(kind, rels); err != nil {

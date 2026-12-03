@@ -1,9 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,10 +20,27 @@ func subTestLayout(t *testing.T) {
 	model.DB.Where("1 = 1").Delete(&model.CategoryRule{})
 	model.DB.Create(&model.CategoryRule{MediaType: "tv", Name: "剧集"})
 	model.DB.Create(&model.CategoryRule{MediaType: "movie", Name: "电影"})
+	// scanLedgerTitles 会剔除「片目目录整个不在」的残影（dropVanishedLedgerTitles）：
+	// 把本地根指到临时目录，聚合出来的片目目录按需建出
+	mediaRoot := t.TempDir()
+	model.DB.Where("key = ?", "full").Delete(&model.Setting{})
+	full, _ := json.Marshal(map[string]string{"local_path": filepath.ToSlash(mediaRoot)})
+	model.DB.Create(&model.Setting{Key: "full", Value: string(full)})
 }
 
 func subTestVideo(rel string) {
 	model.DB.Create(&model.SyncedFile{FileID: rel, RelPath: rel, Kind: "video"})
+	// 建出标题目录（dropVanishedLedgerTitles 的判据）
+	if key, _, _, _, ok := loadLibCategoryLayout().titleOf(rel); ok && !isSoloTitleKey(key) {
+		root := localMediaRoot()
+		os.MkdirAll(filepath.Join(root, filepath.FromSlash(titleDirKey(key))), 0o777)
+	}
+}
+
+// subTestEnsureTitleDir 手动建出某个片目 key 的标题目录（台账行不是 subTestVideo 建的场景用）
+func subTestEnsureTitleDir(t *testing.T, key string) {
+	t.Helper()
+	os.MkdirAll(filepath.Join(localMediaRoot(), filepath.FromSlash(titleDirKey(key))), 0o777)
 }
 
 func epKeys(ss ...string) []epKey {

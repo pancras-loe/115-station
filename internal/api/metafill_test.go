@@ -136,6 +136,10 @@ func TestMetaFillJobEndToEnd(t *testing.T) {
 		{FileID: "b", Kind: "video", PickCode: "pb", RelPath: "影视/电影/全了 (2020)/全了.strm"},
 		{FileID: "c", Kind: "video", PickCode: "pc", RelPath: "影视/电影/缺背景 (2021)/缺背景.strm"},
 	})
+	// 本地根指到 root（ledgerTestDB 建的是另一个临时目录），片目目录以这里为准
+	model.DB.Where("key = ?", "full").Delete(&model.Setting{})
+	fullRoot, _ := json.Marshal(map[string]string{"local_path": filepath.ToSlash(root)})
+	model.DB.Create(&model.Setting{Key: "full", Value: string(fullRoot)})
 	for _, n := range []string{"新片 (2024)/新片.strm", "全了 (2020)/全了.strm", "全了 (2020)/全了.nfo",
 		"全了 (2020)/poster.jpg", "全了 (2020)/fanart.jpg", "缺背景 (2021)/缺背景.strm", "缺背景 (2021)/缺背景.nfo",
 		"缺背景 (2021)/poster.jpg"} {

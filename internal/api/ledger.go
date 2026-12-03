@@ -402,6 +402,7 @@ func scanLedgerTitles() map[string]*ledgerTitleEntry {
 	var sfs []model.SyncedFile
 	model.DB.Where("kind = ?", "video").Find(&sfs)
 	out := aggregateLedgerTitles(layout, sfs)
+	dropVanishedLedgerTitles(layout, out)
 	nfoFillMissingTmdbIDs(layout, out)
 	return out
 }
@@ -546,6 +547,34 @@ func aggregateLedgerTitles(layout libCategoryLayout, sfs []model.SyncedFile) map
 		}
 	}
 	return out
+}
+
+// dropVanishedLedgerTitles 台账聚合出的片目，本地目录已经整个不在的从海报墙剔除。
+//
+// 残影的来源各式各样（Emby 删除事件被「开关没开」静默丢弃、用户手动删目录程序不知道、
+// 深度删除中断在台账清理之前），共同点只有一个：片目目录整个没了，而台账行还在。
+// 这类片目聚出来永远是 status=miss 的「未刮削」卡片——NFO 海报都不会有，
+// 全量失效检测也不会标（orphan 标记只认「网盘缺了」，不认「本地缺了」）。
+//
+// 判据刻意收得很紧：标题目录整个 Stat 失败才剔（详情页里单个 STRM 缺失的
+// 仍按原路径走 miss/partial 分级）；目录在但空的不剔（可能正在同步中）。
+// 平铺片目的「目录」是分类目录，里面还有别的片，永远不剔。
+// 剔除只影响海报墙这一份聚合视图，台账行不动——网盘那边还在的话，
+// 下次同步/失效检测会照常处理
+func dropVanishedLedgerTitles(layout libCategoryLayout, out map[string]*ledgerTitleEntry) {
+	root := localMediaRoot()
+	if root == "" {
+		return
+	}
+	for key, e := range out {
+		if isSoloTitleKey(key) {
+			continue // 平铺片目的「目录」是分类目录，里面还有别的片，不能按目录在不在剔
+		}
+		dir := filepath.Join(root, filepath.FromSlash(e.dirKey()))
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			delete(out, key)
+		}
+	}
 }
 
 // movieInTVCategory 剧集分类里的片目其实是一部电影：只有一个视频、直接放在片目目录里、文件名没有集号。
