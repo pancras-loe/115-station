@@ -544,12 +544,20 @@ watch(
         <FieldRow
           stacked
           label="删除事件联动（深度删除）"
-          tip="在 Emby 里删掉一部片时，联动删掉 115 网盘源文件与本地产物（STRM/NFO/图片/台账）。高危操作：网盘删除进回收站仍建议谨慎；通知与空目录清理可细分。"
+          tip="在 Emby 里删掉一部片时，联动清掉本地产物（STRM/NFO/图片/台账），海报墙立刻跟着消失。默认不动 115 网盘源文件——在 Emby 里点删除通常只是不想在媒体库里看到，不代表要销毁原始视频。"
+          hint="打开「同时删除网盘源文件」后，第一批被删的是 115 上的原始视频（进回收站可还原）。只清本地会留一条删除记录挡住下一次全量同步，想让它回来在深度删除页点「恢复」。"
         >
           <div class="deep-del-row">
-            <HSwitch v-model="deepDel.model.value.enabled" aria-label="开启深度删除">Emby 删条目 → 联动删 115 源文件</HSwitch>
+            <HSwitch v-model="deepDel.model.value.enabled" aria-label="开启深度删除">Emby 删条目 → 联动清本地</HSwitch>
             <template v-if="deepDel.model.value.enabled">
-              <HCheckbox :checked="deepDel.model.value.prune_pan_dirs" @update:checked="(v: boolean) => (deepDel.model.value.prune_pan_dirs = v)">联动删网盘空目录</HCheckbox>
+              <HSwitch v-model="deepDel.model.value.pan_source" aria-label="同时删除网盘源文件">
+                同时删除 115 网盘源文件
+              </HSwitch>
+              <div v-if="deepDel.model.value.pan_source" class="deep-del-warn">
+                网盘原始视频会被删进 115 回收站；范围守卫同时收紧到只认规整的剧/季布局，
+                「每集一个子目录」这类转存布局会被拦下，需要手动删。
+              </div>
+              <HCheckbox v-if="deepDel.model.value.pan_source" :checked="deepDel.model.value.prune_pan_dirs" @update:checked="(v: boolean) => (deepDel.model.value.prune_pan_dirs = v)">联动删网盘空目录</HCheckbox>
               <HCheckbox :checked="deepDel.model.value.notify" @update:checked="(v: boolean) => (deepDel.model.value.notify = v)">推送删除通知（需下方通知渠道）</HCheckbox>
               <HButton size="sm" variant="primary" :loading="deepDelSaving" @click="saveDeepDel">保存深度删除</HButton>
             </template>
@@ -838,6 +846,13 @@ watch(
   flex-wrap: wrap;
   align-items: center;
   gap: 14px;
+}
+/* 打开「同时删网盘源文件」后的后果提示：这档是唯一会动 115 原始视频的分支 */
+.deep-del-warn {
+  flex-basis: 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--c-warning);
 }
 .msg-link {
   color: var(--c-primary);

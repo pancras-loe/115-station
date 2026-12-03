@@ -171,7 +171,7 @@ func (h *Handler) processDeepDelEvent(payload map[string]interface{}, deep bool,
 	}
 	videos, assets := countKinds(rows)
 	log.Printf("[深度删除] ○ 处理本次 Emby 事件：视频 %d / 附属 %d", videos, assets)
-	res, err := execute(rows, "emby_webhook")
+	res, err := execute(rows, reasonEmbyWebhook)
 	out.Res = res
 	if err != nil {
 		log.Printf("[深度删除] ✗ 事件删除失败: %v", err)
@@ -184,7 +184,7 @@ func (h *Handler) processDeepDelEvent(payload map[string]interface{}, deep bool,
 // 单推一条的话一次删除要收三条消息
 func (h *Handler) rejectDeepDelEvent(why string) string {
 	log.Printf("[深度删除] ✗ 事件删除已拦下: %s", why)
-	h.noteDeepDelete("emby_webhook", deepDelResult{}, nil, nil, "rejected", why)
+	h.noteDeepDelete(reasonEmbyWebhook, deepDelResult{}, nil, nil, "rejected", why)
 	return why
 }
 

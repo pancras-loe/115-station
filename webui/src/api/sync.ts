@@ -61,6 +61,14 @@ export interface DeepDeleteConfig {
   enabled: boolean
   prune_pan_dirs: boolean
   notify: boolean
+  /**
+   * 是否连 115 网盘源文件一起删。默认 false = 只清本地。
+   *
+   * 在 Emby 里点删除通常只是「不想在媒体库里看到」，不代表要销毁网盘上的原始视频。
+   * 只清本地时每个被删的路径会留一条删除记录（墓碑），挡住下一次全量同步把它生成回来；
+   * 要它回来就在深度删除页点「恢复」。打开这个开关后，第一批被删的是 115 上的原始视频。
+   */
+  pan_source: boolean
 }
 
 /** 全量同步 → 入任务队列立即返回；结果（新增 STRM、失效 STRM 数、是否降级）在任务结束时由队列带回 */
@@ -266,6 +274,13 @@ export interface DeepDeleteRecord {
   media_type?: 'movie' | 'tv' | string
   /** 片目目录里还有海报时的缩略图查询串，拼成 /api/local/poster?… */
   poster?: string
+  /**
+   * 这次删除能不能恢复：只有「只清本地」的删除（网盘源文件还在、留了墓碑）才是 true。
+   * 「连网盘一起删」的记录没有墓碑，源文件已经进 115 回收站，后台恢复不回来
+   */
+  restorable?: boolean
+  /** 这次删除留下几块墓碑（恢复会清掉的条数） */
+  tomb_cnt?: number
 }
 
 export type DeepDeleteStatus = 'done' | 'rejected' | 'failed'
@@ -286,6 +301,15 @@ export const deepDeleteRecords = (page = 1, size = 20, status?: DeepDeleteStatus
     params: status ? { page, size, status } : { page, size },
     timeoutMs: 15_000,
   })
+
+/**
+ * 撤销一次「只清本地」的删除：清掉这次留下的墓碑。
+ *
+ * 不碰网盘也不碰 Emby —— 源文件一直都在，只是本地 STRM 被删了。
+ * 清掉墓碑后，对这条记录所在的库跑一次全量同步，STRM 就会照网盘清单重新生成、片重新入库
+ */
+export const deepDeleteRestore = (id: number) =>
+  http.post<{ cleared: number; message: string }>(`/sync/deep-delete/records/${id}/restore`, {}, { timeoutMs: 30_000 })
 
 /** 增量事件流状态：回答「为什么没同步」 */
 export interface IncrStatus {
