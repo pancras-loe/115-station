@@ -6,6 +6,40 @@
 
 ---
 
+## 0-0. 项目背景与技术方案确认
+
+VICETK 是 115-station 的生产定制分支，2026-11-25 正式确认技术方案：
+
+| 决策项 | 内容 |
+|---|---|
+| 平台底座 | **115-station**（115 网盘生态：STRM 生成、增量同步、302 直链） |
+| 能力集成一 | **emby-toolkit（ETK）的网盘与整理流程**——115 网盘接入 + 媒体文件整理链路 |
+| 能力集成二 | **emby-toolkit 的角色中文化**——演员/角色名称中文化（豆瓣/IMDb 补源 + AI 翻译） |
+| 测试环境 | **192.168.50.18**（内网测试机，Docker Compose 部署，同机跑 Emby Server） |
+
+设计取向：不 fork ETK 的 Python 全家桶，而是**把 ETK 里验证过的行为对齐进 115-station 的
+Go 单二进制**——ETK 的生活事件监控已停用（改全量差集），VICETK 反其道行之：
+保留上游增量轮询架构，补上「移动/改名按 fid 认旧位置」「删除按名反向确认」两条链路，
+使实时性与正确性同时成立（ETK 只能二选一）。角色中文化同样按 ETK 的翻译闭环
+（豆瓣补源 → AI 翻译 → 回写 NFO `<role>` → 刷 Emby）在 Go 里重实现。
+
+### 测试环境现状（192.168.50.18）
+
+- Docker Compose：源码与构建目录 `/opt/115-station`，compose 文件 `docker-compose.vicetk.yml`
+  ，容器 `vicetk`，端口 6060（管理后台）/ 6086（302 直链）
+- 挂载卷：`./config` `./data` `./media` `./logs`（重建容器不丢数据）
+- 同机容器：`emby`（Emby Server，VICETK 通过 API 对接做刮削/入库/刷新）、
+  `115cookie`（Cookie 保活）、`dpanel`
+- 发布流程：备份 → 上传源码 → `docker compose build`（容器内 npm ci + go build，
+  约 18 分钟）→ `up -d`
+- 环境变量提供 `AUTH_USER/AUTH_PASSWORD`、`TZ`、TMDB/AI 出网代理（`HTTP(S)_PROXY`）
+
+方案确认时提出的三个关键点均已落地：部署方式采用 **Docker Compose**；
+Emby Server **已在同机容器运行**并完成 API 对接（版本 4.8+）；
+115 登录态由独立的 **115cookie 容器定时保活**。
+
+---
+
 ## 0. 快速摘要
 
 | 项 | 内容 |
