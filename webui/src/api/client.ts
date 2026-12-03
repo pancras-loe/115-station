@@ -96,6 +96,20 @@ async function requestOnce<T>(url: string, init: RequestInit): Promise<T> {
   return data as T
 }
 
+// 文件上传（FormData）：不走 JSON 序列化，Content-Type 由浏览器按 multipart 自动设置
+export async function uploadFile<T = unknown>(path: string, form: FormData, timeoutMs = 60000): Promise<T> {
+  const token = tokenStorage.get()
+  const res = await fetch('/api' + path, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form,
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(data.message || data.error || '请求失败', res.status, data)
+  return data as T
+}
+
 export async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
   const { params, body, timeoutMs = DEFAULT_TIMEOUT, ...rest } = options
   const init: RequestInit = { ...rest }
@@ -125,4 +139,6 @@ export const http = {
     request<T>(path, { ...options, method: 'PUT', body }),
   del: <T = unknown>(path: string, options?: RequestOptions) =>
     request<T>(path, { ...options, method: 'DELETE' }),
+  upload: <T = unknown>(path: string, form: FormData, timeoutMs?: number) =>
+    uploadFile<T>(path, form, timeoutMs),
 }

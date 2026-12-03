@@ -12,6 +12,10 @@ export const SCRAPE_DEFAULTS: ScrapeConfig = {
   auto_after_sync: false,
   probe_streams: false,
   skip_shared_stills: true,
+  douban_cast: false,
+  imdb_cast: false,
+  scrape_when: 'both',
+  omit_director_emby: true,
 }
 
 /** 后端回的 cfg 补成完整配置：write_nfo / write_images / skip_shared_stills 缺省视为开启 */
@@ -25,6 +29,10 @@ export function normalizeScrapeConfig(c: Partial<ScrapeConfig> = {}): ScrapeConf
     auto_after_sync: !!c.auto_after_sync,
     probe_streams: !!c.probe_streams,
     skip_shared_stills: c.skip_shared_stills !== false,
+    douban_cast: !!c.douban_cast,
+    imdb_cast: !!c.imdb_cast,
+    scrape_when: c.scrape_when === 'organize' || c.scrape_when === 'strm' ? c.scrape_when : 'both',
+    omit_director_emby: c.omit_director_emby !== false,
   }
 }
 

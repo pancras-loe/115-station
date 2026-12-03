@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import HButton from '@/components/hero/HButton.vue'
 import HHelpTip from '@/components/hero/HHelpTip.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
+import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HAlert from '@/components/hero/HAlert.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SecretInput from '@/components/ui/SecretInput.vue'
@@ -17,6 +18,7 @@ import { configApi, localApi } from '@/api'
 import { plainProps } from '@/utils/autofill'
 import { useSetting } from '@/composables/useSetting'
 import { useFullSetting } from '@/pages/strm/fullSetting'
+import { useDeepDelSetting } from '@/pages/strm/deepDelSetting'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 import { useMediaServer } from '@/composables/mediaServer'
 
@@ -150,6 +152,61 @@ async function detectEmbyRoot() {
   }
 }
 
+// VICETK: 路径映射简化 —— 「从 Emby 读取」直取媒体库路径列表，点选填入；
+// 「选本地目录」打开媒体根下的目录树点选。替代原来的推算/跟随/改本地一侧流程。
+const embyLibs = ref<{ name: string; locations: string[] }[]>([])
+const embyLibsOpen = ref(false)
+const embyLibsLoading = ref(false)
+async function loadEmbyLibs() {
+  embyLibsLoading.value = true
+  try {
+    const d = await localApi.vicetkEmbyLibPaths()
+    if (!d.configured || d.error) {
+      detectNote.value = d.error || '先填好 Emby 服务器地址与 API 密钥并保存'
+      return
+    }
+    embyLibs.value = d.libraries ?? []
+    embyLibsOpen.value = true
+    detectNote.value = ''
+  } catch (e: any) {
+    detectNote.value = e?.message ?? '读取 Emby 媒体库失败'
+  } finally {
+    embyLibsLoading.value = false
+  }
+}
+function pickEmbyLibPath(loc: string) {
+  const norm2 = (p: string) => p.trim().replace(/\\/g, '/').replace(/(.)\/+$/, '$1')
+  embyMediaRoot.value = norm2(loc)
+  embyLibsOpen.value = false
+  detectNote.value = `已选 Emby 媒体库路径 ${embyMediaRoot.value}，确认无误后点「保存」`
+}
+
+// 本地目录树选择器
+const localTree = ref<{ name: string; path: string; empty: boolean }[]>([])
+const localTreeSub = ref('')
+const localTreeOpen = ref(false)
+const localTreeLoading = ref(false)
+async function openLocalTree(sub = '') {
+  localTreeLoading.value = true
+  localTreeSub.value = sub
+  try {
+    const d = await localApi.vicetkLocalPaths(sub || undefined)
+    localTree.value = d.dirs
+    localTreeOpen.value = true
+  } catch (e: any) {
+    detectNote.value = e?.message ?? '读不了本地目录'
+  } finally {
+    localTreeLoading.value = false
+  }
+}
+function pickLocalDir() {
+  localPath.value = localTreeSub.value
+    ? `${mediaRoot.value}/${localTreeSub.value}`
+    : mediaRoot.value
+  localCustom.value = true
+  localTreeOpen.value = false
+}
+
 // 从对账弹窗跳过来时带着推算值（?emby_root= &emby_local=）：等配置读完再填，否则会被读回来的旧值盖掉
 watch(
   loading,
@@ -261,6 +318,18 @@ function genToken() {
 }
 
 const webhookUrl = computed(() => `${location.origin}/api/emby/webhook?token=${notifyToken.value}`)
+
+// ---- 深度删除（Emby 删条目联动删 115 源文件）集成进 Webhook 卡 ----
+const deepDel = useDeepDelSetting()
+const deepDelSaving = ref(false)
+async function saveDeepDel() {
+  deepDelSaving.value = true
+  try {
+    await deepDel.save()
+  } finally {
+    deepDelSaving.value = false
+  }
+}
 
 async function saveToken(t: string) {
   const token = t.trim()
@@ -472,36 +541,60 @@ watch(
         >
           <HSwitch :model-value="playNotify" @update:model-value="setPlayNotify">播放 / 暂停 / 停止时推通知</HSwitch>
         </FieldRow>
+        <FieldRow
+          stacked
+          label="删除事件联动（深度删除）"
+          tip="在 Emby 里删掉一部片时，联动清掉本地产物（STRM/NFO/图片/台账），海报墙立刻跟着消失。默认不动 115 网盘源文件——在 Emby 里点删除通常只是不想在媒体库里看到，不代表要销毁原始视频。"
+          hint="打开「同时删除网盘源文件」后，第一批被删的是 115 上的原始视频（进回收站可还原）。只清本地会留一条删除记录挡住下一次全量同步，想让它回来在深度删除页点「恢复」。"
+        >
+          <div class="deep-del-row">
+            <HSwitch v-model="deepDel.model.value.enabled" aria-label="开启深度删除">Emby 删条目 → 联动清本地</HSwitch>
+            <template v-if="deepDel.model.value.enabled">
+              <HSwitch v-model="deepDel.model.value.pan_source" aria-label="同时删除网盘源文件">
+                同时删除 115 网盘源文件
+              </HSwitch>
+              <div v-if="deepDel.model.value.pan_source" class="deep-del-warn">
+                网盘原始视频会被删进 115 回收站；范围守卫同时收紧到只认规整的剧/季布局，
+                「每集一个子目录」这类转存布局会被拦下，需要手动删。
+              </div>
+              <HCheckbox v-if="deepDel.model.value.pan_source" :checked="deepDel.model.value.prune_pan_dirs" @update:checked="(v: boolean) => (deepDel.model.value.prune_pan_dirs = v)">联动删网盘空目录</HCheckbox>
+              <HCheckbox :checked="deepDel.model.value.notify" @update:checked="(v: boolean) => (deepDel.model.value.notify = v)">推送删除通知（需下方通知渠道）</HCheckbox>
+              <HButton size="sm" variant="primary" :loading="deepDelSaving" @click="saveDeepDel">保存深度删除</HButton>
+            </template>
+          </div>
+        </FieldRow>
+
+        <FieldRow
+          stacked
+          label="通知发到哪（消息渠道）"
+          tip="入库/删除/播放通知要推送到企微、Telegram、飞书、QQ 等渠道，渠道凭证在「消息配置」页填写保存——那里管理所有通知渠道，本卡只做开关与状态。"
+          hint="未配置渠道时事件照常处理，只是通知发不出去（日志里会提示）。"
+        >
+          <RouterLink :to="{ name: 'message' }" class="msg-link">到「消息配置」管理通知渠道 →</RouterLink>
+        </FieldRow>
       </SectionCard>
     </div>
 
-    <SectionCard title="路径映射" hint="同一个目录在本站与 Emby 里各是什么路径；两个容器挂同一个目录时，本地一侧留空即可">
+    <SectionCard title="路径映射" hint="Emby 侧路径一键读取点选，本地侧在挂载目录里点选；两个容器挂同一目录时本地侧保持默认">
       <template #extra>
-        <HButton v-if="!isFnos" size="sm" variant="tertiary" :loading="detecting" @click="detectEmbyRoot">自动检测</HButton>
+        <div class="map-actions">
+          <HButton size="sm" variant="secondary" :loading="embyLibsLoading" :disabled="isFnos" @click="loadEmbyLibs">从 Emby 读取</HButton>
+          <HButton size="sm" variant="tertiary" @click="openLocalTree('')">选本地目录</HButton>
+        </div>
       </template>
 
       <div class="map">
-        <label v-if="localCustom" class="cell">
-          <span class="cell-label">
-            本地路径（留空 = 本地媒体根）
-            <HButton variant="ghost" size="sm" class="text-btn" @click="((localPath = ''), (localCustom = false))">恢复默认</HButton>
-          </span>
-          <HInput v-model="localPath" :placeholder="mediaRoot || '/media'" />
-        </label>
-        <div v-else class="cell">
-          <span class="cell-label">
-            本地媒体根
-            <HHelpTip text="本站的 STRM 都在这个目录下（由容器环境变量 MEDIA_ROOT 决定，默认 /media，界面上不能改）。Emby 只挂了它下面的某个子目录时，点「改本地一侧」。" />
-          </span>
+        <div class="cell">
+          <span class="cell-label">本地媒体目录</span>
           <div class="root-ro">
-            <code>{{ mediaRoot || '/media' }}</code>
-            <HButton variant="ghost" size="sm" class="text-btn" @click="localCustom = true">改本地一侧</HButton>
+            <code>{{ localPath || mediaRoot || '/media' }}</code>
+            <HButton variant="ghost" size="sm" class="text-btn" @click="openLocalTree('')">选择</HButton>
           </div>
         </div>
         <span class="arrow">→</span>
         <label class="cell">
           <span class="cell-label">{{ serverName }} 媒体库目录</span>
-          <HInput v-model="embyMediaRoot" placeholder="如 /media" />
+          <HInput v-model="embyMediaRoot" placeholder="点「从 Emby 读取」选择，或手动填" />
         </label>
         <div class="cell">
           <span class="cell-label">
@@ -523,14 +616,39 @@ watch(
         </div>
       </div>
 
+      <!-- VICETK: Emby 媒体库路径点选（API 密钥读取 /Library/VirtualFolders） -->
+      <div v-if="embyLibsOpen" class="pick-panel">
+        <p class="pick-title">Emby 媒体库 — 点路径填入右侧</p>
+        <div v-for="lib in embyLibs" :key="lib.name" class="pick-row">
+          <span class="pick-name">{{ lib.name }}</span>
+          <button v-for="loc in lib.locations" :key="loc" type="button" class="pick-path" @click="pickEmbyLibPath(loc)">{{ loc }}</button>
+          <span v-if="!lib.locations?.length" class="pick-none">（无路径）</span>
+        </div>
+      </div>
+
+      <!-- VICETK: 本地目录树点选（挂载目录浏览） -->
+      <div v-if="localTreeOpen" class="pick-panel">
+        <p class="pick-title">
+          {{ mediaRoot }}<template v-if="localTreeSub"> / {{ localTreeSub }}</template>
+          <HButton v-if="localTreeSub" variant="ghost" size="sm" class="text-btn" @click="openLocalTree(localTreeSub.split('/').slice(0, -1).join('/'))">上一级</HButton>
+          <HButton size="sm" variant="primary" class="text-btn" @click="pickLocalDir">就选这里</HButton>
+        </p>
+        <div class="tree-grid">
+          <button
+            v-for="d in localTree"
+            :key="d.path"
+            type="button"
+            class="pick-path"
+            :disabled="d.empty"
+            @click="openLocalTree(d.path)"
+          >
+            📁 {{ d.name }}<span v-if="d.empty" class="muted">（空）</span>
+          </button>
+        </div>
+      </div>
+
       <p v-if="localSideWarn" class="side-warn">{{ localSideWarn }}</p>
       <p v-if="detectNote" class="detect-note">{{ detectNote }}</p>
-      <p class="map-foot">
-        每个媒体库在 Emby 里该填的路径，见「账号与媒体库 → 媒体库」的库卡片
-        <HButton variant="ghost" size="sm" class="text-btn" @click="router.push({ name: 'accounts', query: { tab: 'library' } })">
-          去看看
-        </HButton>
-      </p>
     </SectionCard>
 
     <SaveBar :dirty="dirty" :saving="saving" note="连接、入库刷新与路径映射一起保存；Webhook 的 token 改完即生效" @save="saveEmby" />
@@ -588,6 +706,69 @@ watch(
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
   gap: 12px 10px;
   align-items: end;
+}
+/* VICETK: 路径映射点选浮层与按钮组 */
+.map-actions {
+  display: flex;
+  gap: 8px;
+}
+.pick-panel {
+  margin-top: 12px;
+  border: 1px solid var(--bd-1, #ccc);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-2, #fafafa);
+}
+.pick-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  word-break: break-all;
+}
+.pick-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.pick-name {
+  font-weight: 600;
+  min-width: 80px;
+}
+.pick-path {
+  font-family: inherit;
+  font-size: 12.5px;
+  background: none;
+  border: 1px dashed var(--bd-1, #ccc);
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+  word-break: break-all;
+  text-align: left;
+}
+.pick-path:hover:not(:disabled) {
+  border-style: solid;
+}
+.pick-path:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pick-none {
+  color: var(--muted, #999);
+  font-size: 12px;
+}
+.tree-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 6px;
+}
+.muted {
+  color: var(--muted, #999);
 }
 .cell {
   min-width: 0;
@@ -656,5 +837,25 @@ watch(
   .span-rest {
     grid-column: auto;
   }
+}
+</style>
+
+<style scoped>
+.deep-del-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+/* 打开「同时删网盘源文件」后的后果提示：这档是唯一会动 115 原始视频的分支 */
+.deep-del-warn {
+  flex-basis: 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--c-warning);
+}
+.msg-link {
+  color: var(--c-primary);
+  font-size: 13px;
 }
 </style>

@@ -225,6 +225,11 @@ func StartSyncScheduler(h *Handler) {
 			if cron := h.loadIncrCron(); cron != "" && CronMatch(cron, now) {
 				h.runScheduledTick()
 			}
+
+			// VICETK：同步媒体库一条龙（vicetkpipeline.go）——独立 cron，与整理互不影响
+			if pc := h.loadPipelineCfg(); pc.Enabled && pc.Cron != "" && CronMatch(pc.Cron, now) {
+				h.runScheduledPipeline()
+			}
 		}
 	}()
 	h.startIncrPoller()
@@ -251,7 +256,9 @@ func (h *Handler) startIncrPoller() {
 			case <-stopCh:
 				return
 			}
-			if h.loadIncrInterval() > 0 {
+			// Strm 管理模块禁用：跳过监控网盘目录（VICETK 2026-12-02）。
+			// 本地目录的监控（监控上传）不受影响
+			if h.loadIncrInterval() > 0 && !h.strmModuleDisabled() {
 				h.runIncrPollTick()
 			}
 		}

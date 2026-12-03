@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import HColorInput from '@/components/hero/HColorInput.vue'
+import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HSlider from '@/components/hero/HSlider.vue'
+import HSwitch from '@/components/hero/HSwitch.vue'
 import HButton from '@/components/hero/HButton.vue'
 import HSpinner from '@/components/hero/HSpinner.vue'
 import HTabs from '@/components/hero/HTabs.vue'
-import HInput from '@/components/hero/HInput.vue'
-import HModal from '@/components/hero/HModal.vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
@@ -19,7 +19,6 @@ import { pluginsApi } from '@/api'
 import type { CoverGenConfig } from '@/api/plugins'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 
-const show = defineModel<boolean>('show', { required: true })
 const { message } = useFeedback()
 
 const DEFAULTS: CoverGenConfig = {
@@ -37,6 +36,11 @@ const DEFAULTS: CoverGenConfig = {
   blur: 36,
   color_ratio: 0.72,
   use_primary: true,
+  // VICETK（ETK 并入）：数字角标默认关（ETK 同款默认），徽章样式、12% 大小
+  show_item_count: false,
+  badge_style: 'badge',
+  badge_size_ratio: 0.12,
+  exclude_libraries: [],
 }
 
 const form = ref<CoverGenConfig>({ ...DEFAULTS })
@@ -44,16 +48,57 @@ const tab = ref('style')
 const thumbsEl = ref<HTMLElement | null>(null)
 const saving = ref(false)
 
+// ---- 上传字体（分类名称 / 角标数字）----
+const fonts = ref<string[]>([])
+const uploading = ref(false)
+const fontInput = ref<HTMLInputElement | null>(null)
+const titleFontOptions = computed(() => [
+  { label: '默认（霞鹜文楷）', value: '' },
+  ...fonts.value.map((f) => ({ label: f, value: f })),
+])
+const badgeFontOptions = computed(() => [
+  { label: '默认（WDCH 黑体）', value: '' },
+  ...fonts.value.map((f) => ({ label: f, value: f })),
+])
+async function loadFonts() {
+  try {
+    fonts.value = (await pluginsApi.coverGenFonts()).fonts ?? []
+  } catch {
+    fonts.value = []
+  }
+}
+function pickFont() {
+  fontInput.value?.click()
+}
+async function onFontChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  uploading.value = true
+  try {
+    await pluginsApi.uploadCoverFont(file)
+    message.success('字体已上传')
+    await loadFonts()
+  } catch (err) {
+    toastError(err, '字体上传失败')
+  } finally {
+    uploading.value = false
+    input.value = ''
+  }
+}
+
 const STYLES = [
   { v: 'editorial_a', label: 'A · 电影档案馆', desc: '宋体标题 · 阶梯海报' },
-  { v: 'editorial_b', label: 'B · 美术馆画册', desc: '浅色海报底纹 · 四宫格' },
-  { v: 'editorial_c', label: 'C · 流媒体主视觉', desc: '四海报拼贴' },
-  { v: 'editorial_d', label: 'D · 主海报标题栏', desc: '单张主视觉 · 深蓝标题' },
-  { v: 'editorial_e', label: 'E · 胶片序列', desc: '五格画面 · 胶片齿孔' },
-  { v: 'editorial_f', label: 'F · 倾斜海报墙', desc: '错位海报墙 · 左侧标题' },
-  { v: 'editorial_g', label: 'G · 拍立得', desc: '散落相片 · 模糊背景' },
-  { v: 'editorial_h', label: 'H · 大字海报', desc: '巨型标题压图 · 竖排英文' },
-  { v: 'editorial_i', label: 'I · 封面流', desc: '居中放大 · 地面倒影' },
+  // VICETK: 幻彩叠影（ETK 单图1），排 B；原 B 起顺延
+  { v: 'vicetk_kaleido', label: 'B · 幻彩叠影', desc: '单图主视觉 · 马卡龙叠影（ETK 单图1）' },
+  { v: 'editorial_b', label: 'C · 美术馆画册', desc: '浅色海报底纹 · 四宫格' },
+  { v: 'editorial_c', label: 'D · 流媒体主视觉', desc: '四海报拼贴' },
+  { v: 'editorial_d', label: 'E · 主海报标题栏', desc: '单张主视觉 · 深蓝标题' },
+  { v: 'editorial_e', label: 'F · 胶片序列', desc: '五格画面 · 胶片齿孔' },
+  { v: 'editorial_f', label: 'G · 倾斜海报墙', desc: '错位海报墙 · 左侧标题' },
+  { v: 'editorial_g', label: 'H · 拍立得', desc: '散落相片 · 模糊背景' },
+  { v: 'editorial_h', label: 'I · 大字海报', desc: '巨型标题压图 · 竖排英文' },
+  { v: 'editorial_i', label: 'J · 封面流', desc: '居中放大 · 地面倒影' },
 ]
 
 const STRATEGIES = [
@@ -79,6 +124,13 @@ const liveOn = ref(false)
 const liveImage = ref('')
 const liveLib = ref<string | null>(null)
 const liveLibs = ref<string[]>([])
+
+/** VICETK（ETK 并入）：勾选忽略的库（exclude_libraries） */
+function toggleExcludeLib(lib: string, on: boolean) {
+  const cur = form.value.exclude_libraries ?? []
+  form.value.exclude_libraries = on ? [...cur, lib] : cur.filter((x) => x !== lib)
+}
+const activeLibs = computed(() => liveLibs.value.filter((l) => !(form.value.exclude_libraries ?? []).includes(l)))
 const liveLoading = ref(false)
 const liveErr = ref('')
 
@@ -112,6 +164,11 @@ async function loadLive() {
   } catch (e) {
     if (seq !== liveSeq) return
     liveImage.value = ''
+    // 400 的错误体里也带 libraries（如「电视节目」空库没海报）——勾选框要用
+    if (e && typeof e === 'object' && 'libraries' in (e as Record<string, unknown>)) {
+      const libs = (e as { libraries?: string[] }).libraries
+      if (libs?.length) liveLibs.value = libs
+    }
     liveErr.value = e instanceof Error ? e.message : '预览失败'
   } finally {
     if (seq === liveSeq) liveLoading.value = false
@@ -133,7 +190,6 @@ function schedule(fn: () => void) {
 watch(
   () => [form.value.background, form.value.custom_color, form.value.color_ratio, form.value.blur, form.value.titles, liveLib.value],
   () => {
-    if (!show.value) return
     schedule(() => {
       void loadSamples()
       if (liveOn.value) void loadLive()
@@ -144,7 +200,7 @@ watch(
 watch(
   () => [form.value.style, form.value.strategy, form.value.poster_count, form.value.include, form.value.blacklist],
   () => {
-    if (show.value && liveOn.value) schedule(() => void loadLive())
+    if (liveOn.value) schedule(() => void loadLive())
   },
 )
 
@@ -183,8 +239,7 @@ async function clean() {
 }
 
 // ============ 打开 / 保存 ============
-watch(show, async (v) => {
-  if (!v) return
+onMounted(async () => {
   tab.value = 'style'
   liveOn.value = false
   liveImage.value = ''
@@ -198,29 +253,53 @@ watch(show, async (v) => {
   }
   void loadSamples()
   void loadCovers()
+  // 「标题与范围」页签的忽略勾选框要库列表——打开弹窗就拉一次，不等用户切预览
+  void loadLive()
+  // 上传字体列表（分类名称 / 角标数字可选字体）
+  void loadFonts()
   // 已选样式可能排在列表后面，打开时把它滚进可视区。
   await nextTick()
   thumbsEl.value?.querySelector('.thumb.on')?.scrollIntoView({ block: 'nearest' })
 })
 
-async function save() {
+async function save(): Promise<boolean> {
   saving.value = true
   try {
     await pluginsApi.saveCoverGen({ ...form.value, cron: form.value.cron.trim() })
     message.success('配置已保存')
-    show.value = false
+    return true
   } catch (e) {
     toastError(e, '保存失败')
+    return false
   } finally {
     saving.value = false
   }
 }
 
+// 「立即生成」先保存当前所选样式/数字/字体，再触发生成——否则生成用的是上次已保存
+// 的旧配置，用户改了样式没点「保存」就会「选 B 却生成 A」。
+async function runNow() {
+  if (!(await save())) return
+  emit('run')
+}
+
+defineProps<{ running?: boolean }>()
+const emit = defineEmits<{ run: [] }>()
 defineExpose({ loadCovers })
 </script>
 
 <template>
-  <HModal v-model:show="show" title="媒体库海报" class="cg-modal" width="920px">
+  <div class="cg-page">
+    <header class="cg-head">
+      <div>
+        <h2 class="cg-title">媒体库海报</h2>
+        <p class="cg-desc">从 Emby 媒体库选海报合成带库名的封面并推送；支持定时。改完配置点保存，点「立即生成」马上出图。</p>
+      </div>
+      <div class="cg-actions">
+        <HButton variant="tertiary" :disabled="saving" @click="save">保存</HButton>
+        <HButton variant="primary" :loading="running" @click="runNow">立即生成</HButton>
+      </div>
+    </header>
     <div class="h-tabs-page">
 <HTabs v-model="tab" :items="[{ value: 'style', label: '封面样式' }, { value: 'title', label: '标题与范围' }, { value: 'run', label: '生成与定时' }, { value: 'gallery', label: '已生成', count: covers.length }, { value: 'log', label: '日志' }]" />
 <template v-if="tab === 'style'">
@@ -272,6 +351,47 @@ defineExpose({ loadCovers })
                 <div class="knob-hint">越大海报越暗、标题越清楚</div>
               </div>
             </div>
+
+            <!-- VICETK（ETK 媒体库封面并入）：数字角标（所有样式显示） -->
+            <div class="knobs">
+              <div class="knob">
+                <label class="count-toggle">
+                  <HSwitch v-model="form.show_item_count" aria-label="显示媒体数量" />
+                  <span>显示媒体数量</span>
+                </label>
+              </div>
+              <template v-if="form.show_item_count">
+                <div class="knob">
+                  <div class="knob-label">数字样式</div>
+                  <HSegmented
+                    :model-value="form.badge_style || 'badge'"
+                    :options="[{ label: '徽章', value: 'badge' }, { label: '缎带', value: 'ribbon' }]"
+                    size="sm"
+                    @update:model-value="(v) => (form.badge_style = String(v))"
+                  />
+                </div>
+                <div class="knob">
+                  <div class="knob-label">
+                    数字大小 <span class="knob-val">{{ Math.round((form.badge_size_ratio ?? 0.12) * 100) }}%</span>
+                  </div>
+                  <HSlider v-model="form.badge_size_ratio" :min="0.08" :max="0.20" :step="0.01" aria-label="数字大小" />
+                </div>
+              </template>
+            </div>
+
+            <!-- VICETK：上传字体（分类名称 / 角标数字） -->
+            <div class="knobs">
+              <div class="knob">
+                <div class="knob-label">字体</div>
+                <div class="font-row">
+                  <HSelect v-model="form.title_font" :options="titleFontOptions" aria-label="分类名称字体" />
+                  <HSelect v-model="form.badge_font" :options="badgeFontOptions" aria-label="角标数字字体" />
+                  <HButton size="sm" variant="secondary" :loading="uploading" @click="pickFont">上传字体</HButton>
+                </div>
+                <div class="knob-hint">分类名称默认霞鹜文楷、角标数字默认 WDCH 黑体；上传 .ttf/.otf 后可选用</div>
+              </div>
+              <input ref="fontInput" type="file" accept=".ttf,.otf" style="display: none" @change="onFontChange" />
+            </div>
           </div>
 
           <div ref="thumbsEl" class="thumbs" role="listbox" aria-label="封面样式">
@@ -295,16 +415,24 @@ defineExpose({ loadCovers })
 </template>
 <template v-if="tab === 'title'">
         <div class="pane">
-          <FieldRow label="标题映射" wide hint="每行：媒体库名=中文标题|英文副标题。没写的库用库名，英文按库名自动推断。">
-            <HInput v-model="form.titles" placeholder="电影=电影|MOVIES&#10;华语剧集=国产剧|CHINESE DRAMA" :rows="6" />
+          <!-- VICETK（ETK 并入）：标题映射/仅生成/排除 三个文本框移除，改 ETK
+               「选择要【忽略】的媒体库」勾选框；标题自动生成（中文=库名，英文后端推断） -->
+          <FieldRow label="选择要【忽略】的媒体库" wide hint="勾选的库不生成封面；不勾 = 全部生成。标题自动按库名生成（中文 = 库名，英文自动推断）。">
+            <div class="lib-checks">
+              <!-- HCheckbox 根元素本身就是 label：外层再套一层 label 会把一次点击
+                   派发两次切换（开了又关），看起来就是「点不动」。外层用 div -->
+              <div v-for="lib in liveLibs" :key="lib" class="lib-check">
+                <HCheckbox
+                  :checked="(form.exclude_libraries ?? []).includes(lib)"
+                  :aria-label="`忽略 ${lib}`"
+                  @update:checked="(v: boolean) => toggleExcludeLib(lib, Boolean(v))"
+                />
+                <span>{{ lib }}</span>
+              </div>
+              <p v-if="!liveLibs.length" class="muted">还没读到媒体库列表（先配置 Emby 或等库同步）。</p>
+            </div>
           </FieldRow>
-          <FieldRow label="仅生成这些库" wide hint="一行一个；留空表示全部媒体库。">
-            <HInput v-model="form.include" :rows="3" />
-          </FieldRow>
-          <FieldRow label="排除这些库" wide hint="一行一个 Emby 库名；未配置 Emby 时填写本地分类名。">
-            <HInput v-model="form.blacklist" :rows="3" />
-          </FieldRow>
-          <p v-if="liveLibs.length" class="muted libs">当前会生成：{{ liveLibs.join('、') }}</p>
+          <p class="muted libs">将生成：{{ activeLibs.join('、') || '（无）' }}</p>
         </div>
 </template>
 <template v-if="tab === 'run'">
@@ -357,14 +485,7 @@ defineExpose({ loadCovers })
 </template>
 <PluginLogPanel v-if="tab === 'log'" plugin-key="covergen" class="pane" />
 </div>
-
-    <template #footer>
-      <div class="foot">
-        <HButton variant="tertiary" @click="show = false">取消</HButton>
-        <HButton variant="primary" :loading="saving" @click="save">保存</HButton>
-      </div>
-    </template>
-  </HModal>
+  </div>
 </template>
 
 <style scoped>
@@ -377,7 +498,8 @@ defineExpose({ loadCovers })
 
 .pane-style {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 236px;
+  /* VICETK：右侧样式列表加宽（236→320），预览区相应收窄 */
+  grid-template-columns: minmax(0, 1fr) 320px;
   gap: 16px;
   overflow: hidden;
 }
@@ -390,6 +512,14 @@ defineExpose({ loadCovers })
 }
 .stage {
   position: relative;
+  /* VICETK：预览框限宽居中，不再撑满整个左栏 */
+  max-width: 560px;
+  width: 100%;
+  margin: 0 auto;
+  /* 关键：作为 flex 列成员默认 flex-shrink:1，设置项变多时会把预览框从 315px 压到
+     100px 出头，封面被裁成一条横带（「比例不对、没显示完整」）。禁止收缩，保持 16:9，
+     下方设置项在 .studio 内滚动。 */
+  flex-shrink: 0;
   aspect-ratio: 16 / 9;
   object-fit: cover;
   border-radius: 12px;
@@ -463,6 +593,28 @@ defineExpose({ loadCovers })
   font-size: 12.5px;
   color: var(--c-text-2);
 }
+/* VICETK（ETK 并入）：数字角标开关行 + 忽略库勾选列表 */
+.count-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--c-text-1);
+  cursor: pointer;
+}
+.lib-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  padding: 4px 0;
+}
+.lib-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
 .knob-val {
   color: var(--c-text-3);
   font-variant-numeric: tabular-nums;
@@ -471,6 +623,16 @@ defineExpose({ loadCovers })
   margin-top: 4px;
   font-size: 11.5px;
   color: var(--c-text-3);
+}
+/* VICETK：上传字体选择行 */
+.font-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.font-row :deep(.h-select) {
+  flex: 1;
+  min-width: 0;
 }
 
 .thumbs {

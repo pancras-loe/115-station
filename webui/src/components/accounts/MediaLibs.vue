@@ -190,10 +190,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
 </script>
 
 <template>
-  <SectionCard
-    title="媒体库"
-    :hint="`每个库：115 目录 → 本地目录（都在本地媒体根 ${view?.media_root ?? '/media'} 下，环境变量 MEDIA_ROOT）；放进它的转存文件夹的内容整理进它`"
-  >
+  <SectionCard title="媒体库">
     <template #extra>
       <div v-if="view?.libs.length" class="extra">
         <HSegmented v-model="viewMode" :options="VIEWS" size="sm" aria-label="显示方式" />
@@ -230,7 +227,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
         </button>
         <p class="empty-alt">
           电影、剧集、动漫都在同一个目录下？
-          <button type="button" class="more" @click="batchShow = true">选上级目录批量添加</button>
+          <button type="button" class="more" @click="openNew">添加时勾「子目录自动建库」，一键全建</button>
         </p>
       </div>
 
@@ -243,7 +240,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <span class="tag" :class="{ 'tag-on': l.organize }">{{ l.organize ? '本站整理' : '只同步' }}</span>
             </div>
             <div class="row-route">
-              <span class="row-path" :title="`115：${l.path || `cid ${l.cid}`}`"><Cloud :size="13" />{{ l.path || `cid ${l.cid}` }}</span>
+              <span class="row-path" :title="`网盘：${l.path || `cid ${l.cid}`}`"><Cloud :size="13" />{{ l.path || `cid ${l.cid}` }}</span>
               <ArrowRight :size="13" class="route-arrow" />
               <code class="row-path" :title="`本地：${l.local_abs}`"><HardDrive :size="13" />{{ l.local_abs }}</code>
             </div>
@@ -287,7 +284,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
           <!-- 一个库最要紧的是这条映射：115 哪个目录 → 本地哪个目录 -->
           <div class="route">
             <div class="end">
-              <span class="end-label"><Cloud :size="12" />115</span>
+              <span class="end-label"><Cloud :size="12" />网盘</span>
               <span class="end-path" :title="l.path || `cid ${l.cid}`">{{ l.path || `cid ${l.cid}` }}</span>
             </div>
             <ArrowRight :size="15" class="route-arrow" />
@@ -356,6 +353,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <MediaLibDialog v-if="view" v-model:show="dialogShow" :view="view" :lib="editing" @saved="apply" />
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
     <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
+    <!-- VICETK: 网盘目录自动建库 -->
   </SectionCard>
 </template>
 

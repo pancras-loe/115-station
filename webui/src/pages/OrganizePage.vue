@@ -5,7 +5,6 @@ import HTabs from '@/components/hero/HTabs.vue'
 import BasicTab from './organize/BasicTab.vue'
 import ScrapeSummary from './organize/ScrapeSummary.vue'
 import RecognizeTab from './organize/RecognizeTab.vue'
-import AiTab from './organize/AiTab.vue'
 import RenameTab from './organize/RenameTab.vue'
 import OrganizeOverview from './organize/OrganizeOverview.vue'
 import WashTab from './organize/WashTab.vue'
@@ -20,7 +19,7 @@ const tabs = computed(() => [
   { value: 'basic', label: '基础配置' },
   { value: 'scrape', label: '影视刮削' },
   { value: 'recognize', label: '识别规则' },
-  { value: 'ai', label: 'AI 增强识别' },
+  // VICETK: AI 增强识别移到「系统配置」（代理右侧，SettingsPage）
   { value: 'rename', label: '重命名策略' },
   { value: 'category', label: '二级分类策略' },
   { value: 'wash', label: '洗版策略' },
@@ -45,7 +44,6 @@ const tabs = computed(() => [
       <!-- 刮削配置已搬到「影视刮削」页，这里只读，改要跳过去 -->
       <ScrapeSummary v-else-if="tab === 'scrape'" />
       <RecognizeTab v-else-if="tab === 'recognize'" />
-      <AiTab v-else-if="tab === 'ai'" />
       <RenameTab v-else-if="tab === 'rename'" />
       <SchemesTab v-else-if="tab === 'category'" key="category" />
       <WashTab v-else-if="tab === 'wash'" key="wash" />

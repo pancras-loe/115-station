@@ -308,7 +308,7 @@ const plugins: Plugin[] = [
     icon: Images,
     desc: '从 Emby 媒体库选取海报，合成带库名的封面并推送。未配置 Emby 时使用本地整理台账。支持定时与多种样式。',
     runLabel: '立即生成',
-    onConfig: () => (cgShow.value = true),
+    onConfig: () => router.push({ name: 'media-poster' }),
     onRun: cgRun,
   },
   {

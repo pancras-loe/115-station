@@ -1,4 +1,4 @@
-import {
+import { Images,
   LayoutDashboard,
   ListChecks,
   UserRoundCog,
@@ -44,6 +44,7 @@ export const navItems: NavItem[] = [
   { name: 'organize', label: '自动整理', icon: Wand2 },
   // 刮削是整理流水线的下一环，紧跟自动整理
   { name: 'scrape', label: '影视刮削', icon: Clapperboard },
+  { name: 'media-poster', label: '媒体库海报', icon: Images },
   { name: 'files', label: '网盘文件', icon: FolderTree },
   { name: 'local', label: '海报墙', icon: LayoutGrid },
   // 任务中心看的是整理 / 同步 / 刮削这些媒体库任务的进度与记录，跟它们放在一组。

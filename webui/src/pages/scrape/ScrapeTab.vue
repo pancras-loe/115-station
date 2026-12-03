@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { ChevronRight, HardDrive, Info, TriangleAlert, Upload } from '@lucide/vue'
 import HAlert from '@/components/hero/HAlert.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
+import HSelect from '@/components/hero/HSelect.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import { libraryApi } from '@/api'
@@ -53,26 +54,34 @@ onMounted(() => {
       <!-- ==== 左：刮什么 ==== -->
       <SectionCard title="刮削内容" hint="按 TMDB 生成标准 NFO 与海报，写进本地媒体库的片目目录">
         <!-- 「整理后 / 同步后自动刮削」两个开关 2026-10-15 起改成每个库在库卡片上选（LIBRARY-ROLES-PLAN.md 阶段 2），这里只说去哪改 -->
+        <!-- VICETK（2026-11-28 需求）：触发时机下拉。每库「做不做」仍在库卡片上，这里管「什么时候自动触发」 -->
         <FieldRow
           label="什么时候刮"
-          tip="每个库各选「自动刮新片 / 只手动刮 / 不刮（交给 Emby）」。自动刮新片：整理进来的、增量同步进来的新片目都刮（刮削在单独的刮削队列里执行，不占任务锁）；同步来的目录名里没有 TMDB 编号时只认标题或原名完全相等的条目，认不准就跳过。全量同步不触发，存量用「媒体信息」页签里的媒体信息补全。"
+          tip="自动刮削的触发时机：都触发 = 自动整理与增量同步进来/写出 STRM 的新片目都刮；生成Strm后 = 只刮增量同步写出新 STRM 的片目；自动整理后 = 只刮整理任务收尾时本轮入库的片目。只在对应时机的新片目上触发，手动刮削随时可用。"
         >
-          <RouterLink :to="{ name: 'accounts', query: { tab: 'library' } }" class="lib-link">在「账号与媒体库 → 媒体库」里按库选 →</RouterLink>
+          <HSelect
+            v-model="cfg.scrape_when"
+            :options="[
+              { label: '都触发', value: 'both' },
+              { label: '生成Strm后', value: 'strm' },
+              { label: '自动整理后', value: 'organize' },
+            ]"
+          />
         </FieldRow>
 
         <FieldRow
           label="NFO 元数据"
           tip="电影生成与视频同名的 NFO（口径与 Emby 自己刮削一致）；剧集生成 tvshow.nfo、season.nfo 与逐集同名 NFO。"
         >
-          <HSegmented v-model="cfg.write_nfo" :options="MAKE_SKIP" />
+          <HSegmented v-model="cfg.write_nfo" :options="MAKE_SKIP" class="seg-gen" />
         </FieldRow>
 
         <FieldRow label="图片海报" tip="海报、背景图、季海报与集剧照。">
-          <HSegmented v-model="cfg.write_images" :options="MAKE_SKIP" />
+          <HSegmented v-model="cfg.write_images" :options="MAKE_SKIP" class="seg-gen" />
         </FieldRow>
 
         <FieldRow label="覆盖模式" tip="只补缺失 = 已有的文件不动；强制覆盖 = 按 TMDB 重新生成一遍。">
-          <HSegmented v-model="cfg.force" :options="[{ label: '只补缺失', value: false }, { label: '强制覆盖', value: true }]" />
+          <HSegmented v-model="cfg.force" :options="[{ label: '只补缺失', value: false }, { label: '强制覆盖', value: true }]" class="seg-gen" />
         </FieldRow>
 
         <FieldRow
@@ -80,7 +89,30 @@ onMounted(() => {
           tip="综艺常见同一季几十集挂同一张剧照。同一季里 3 集以上共用一张（或内容完全相同）时判为占位图，这些集不写集剧照，Emby 会改用剧的背景图。只在同一季内比较，别的季用过同一张图不算。"
           hint="同一季 3 集以上共用的剧照不写"
         >
-          <HSegmented v-model="cfg.skip_shared_stills" :options="[{ label: '不写', value: true }, { label: '照写', value: false }]" />
+          <HSegmented v-model="cfg.skip_shared_stills" :options="[{ label: '不写', value: true }, { label: '照写', value: false }]" class="seg-gen" />
+        </FieldRow>
+
+        <!-- VICETK：演员角色中文数据源（豆瓣 / IMDb） -->
+        <FieldRow
+          label="演员与角色 · 豆瓣源"
+          tip="刮削时按 IMDb 编号反查豆瓣演职员表（frodo 接口），拿现成的中文角色名（如「苏见明」）回填 NFO，比 AI 翻译更准且零 Token。豆瓣有速率限制（1.5s 冷却），每部片只查一次并缓存。"
+          hint="豆瓣中文角色名优先于 AI 翻译"
+        >
+          <HSegmented v-model="cfg.douban_cast" :options="[{ label: '启用', value: true }, { label: '关闭', value: false }]" />
+        </FieldRow>
+        <FieldRow
+          label="NFO 兼容 Kodi"
+          tip="开启 = NFO 写入导演/编剧元素（Kodi/Jellyfin 需要）。注意：Emby 的 NFO 导入器会把导演插到演职员列表最前（压掉主演顺序）；用 Emby 观影保持关闭，导演信息由「演职人员补全」单独写入 Emby。"
+          hint="默认关：Emby 演职员按演员出场序"
+        >
+          <HSegmented v-model="cfg.omit_director_emby" :options="[{ label: '不写（Emby 推荐）', value: true }, { label: '写入（Kodi 用）', value: false }]" class="seg-gen" />
+        </FieldRow>
+        <FieldRow
+          label="演员与角色 · IMDb 源"
+          tip="IMDb 官方接口收费，这里走的是豆瓣 frodo 的 IMDb 编号反查链路（tt 编号是入参）：开 = 允许用 IMDb 编号关联演员数据。与豆瓣源独立开关，任一开都会按 IMDb 编号查。"
+          hint="IMDb 编号反查（与豆瓣同链路）"
+        >
+          <HSegmented v-model="cfg.imdb_cast" :options="[{ label: '启用', value: true }, { label: '关闭', value: false }]" />
         </FieldRow>
       </SectionCard>
 
@@ -126,20 +158,25 @@ onMounted(() => {
             <ChevronRight :size="14" class="emby-chev" />
           </summary>
           <div class="emby-body">
-            <p>在 Emby「媒体库 → 编辑媒体库」里（每个媒体库都要改）：</p>
-            <ol>
-              <li>元数据读取器：只勾 <b>Nfo</b></li>
-              <li>元数据下载器：<b>全部取消勾选</b></li>
-              <li>元数据存储方式：选 <b>Nfo</b></li>
-              <li>图像获取器：<b>全部取消勾选</b></li>
-              <li>关闭「保存媒体图片到媒体文件夹中」「在服务器的元数据文件夹中保留图像的缓存副本」「预先下载图像」</li>
-            </ol>
-            <p>不改的话 Emby 会自己再联网刮一遍、再下一遍图，最终以 Emby 的结果为准，本站刮的白刮，还多耗流量。</p>
+            <p>这是<b>可选优化</b>，不是必须——按你的使用习惯取舍：</p>
+            <table class="emby-tradeoff">
+              <tr><th></th><th>下载器保持开启（Emby 默认）</th><th>关掉 TMDB 下载器</th></tr>
+              <tr>
+                <td>好处</td>
+                <td>手动更换海报/背景/Logo 有图可取；「重新识别」能取到新信息；Emby 正常工作</td>
+                <td>零重复请求：本站写什么 Emby 读什么，不联网重刮</td>
+              </tr>
+              <tr>
+                <td>代价</td>
+                <td>本站自动刮削后 Emby 刷新会再联网拉一遍（TMDB 请求 + 流量）；个别字段可能被 Emby 的结果覆盖</td>
+                <td><b>手动换图没有来源、重新识别取不到新信息</b>（只能读本站 NFO）</td>
+              </tr>
+            </table>
+            <p>折中方案（多数人适用）：下载器保持开启，元数据读取器只勾 <b>Nfo</b>、元数据存储方式选 <b>Nfo</b>——
+              Emby 优先读本站 NFO，只在缺什么时才联网补。想要零联网再考虑全关下载器。</p>
             <p>
-              <b>想切回 Emby 自己刮削</b>：在页面顶部的「刮削方式」选「Emby 刮削」，再在 Emby 里勾回元数据下载器与图像获取器（TheMovieDb 等）。
-              本站已写好的 NFO 与海报不会浪费：Nfo 读取器保持勾选时 Emby 先读现成的，只联网补缺；
-              媒体目录里的海报 Emby 本来就会读，不需要为此打开「保存媒体图片到媒体文件夹中」。
-              那个开关管的是 Emby <b>新下载</b>的图片写到哪 —— 要让媒体库的「上传到 115」把 Emby 的刮削结果回传 115 才需要打开。
+              <b>切回 Emby 自己刮削</b>：页面顶部「刮削方式」选「Emby 刮削」，下载器保持开启即可。
+              本站已写好的 NFO 与海报不会浪费：Nfo 读取器勾选时 Emby 先读现成的，只联网补缺。
               想让 Emby 完全按自己的重刮，对媒体库「刷新元数据」并选「替换所有元数据 / 图像」。
             </p>
           </div>
@@ -312,4 +349,32 @@ onMounted(() => {
     grid-template-columns: 1fr;
   }
 }
-</style>
+
+/* VICETK：刮削内容里的「生成/跳过」选中态 —— 选中为 #F7893D 背景 + 黑字 */
+:deep(.seg-gen .h-seg-item[data-selected]) {
+  background: #f7893d;
+  color: #000;
+  border-color: #f7893d;
+}
+:deep(.seg-gen .h-seg-item[data-selected]:hover) {
+  background: #f7893d;
+  color: #000;
+}
+.emby-tradeoff {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      font-size: 12.5px;
+    }
+    .emby-tradeoff th,
+    .emby-tradeoff td {
+      border: 1px solid var(--border, #ddd);
+      padding: 6px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .emby-tradeoff th:first-child {
+      width: 3.5em;
+      white-space: nowrap;
+    }
+  </style>

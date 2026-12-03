@@ -208,3 +208,15 @@
   gap: 16px;
   min-width: 0;
 }
+
+
+/* VICETK（2026-11-29）：FieldRow 里 HSelect 默认块级拉伸撑满控制列（480px）——
+   限成内容宽。加 .select--secondary 精确命中默认变体 */
+.select.select--secondary {
+  width: fit-content;
+  min-width: 160px;
+}
+.select.select--secondary .select__trigger {
+  width: auto;
+  min-width: 160px;
+}

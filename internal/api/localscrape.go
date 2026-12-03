@@ -263,7 +263,7 @@ func ledgerScrapeTitle(tc *TmdbClient, e *ledgerTitleEntry, localRoot, libCid st
 	for _, sf := range scrapeDirVideoRows(e.Key) {
 		dir := path.Dir(sf.RelPath)
 		t.Videos = append(t.Videos, scrapeVideo{
-			Name: strings.TrimSuffix(path.Base(sf.RelPath), ".strm"),
+			Name: vicetkBaseName(path.Base(sf.RelPath)),
 			Dir:  metaDest{Local: filepath.Join(localRoot, filepath.FromSlash(dir)), CloudBase: libCid, CloudRel: cloudRel(dir)},
 		})
 	}
@@ -731,6 +731,16 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			// 此前只进详细日志：任务显示完成，这部片其实只刮了一半
 			problems = append(problems, fmt.Sprintf("%s：刮削中途片目目录不见了（被整理挪走或删除），剩下的产物没写", t.Title))
 		}
+		// VICETK（对齐 ETK processed_log + refresh 闭环，vicetktransmark.go）：
+		// 本轮写入了元数据的片目 → 写「已翻译」标记（翻译开着才记，下次跳过 AI
+		// 角色翻译防重复烧 Token）+ 异步通知 Emby 刷新该条目（FullRefresh）。
+		if t.TmdbID > 0 && len(st.Wrote) > 0 {
+			if on, _ := vicetkPeopleRoleCfg(); on {
+				if vicetkMarkTranslated(t.TmdbID, t.Kind) {
+					go vicetkNotifyEmbyRefresh(t.TmdbID, t.Kind)
+				}
+			}
+		}
 		done = i + 1
 		time.Sleep(150 * time.Millisecond) // TMDB 限速保护
 	}
@@ -975,13 +985,29 @@ func syncScrapeKeys(layout libCategoryLayout, rels []string) (keys []string, out
 // enqueueSyncScrape 增量同步收尾：本轮新写的 STRM 所在片目入刮削队列。
 // refresh 是增量本来要刷的 Emby 目录（本地绝对路径，可空）；返回 true 表示刷新交给了刮削任务，
 // 增量不必再刷（刮完只刷一次，Emby 第一次扫到时 NFO 已经在了）
+//
+// 每个「不刮」的分支都要留下一行原因：改造前这里全是静默 return false，
+// 用户看到的是「STRM 都生成了，刮削一行日志都没有」，无法判断是没开开关、
+// 库设成了只手动刮，还是 TMDB 没配 —— 只能挨个去翻设置页对照
 func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bool) {
 	if len(rels) == 0 {
 		return false
 	}
 	cfg := loadScrapeCfg()
+	// VICETK：触发时机下拉——选了「自动整理后」就不在生成 Strm 后触发
+	if cfg.ScrapeWhen == "organize" {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：触发时机设成了「自动整理后」。"+
+			"要在生成 STRM 后也刮，把它改成「两者」", len(rels))
+		return false
+	}
 	policy := loadLibScrapePolicy()
-	if !policy.any(libScrapeAuto) || !(cfg.WriteNFO || cfg.WriteImages) {
+	if !policy.any(libScrapeAuto) {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：没有任何媒体库设成「自动刮新片」。"+
+			"到「账号与媒体库」的库卡片上改，或手动点海报墙的刮削", len(rels))
+		return false
+	}
+	if !(cfg.WriteNFO || cfg.WriteImages) {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：NFO 与图片都没勾，没有可写的内容", len(rels))
 		return false
 	}
 	if cfg.LocalRoot == "" {
@@ -998,12 +1024,19 @@ func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bo
 	}
 	// 只刮「自动刮新片」的库（libopts.go）
 	var keys []string
+	var manual []string
 	for _, k := range all {
 		if policy.autoScrapes(k) {
 			keys = append(keys, k)
+		} else {
+			manual = append(manual, k)
 		}
 	}
 	if len(keys) == 0 {
+		if len(manual) > 0 {
+			log.Printf("[影视刮削] ○ 本轮新建的 %d 个片目所在库设成了「只手动刮」或「不刮」，不自动刮：%s",
+				len(manual), truncateStr(strings.Join(manual, "、"), 200))
+		}
 		return false
 	}
 	if len(keys) > syncScrapeMaxTitles {

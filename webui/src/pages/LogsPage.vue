@@ -6,6 +6,7 @@ import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
 import { RefreshCw, Trash2 } from '@lucide/vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
+import { http } from '@/api'
 import { systemApi } from '@/api'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 import { logToneOf } from '@/utils/logTone'
@@ -46,6 +47,26 @@ const filtered = computed(() => {
 
 const toneOf = logToneOf
 
+// ---- 详细模式开关（log-level：simple/verbose）----
+const verbose = ref(false)
+async function loadVerbose() {
+  try {
+    const v = await http.get<{ level?: string }>('/system/log-level')
+    verbose.value = (v as { level?: string })?.level !== 'simple'
+  } catch {
+    verbose.value = true
+  }
+}
+async function toggleVerbose(on: boolean) {
+  verbose.value = on
+  try {
+    await systemApi.setLogLevel(on ? 'verbose' : 'simple')
+  } catch {
+    verbose.value = !on
+  }
+}
+onMounted(() => void loadVerbose())
+
 let timer: number | undefined
 function startTimer() {
   stopTimer()
@@ -82,6 +103,10 @@ onUnmounted(stopTimer)
   <SectionCard title="任务日志" :hint="`共 ${filtered.length} 行`">
     <template #extra>
       <div class="tools">
+        <div class="log-mode">
+          <span class="log-mode-label">详细模式</span>
+          <HSwitch :model-value="verbose" aria-label="详细日志模式" @update:model-value="toggleVerbose" />
+        </div>
         <HInput v-model="keyword" placeholder="过滤关键字" clearable class="filter" />
         <label class="auto">
           <HSwitch v-model="autoRefresh" />
@@ -175,5 +200,17 @@ onUnmounted(stopTimer)
   .auto span {
     display: none;
   }
+}
+</style>
+
+<style scoped>
+.log-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.log-mode-label {
+  font-size: 13px;
+  color: var(--muted);
 }
 </style>

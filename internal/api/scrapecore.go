@@ -497,6 +497,7 @@ func (r *titleRun) movieNFO(body []byte) {
 		return
 	}
 	nfo := nfoMovie{
+		LockData: true,
 		Title: d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.ReleaseDate), Premiered: d.ReleaseDate,
@@ -510,9 +511,16 @@ func (r *titleRun) movieNFO(body []byte) {
 	for _, g := range d.Genres {
 		nfo.Genres = append(nfo.Genres, g.Name)
 	}
-	nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
-	nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
+	// VICETK：omit_director_emby 开（默认）→ NFO 不写导演/编剧元素。
+	// Emby NFO 导入器固定把导演插到 People 最前（演员顺序被压）；导演信息
+	// 由演职人员补全写进 Emby，不丢。Kodi 等播放器需要时在刮削设置里关掉。
+	if !loadScrapeCfg().OmitDirectorEmby {
+		nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
+		nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
+	}
 	nfo.Actors = nfoActorsOf(d.Credits.Cast)
+	// VICETK：豆瓣/IMDb 演员角色中文（vicetkdouban.go）——片名搜豆瓣条目再取演职员
+	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Title, nfo.Year, "movie")
 	for _, pc := range d.ProductionCompanies {
 		nfo.Studios = append(nfo.Studios, pc.Name)
 	}
@@ -531,7 +539,10 @@ func (r *titleRun) movieNFO(body []byte) {
 			continue
 		}
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(dest, name, b, "")
+			if r.put(dest, name, b, "") {
+				// VICETK：缓存这份 NFO（Emby FullRefresh 覆写后回写用，见 vicetktransmark.go）
+				vicetkCacheScrapedNFO("movie", r.tmdbID, filepath.Join(dest.Local, name), b)
+			}
 		}
 	}
 }
@@ -550,6 +561,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		Networks []struct {
 			Name string `json:"name"`
 		} `json:"networks"`
+		IMDbID string `json:"imdb_id"`
 		Credits struct {
 			Cast []tmdbCastMember `json:"cast"`
 		} `json:"credits"`
@@ -568,6 +580,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		return
 	}
 	nfo := nfoTVShow{
+		LockData: true,
 		Title: d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.FirstAirDate), Premiered: d.FirstAirDate,
@@ -587,10 +600,13 @@ func (r *titleRun) tvNFO(body []byte) {
 		cast = d.Credits.Cast
 	}
 	nfo.Actors = nfoActorsOf(cast)
+	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Name, nfo.Year, "tv") // VICETK：豆瓣/IMDb 角色中文
 	r.s.rep.sub("剧 / 季 NFO", 0, 0, "tvshow.nfo")
 	if !r.skip(t.Dir, "tvshow.nfo") {
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(t.Dir, "tvshow.nfo", b, "")
+			if r.put(t.Dir, "tvshow.nfo", b, "") {
+				vicetkCacheScrapedNFO("tv", r.tmdbID, filepath.Join(t.Dir.Local, "tvshow.nfo"), b)
+			}
 		}
 	}
 	// 季级 NFO：季名 / 简介 / 首播都在详情的 seasons 里，不用再按季请求

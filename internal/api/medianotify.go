@@ -14,6 +14,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -298,7 +299,13 @@ func FlushMediaNotif() {
 	}
 	cfg, err := loadMessageConfig()
 	if err != nil {
-		// 配置读取失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
+		if errors.Is(err, errNoMessageConfig) {
+			// 从未配置任何通知渠道：主动选择，静默丢弃（与 NotifyMessage 同口径）。
+			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志
+			log.Printf("[通知] ○ 未配置消息渠道，%d 条媒体通知不再发送（到「消息配置」启用渠道后生效）", len(items))
+			return
+		}
+		// 真正的读取/解析失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
 		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）
 		log.Printf("[通知] ✗ 消息配置读取失败，%d 条通知延迟 60 秒重试: %v", len(items), err)
 		mediaNotif.mu.Lock()

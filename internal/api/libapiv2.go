@@ -129,8 +129,14 @@ func (h *Handler) mediaLibsNow() mediaLibsView {
 	used := map[uint][]string{}
 	stats := parseLibSyncStats(h.getSettingValue(libSyncStatsKey))
 	for _, l := range libs {
+		// VICETK: 本地目录留空的库（跟随网盘目录名）——LocalAbs 直接给解析后的
+		// 实际目录（/media/电影），界面上 [☁]/ESrtm/电影 → [💾]/media/电影 一眼看懂
+		local := l.Local
+		if local == "" {
+			local = vicetkLocalNameOfLib(l) // PathCache/网盘路径末段，零 115 请求
+		}
 		mv := mediaLibView{ID: l.ID, Name: l.Name, Account: l.Account, AccountName: acctName[l.Account], Cid: l.Cid, Path: l.Path,
-			Local: l.Local, LocalAbs: root + "/" + normLibLocal(l.Local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,
+			Local: l.Local, LocalAbs: root + "/" + normLibLocal(local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,
 			SchemeID: l.SchemeID, SchemeName: schemeName(l.SchemeID), Depth: l.Depth, Scrape: l.Scrape, Upload: l.Upload,
 			LocalLocked: ledgerHasLib(l.Local), Organize: l.StagingCid != ""}
 		if mv.AccountName == "" {
@@ -201,6 +207,8 @@ type mediaLibReq struct {
 	Scrape      string `json:"scrape"`
 	// Upload 不带 = 不改（批量添加与老页面不发这个字段，别把开着的关掉）
 	Upload *bool `json:"upload"`
+	// Kind VICETK 库类型：strm（默认，302 直链）/ local（本地影视库，视频在本地磁盘；vicetklocal.go）
+	Kind string `json:"kind"`
 }
 
 // applyTo 把请求写进一个库（新建时 l 是零值）
@@ -217,6 +225,17 @@ func (r mediaLibReq) applyTo(l *model.Library) {
 	}
 	if l.SchemeID != 0 {
 		l.Depth = 0 // 有分类方案时片目层级按方案认
+	}
+	// VICETK: 库类型。local 库没有网盘目录语义：cid 为空时用占位值（不与 115 cid
+	// 冲突），转存强制清空（不参与整理引擎的搬移，结构由用户自己维护）
+	if k := strings.TrimSpace(r.Kind); k == vicetkLibKindLocal {
+		l.Kind = vicetkLibKindLocal
+		if l.Cid == "" {
+			l.Cid = vicetkLocalLibCid(l.Name)
+		}
+		l.StagingCid, l.StagingPath = "", ""
+	} else {
+		l.Kind = vicetkLibKindStrm
 	}
 }
 

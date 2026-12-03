@@ -70,10 +70,29 @@ type scrapeCfg struct {
 	// Provider 谁来刮削：空 / station = 本站写 NFO 与图片；emby = Emby 自己刮，本站一样都不写。
 	// 阶段 2 起只用于没设过刮削的库换算（见上）；原来改它的 POST /scrape/provider 已删
 	Provider string `json:"provider,omitempty"`
+
+	// OmitDirectorEmby VICETK（2026-11-28）：NFO 不写 <director>/<credits> 元素。
+	// Emby 的 NFO 导入器固定把导演/编剧插到 People 列表最前（导致「导演压主演」
+	// 且任何顺序字段都改不了）；不写这两个元素 → People 全是演员按出场序，
+	// 导演信息由「演职人员补全」单独写进 Emby（人物条目不丢）。
+	// 写 NFO 给 Kodi/Jellyfin 用（需要 director 元素）时关掉此开关。
+	OmitDirectorEmby bool `json:"omit_director_emby"`
+
+	// ScrapeWhen VICETK（2026-11-28 需求）：自动刮削的触发时机（下拉选项）。
+	// 空 / "both" = 都触发（原行为）；"organize" = 只在自动整理后；"strm" = 只在生成 Strm 后。
+	// 只影响自动触发，手动刮削不受限。
+	ScrapeWhen string `json:"scrape_when,omitempty"`
+
+	// DoubanCast / ImdbCast VICETK（2026-11-27）：演员角色名的豆瓣 / IMDb 数据源。
+	// 豆瓣 frodo API 按 IMDb 编号反查（imdb → subject → celebrities），拿到
+	// 现成的中文角色名（「苏见明」直接给，不用 AI 翻）。IMDb 开关与豆瓣共用
+	// 这条链路（IMDb 编号是入参），对用户呈现两个来源。默认关。
+	DoubanCast bool `json:"douban_cast"`
+	ImdbCast   bool `json:"imdb_cast"`
 }
 
 func loadScrapeCfg() scrapeCfg {
-	c := scrapeCfg{WriteNFO: true, WriteImages: true, SkipSharedStills: true}
+	c := scrapeCfg{WriteNFO: true, WriteImages: true, SkipSharedStills: true, OmitDirectorEmby: true}
 	if v := settingValueCompat("scrape"); v != "" {
 		_ = json.Unmarshal([]byte(v), &c)
 	}
@@ -294,6 +313,10 @@ func nfoActorsOf(cast []tmdbCastMember) []nfoActor {
 		ids = append(ids, c.ID)
 	}
 	zh := cachedZhNames(ids)
+	// VICETK（2026-11-28）：TMDB 缓存没中文名的（外国演员 TMDB 无中文条目、
+	// 韩文谚文名 unicode.Han 不认）→ 批量送 AI 翻名字再落 PersonMeta 缓存。
+	// 与角色名翻译同一开关（personfill.role_translate 系）；AI 没配时零请求。
+	zh = vicetkFillZhNames(zh, cast)
 	imgBase := tmdbImageBase()
 	out := make([]nfoActor, 0, len(cast))
 	for _, c := range cast {
@@ -314,7 +337,7 @@ func nfoActorsOf(cast []tmdbCastMember) []nfoActor {
 		}
 		out = append(out, a)
 	}
-	return out
+	return applyVicetkZhRoles(out) // VICETK: 角色名中文化（roletranslate.go，开关关闭时零开销）
 }
 
 // nfoCrewNames crew 里某个部门（Directing / Writing）的人名，去重保序，中文名同上
@@ -361,6 +384,7 @@ type nfoUniqueID struct {
 
 type nfoMovie struct {
 	XMLName       xml.Name      `xml:"movie"`
+	LockData      bool          `xml:"lockdata"`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`
 	Ratings       []nfoRating   `xml:"ratings>rating"`
@@ -380,6 +404,7 @@ type nfoMovie struct {
 
 type nfoTVShow struct {
 	XMLName       xml.Name      `xml:"tvshow"`
+	LockData      bool          `xml:"lockdata"`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`
 	Ratings       []nfoRating   `xml:"ratings>rating"`
@@ -535,8 +560,9 @@ func (h *Handler) ScrapeSaveConfig(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	log.Printf("[影视刮削] ✓ 配置已保存（根目录 %s，Emby 提前探测 %s，占位剧照 %s）",
-		req.LocalRoot, onOff(req.ProbeStreams), map[bool]string{true: "不写", false: "照写"}[req.SkipSharedStills])
+	log.Printf("[影视刮削] ✓ 配置已保存（根目录 %s，Emby 提前探测 %s，占位剧照 %s，豆瓣演员 %s，IMDb 演员 %s）",
+		req.LocalRoot, onOff(req.ProbeStreams), map[bool]string{true: "不写", false: "照写"}[req.SkipSharedStills],
+		onOff(req.DoubanCast), onOff(req.ImdbCast))
 	c.JSON(http.StatusOK, gin.H{"message": "保存成功"})
 }
 
@@ -589,12 +615,19 @@ type scrapeTitle struct {
 	Solo bool
 }
 
-// alive 片目还在原位吗（本地还有它的 STRM）
+// alive 片目还在原位吗（strm 库：本地还有它的 STRM；VICETK local 库：视频本体还在）
 func (t scrapeTitle) alive() bool {
 	if t.Solo {
-		return len(t.Videos) > 0 && fileExists(filepath.Join(t.Videos[0].Dir.Local, t.Videos[0].Name+".strm"))
+		if len(t.Videos) > 0 {
+			v := t.Videos[0]
+			if fileExists(filepath.Join(v.Dir.Local, v.Name+".strm")) ||
+				vicetkLocalVideoExists(v.Dir.Local, v.Name) {
+				return true
+			}
+		}
+		return false
 	}
-	return localHasStrm(t.Dir.Local)
+	return localHasStrm(t.Dir.Local) || vicetkDirHasVideo(t.Dir.Local)
 }
 
 // localPath 片目在本地的位置：目录，平铺片目是它的 STRM（交给 Emby 探测时用，别把整个分类目录交出去）
@@ -779,7 +812,7 @@ func dateYear(d string) string {
 func movieNFONames(rows []model.SyncedFile) []string {
 	vs := make([]scrapeVideo, 0, len(rows))
 	for _, sf := range rows {
-		vs = append(vs, scrapeVideo{Name: strings.TrimSuffix(path.Base(sf.RelPath), ".strm")})
+		vs = append(vs, scrapeVideo{Name: vicetkBaseName(path.Base(sf.RelPath))})
 	}
 	return videoNFONames(vs)
 }

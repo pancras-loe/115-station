@@ -161,6 +161,30 @@ func TestApplyDirSyncPerFileFallback(t *testing.T) {
 	}
 }
 
+// 本地 STRM 丢了（用户删了文件 / 磁盘掉了），网盘还在，重新同步要重建。
+// 这种「路径原样重建」必须进 newStrms 交给自动刮削 —— 文件没了往往意味着
+// 整个片目目录也没了，元数据要重写。
+//
+// 锁住一个实测出来的 bug：echo 原来只判「台账里本来就有这个 fid」，
+// 于是路径没变的重建也被当成移动，刮削一次都没跑，日志里连一行都没有
+func TestApplyDirSyncRebuildsDeletedStrmAsNew(t *testing.T) {
+	newTestDB(t, "dirsync_rebuild.db")
+	root := t.TempDir()
+	// 台账还在，本地文件已被删
+	model.DB.Create(&model.SyncedFile{FileID: "f1", PickCode: "pc1", RelPath: "影视/剧集/某剧/Season 01/E01.strm", Kind: "video"})
+	h := &Handler{DB: model.DB}
+
+	r := h.applyDirSync(nil, root, "影视", "影视/剧集/某剧",
+		[]remoteFile{{Fid: "f1", PickCode: "pc1", Name: "E01.mkv", Path: "影视/剧集/某剧/Season 01"}}, nil)
+
+	if r.st.StrmCreated != 1 || !dsExists(root, "影视/剧集/某剧/Season 01/E01.strm") {
+		t.Fatalf("应重建 1 个 STRM：%+v", r.st)
+	}
+	if len(r.newStrms) != 1 || r.newStrms[0] != "影视/剧集/某剧/Season 01/E01.strm" {
+		t.Fatalf("重建的 STRM 要交给自动刮削，实际 newStrms=%v", r.newStrms)
+	}
+}
+
 // 台账里在这个目录下、这次没遍历到的：打开失效检测时标失效，不直接删
 func TestApplyDirSyncMarksUnseen(t *testing.T) {
 	newTestDB(t, "dirsync_orphan.db")

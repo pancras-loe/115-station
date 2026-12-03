@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"115-station/internal/model"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,6 +38,9 @@ type aiRecognizeCfg struct {
 	URL   string // 用户填的地址：可能是 base、带 /v1、或者整条 /v1/chat/completions
 	Key   string // 可空——本地 Ollama / vLLM 通常不校验
 	Model string
+
+	// Provider VICETK：服务商预设（siliconflow / deepseek / openai_compat / 空=自定义）
+	Provider string
 
 	// ConfirmMode AI 判定出来的结果要不要等人工确认（见 aiHoldReason）：
 	// off = 直接入库；auto = 分数低于 MinScore 才等确认；force = 一律等确认
@@ -70,6 +75,7 @@ func loadAIRecognizeCfg() *aiRecognizeCfg {
 		URL         string `json:"url"`
 		Key         string `json:"key"`
 		Model       string `json:"model"`
+		Provider    string `json:"provider"` // VICETK: siliconflow / deepseek / openai_compat / 空
 		ConfirmMode string `json:"confirm_mode"`
 		MinScore    *int   `json:"min_score"` // 指针：区分「没填」（用默认 80）和「填了 0」
 	}
@@ -90,6 +96,7 @@ func loadAIRecognizeCfg() *aiRecognizeCfg {
 		return nil
 	}
 	out := &aiRecognizeCfg{URL: cfg.URL, Key: strings.TrimSpace(cfg.Key), Model: cfg.Model,
+		Provider: strings.TrimSpace(cfg.Provider),
 		ConfirmMode: cfg.ConfirmMode, MinScore: aiDefaultMinScore}
 	switch out.ConfirmMode {
 	case aiConfirmOff, aiConfirmAuto, aiConfirmForce:
@@ -117,6 +124,11 @@ func invalidateAICfgCache() {
 	aiCfgCache.Lock()
 	aiCfgCache.val = nil
 	aiCfgCache.Unlock()
+	// VICETK：AI 配置变了，清掉之前「AI 未配置」记下的空翻译缓存退避。
+	// 否则刚配好 AI，之前失败的角色名还得等 24h 退避过期才重译（见 roletranslate.go）。
+	if model.DB != nil {
+		model.DB.Where("zh_role = ''").Delete(&model.VicetkRoleMeta{})
+	}
 }
 
 // aiVersionSegRe 路径末段是不是版本号（v1 / v1beta / v4 …）
@@ -448,7 +460,17 @@ func aiJSONObject(s string) string {
 
 // ==================== 连通性测试 ====================
 
-// TestAIConnection 测试 AI 增强识别的模型接口
+// vicetkAiTestName / vicetkAiTestSentence 测试样本：刻意选翻译容易出错的
+// 人名与句子——人名是爱尔兰语（音译极容易错），句子塞了多个约定俗成译名的专有名词。
+// vicetkAiTestNameWant / vicetkAiTestSentenceWant 是标准译法，随测试结果一起返回，
+// 前端拿来对照判断模型翻译对不对（人名精确比对，句子因合理变体多只作参照）。
+const vicetkAiTestName = "Saoirse Ronan"
+const vicetkAiTestNameWant = "西尔莎·罗南"
+const vicetkAiTestSentence = "Leonardo DiCaprio starred in Titanic and Inception before finally winning an Oscar for The Revenant."
+const vicetkAiTestSentenceWant = "莱昂纳多·迪卡普里奥曾主演《泰坦尼克号》和《盗梦空间》，最终凭借《荒野猎人》赢得奥斯卡奖。"
+
+// TestAIConnection 测试 AI 增强识别的模型接口：用「翻译人名 + 翻译句子」当测试内容，
+// 既能验连通性，又能直接看出模型的翻译质量。
 // POST /config/test-ai  body: {"url":"...","key":"...","model":"..."}
 func (h *Handler) TestAIConnection(c *gin.Context) {
 	var req struct {
@@ -471,18 +493,169 @@ func (h *Handler) TestAIConnection(c *gin.Context) {
 		req.Key = savedAIKey()
 	}
 	cfg := aiRecognizeCfg{URL: req.URL, Key: strings.TrimSpace(req.Key), Model: strings.TrimSpace(req.Model)}
+	log.Printf("  ➜ [AI测试] 收到连接测试：model=%s url=%s key=%s", cfg.Model, cfg.URL, vicetkKeyPreview(cfg.Key))
+
 	start := time.Now()
-	reply, endpoint, err := aiChatResolve(cfg, []map[string]string{{"role": "user", "content": "hi"}}, 16, 15*time.Second)
+	// 人名 + 句子两条翻译请求并行发：串行实测 11s+（慢模型），并行压到 ~6s
+	type trResult struct {
+		reply    string
+		endpoint string
+		err      error
+	}
+	nameCh, sentenceCh := make(chan trResult, 1), make(chan trResult, 1)
+	go func() {
+		r, ep, err := vicetkTestTranslate(cfg, "把下面这个影视演员名翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestName)
+		nameCh <- trResult{r, ep, err}
+	}()
+	go func() {
+		r, ep, err := vicetkTestTranslate(cfg, "把下面这句英文影视简介翻译成简体中文，只输出翻译结果，不要解释。", vicetkAiTestSentence)
+		sentenceCh <- trResult{r, ep, err}
+	}()
+	nameR, sentenceR := <-nameCh, <-sentenceCh
 	latency := time.Since(start).Milliseconds()
-	// 两条分支都带上实际请求的地址：用户填的是 base，这一行才是真正打出去的 URL
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "endpoint": endpoint, "latency_ms": latency})
+
+	endpoint := nameR.endpoint
+	if endpoint == "" {
+		endpoint = sentenceR.endpoint
+	}
+
+	// 两条任一失败 → 报错（带上真实请求地址）。
+	// 人名成功、句子单独失败（超时/拒翻）时不算整体失败：仍返回人名结果 + 句子标注失败，
+	// 让前端至少展示一半结果，而不是整块空白。
+	if nameR.err != nil {
+		log.Printf("  ➜ [AI测试] ✗ 连接失败：%v", nameR.err)
+		c.JSON(http.StatusOK, gin.H{"ok": false, "error": nameR.err.Error(), "endpoint": nameR.endpoint, "latency_ms": latency})
 		return
 	}
+	log.Printf("  ➜ [AI测试] ✓ 连接成功（%dms）：%s → %s", latency, vicetkAiTestName, strings.TrimSpace(nameR.reply))
+	if sentenceR.err != nil {
+		log.Printf("  ➜ [AI测试] ○ 句子翻译失败（人名已成功）：%v", sentenceR.err)
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"ok":         true,
-		"latency_ms": latency,
-		"endpoint":   endpoint,
-		"reply":      truncateStr(strings.TrimSpace(reply), 60),
+		"ok":              true,
+		"latency_ms":      latency,
+		"endpoint":        endpoint,
+		"name":            vicetkAiTestName,
+		"name_want":       vicetkAiTestNameWant,
+		"name_result":     truncateStr(strings.TrimSpace(nameR.reply), 120),
+		"sentence":        vicetkAiTestSentence,
+		"sentence_want":   vicetkAiTestSentenceWant,
+		"sentence_result": truncateStr(strings.TrimSpace(sentenceR.reply), 200),
 	})
+}
+
+// vicetkKeyPreview 密钥预览（前 6 位 + 长度，不落日志明文）
+func vicetkKeyPreview(k string) string {
+	if k == "" {
+		return "（空）"
+	}
+	if len(k) <= 6 {
+		return "长度" + fmt.Sprint(len(k))
+	}
+	return k[:6] + "…(len " + fmt.Sprint(len(k)) + ")"
+}
+
+// vicetkTestTranslate 发一条翻译请求，返回译文 + 实际请求地址 + 错误
+func vicetkTestTranslate(cfg aiRecognizeCfg, instruction, text string) (string, string, error) {
+	messages := []map[string]string{
+		{"role": "system", "content": "你是影视元数据翻译助手。"},
+		{"role": "user", "content": instruction + "\n\n" + text},
+	}
+	reply, endpoint, err := aiChatResolve(cfg, messages, 256, 20*time.Second)
+	if err != nil {
+		return "", endpoint, err
+	}
+	return reply, endpoint, nil
+}
+
+// ---- VICETK：AI 服务商预设（2026-11-26）----
+
+// aiProviderBases 服务商 → base_url（含 /v1）。openai_compat 走用户自填 URL。
+var aiProviderBases = map[string]string{
+	"siliconflow": "https://api.siliconflow.cn/v1",
+	"deepseek":    "https://api.deepseek.com/v1",
+}
+
+// aiProviderBase 按服务商给 base_url（openai_compat / 空 = 用自填 url）
+func aiProviderBase(provider, fallbackURL string) string {
+	if b, ok := aiProviderBases[strings.TrimSpace(provider)]; ok {
+		return b
+	}
+	return strings.TrimSpace(fallbackURL)
+}
+
+// aiModelsEndpoint base_url → /models 端点（OpenAI 协议，各家兼容）
+func aiModelsEndpoint(base string) string {
+	u := aiParseBase(base)
+	if u == nil {
+		return ""
+	}
+	if !strings.HasSuffix(u.Path, "/models") {
+		u.Path += "/models"
+	}
+	return u.String()
+}
+
+// ListAIModels POST /config/ai/models：按服务商 + KEY 拉模型名列表（前端下拉选择）。
+// 返回 { models: ["..."] }；openai_compat / 未选服务商时用自填 url。
+func (h *Handler) ListAIModels(c *gin.Context) {
+	var req struct {
+		Provider string `json:"provider"`
+		Key      string `json:"key"`
+		URL      string `json:"url"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if strings.TrimSpace(req.Key) == settingMask {
+		req.Key = savedAIKey() // 密钥没改（还是掩码）时回填已存密钥
+	}
+	base := aiProviderBase(req.Provider, req.URL)
+	endpoint := aiModelsEndpoint(base)
+	if endpoint == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请先选择服务商或填写 API 地址"})
+		return
+	}
+	log.Printf("  ➜ [AI模型] 拉取模型列表：provider=%s endpoint=%s key=%s", req.Provider, endpoint, vicetkKeyPreview(req.Key))
+	client := &http.Client{Timeout: 20 * time.Second}
+	if pu := getProxyURL(); pu != "" {
+		if p, err := parseProxyURL(pu); err == nil {
+			client.Transport = &http.Transport{Proxy: p}
+		}
+	}
+	r, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "构造请求失败：" + err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Key) != "" {
+		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.Key))
+	}
+	resp, err := client.Do(r)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "拉取模型列表失败：" + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("  ➜ [AI模型] ✗ 拉取失败（HTTP %d）：%.160s", resp.StatusCode, body)
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("拉取模型列表失败（HTTP %d）：%.200s", resp.StatusCode, body)})
+		return
+	}
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "模型列表响应不是预期格式：" + err.Error()})
+		return
+	}
+	models := make([]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		if m.ID != "" {
+			models = append(models, m.ID)
+		}
+	}
+	log.Printf("  ➜ [AI模型] ✓ 拉到 %d 个模型", len(models))
+	c.JSON(http.StatusOK, gin.H{"models": models})
 }

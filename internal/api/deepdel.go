@@ -25,16 +25,26 @@ import (
 const (
 	deepDelChunk    = 100
 	deepDelKeepDays = 180
+
+	// 删除来源标记，写进 DeepDeleteRecord.Reason
+	reasonEmbyWebhook = "emby_webhook" // Emby 推来的删除事件（受 pan_source 开关管）
+	reasonManualRec   = "manual_record" // 整理记录上点「深度删除」（明确的销毁意图，连网盘一起删）
 )
 
 type deepDelCfg struct {
 	Enabled      bool  `json:"enabled"`
 	PrunePanDirs *bool `json:"prune_pan_dirs"`
 	Notify       *bool `json:"notify"`
+	// PanSource 是否连 115 网盘源文件一起删。默认 false，与上面两个开关相反：
+	// 在 Emby 里点删除，九成是「不想在媒体库里看到」，不等于要销毁网盘上的原始视频。
+	// 只清本地时会给每个删掉的路径留墓碑（deepdel_tomb.go），否则下一次全量同步
+	// 照网盘清单把 STRM 生成回来，删除等于白做。
+	PanSource *bool `json:"pan_source"`
 }
 
 func (c deepDelCfg) prunePanDirs() bool { return c.PrunePanDirs == nil || *c.PrunePanDirs }
 func (c deepDelCfg) notify() bool       { return c.Notify == nil || *c.Notify }
+func (c deepDelCfg) panSource() bool    { return c.PanSource != nil && *c.PanSource }
 func (h *Handler) loadDeepDelCfg() deepDelCfg {
 	var cfg deepDelCfg
 	_ = json.Unmarshal([]byte(h.getSettingValue("deepdel")), &cfg)
@@ -83,6 +93,15 @@ type deepDelResult struct {
 	Title   string
 }
 
+// deepDelLocalOnly 这次删除是不是只清本地（不动 115 源文件）。
+//
+// 只管 Emby 事件这一种来源。整理记录上点「深度删除」是明确的销毁意图
+// （清冗余、洗版旧目录），那条路始终连网盘一起删，不受 pan_source 开关影响 ——
+// 否则用户点了「深度删除」却发现网盘上文件还在，行为与按钮名不符。
+func (h *Handler) deepDelLocalOnly(reason string) bool {
+	return reason == reasonEmbyWebhook && !h.loadDeepDelCfg().panSource()
+}
+
 // runDeepDelete 执行深度删除：删网盘源文件 → 清本地产物与台账 → 清网盘空目录 → 留痕 → 通知。
 //
 // 顺序不能换。先删网盘、后清台账：反过来先清台账的话，网盘删除一旦失败，
@@ -90,6 +109,12 @@ type deepDelResult struct {
 func (h *Handler) runDeepDelete(rows []model.SyncedFile, reason string) (deepDelResult, error) {
 	cfg := h.loadDeepDelCfg()
 	res := deepDelResult{}
+	// Emby 删除事件且开关关着 → 只清本地，网盘源文件一个不动（见 deepdel_tomb.go）。
+	// 这个判断放在最前面 —— 账号拆分、网盘缺件补收、空目录清理全是为「删网盘」服务的，
+	// 只清本地时一件都用不上，提前返回省掉全部 115 请求
+	if h.deepDelLocalOnly(reason) {
+		return h.runLocalMirrorDelete(rows, reason)
+	}
 	// 深删按账号（MULTI-ACCOUNT-V2-PLAN.md §10.1）：别的账号的文件交给它自己的通道删，这一批只删一个账号的
 	if acct, mixed := deepDelAccountOf(rows); mixed {
 		var rest []model.SyncedFile
@@ -169,7 +194,7 @@ func (h *Handler) runDeepDelete(rows []model.SyncedFile, reason string) (deepDel
 		res.Title, res.Fids, res.Videos, res.Assets, res.PanDirs)
 	h.noteDeepDelete(reason, res, rels, fids, "done", "")
 	// Emby 事件触发的结果并进那次的「Emby 删除」消息（embydelnotify.go），这里只报别的入口
-	if cfg.notify() && reason != "emby_webhook" {
+	if cfg.notify() && reason != reasonEmbyWebhook {
 		go NotifyMessage(kindDelete, "🗑️ 深度删除", fmt.Sprintf(
 			"%s\n已删除网盘源文件 %d 个（视频 %d / 附属 %d）\n文件在 115 回收站里，可还原",
 			res.Title, res.Fids, res.Videos, res.Assets))
@@ -720,7 +745,7 @@ func (h *Handler) deepDeleteRecord(rec model.OrganizeRecord) (string, error) {
 		_, err := deepDelRowsOrErr(h.DB, rec)
 		return "", err
 	}
-	res, err := h.runDeepDelete(rows, "manual_record")
+	res, err := h.runDeepDelete(rows, reasonManualRec)
 	if err != nil {
 		return "", err
 	}
@@ -789,6 +814,12 @@ func (h *Handler) ListDeepDeleteRecords(c *gin.Context) {
 
 	layout := loadLibCategoryLayout()
 	root := localMediaRoot()
+	// 一次读全墓碑，给每条记录标「能不能恢复」：有墓碑 = 网盘源文件还在，清掉牌子就能同步回来；
+	// 没有墓碑 = 当时走的是「连网盘一起删」，源文件已经进回收站，页面上不该给恢复按钮
+	var tombs []model.DeepDeleteTombstone
+	if err := h.DB.Select("id", "rel_path").Find(&tombs).Error; err != nil {
+		tombs = nil
+	}
 	items := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
 		var rels []string
@@ -800,6 +831,12 @@ func (h *Handler) ListDeepDeleteRecords(c *gin.Context) {
 			"rel_paths":  rels,
 			"created_at": r.CreatedAt.Format("2006-01-02 15:04:05"),
 			"episodes":   deepDelEpisodeLabel(rels),
+		}
+		if r.Status == "done" {
+			if n := len(tombstoneMatchIDs(tombs, rels)); n > 0 {
+				it["restorable"] = true
+				it["tomb_cnt"] = n
+			}
 		}
 		if len(rels) > 0 {
 			if key, _, _, mt, ok := layout.titleOf(rels[0]); ok {
