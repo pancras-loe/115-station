@@ -97,6 +97,93 @@ func TestTGForwardedMagnet(t *testing.T) {
 	}
 }
 
+// 从频道转发来的 115 分享卡片（2026-11-30 现场，115影视资源分享频道）：
+// 带封面图，caption 里只写「🔗 链接: 点击跳转」，真正的 115 链接藏在 caption_entities（text_link）或内联按钮里。
+func TestTGForwardedHiddenLinks(t *testing.T) {
+	const share = "https://115cdn.com/s/sw3abc12345?password=a1b2"
+	prefix := "📺 两京十五日 (2026) S01E12 ✨ 4K WEB-DL DDP 5 1\n\n💾 大小: 1.92 GB\n🔗 链接: "
+	anchor := "点击跳转"
+	caption := prefix + anchor + "\n\n🕵️ 投稿人: 热心好友"
+	utf16Len := func(s string) int {
+		n := 0
+		for _, r := range s {
+			if r > 0xFFFF {
+				n += 2
+			} else {
+				n++
+			}
+		}
+		return n
+	}
+
+	var u tgUpdate
+	raw, _ := json.Marshal(map[string]any{"update_id": 2, "message": map[string]any{
+		"message_id": 8,
+		"chat":       map[string]any{"id": 42, "type": "private"},
+		"caption":    caption,
+		"caption_entities": []map[string]any{
+			{"type": "text_link", "offset": utf16Len(prefix), "length": utf16Len(anchor), "url": share},
+		},
+		"reply_markup": map[string]any{
+			"inline_keyboard": [][]map[string]any{
+				{{"text": "🎬 进入频道", "url": "https://t.me/somechannel"}},
+				{{"text": "☁️ 一键转存", "url": share}},
+			},
+		},
+	}})
+	if err := json.Unmarshal(raw, &u); err != nil {
+		t.Fatal(err)
+	}
+	body := u.Message.body()
+	cmd, arg := tgCommand(body)
+	if cmd != "download" {
+		t.Fatalf("带 text_link 的转发消息解析成 %q，body=%q", cmd, body)
+	}
+	got := botDownloadLinks(arg)
+	if len(got) != 1 || got[0].kind != "share" || got[0].url != share || got[0].code != "a1b2" {
+		t.Fatalf("链接提取异常: %+v", got)
+	}
+
+	// 多条 text_link 各自带提取码：按 UTF-16 位置插在锚文本后面，提取码不能串行
+	t1 := "📺 第一季：点击跳转 提取码：1111\n"
+	t2 := "📺 第二季：点击跳转 提取码：2222"
+	multi := t1 + t2
+	msgMulti := &tgMessage{
+		Text: multi,
+		Entities: []tgEntity{
+			{Type: "text_link", Offset: utf16Len("📺 第一季："), Length: utf16Len("点击跳转"), URL: "https://115.com/s/sw1111"},
+			{Type: "text_link", Offset: utf16Len(t1 + "📺 第二季："), Length: utf16Len("点击跳转"), URL: "https://115.com/s/sw2222"},
+		},
+	}
+	gotMulti := botDownloadLinks(msgMulti.body())
+	if len(gotMulti) != 2 || gotMulti[0].code != "1111" || gotMulti[1].code != "2222" {
+		t.Fatalf("多条 text_link 提取码错乱: %+v, body=%q", gotMulti, msgMulti.body())
+	}
+
+	// 链接只在内联按钮里（无 caption_entities，甚至无文字）也能识别
+	msgBtnOnly := &tgMessage{
+		ReplyMarkup: &tgReplyMarkup{
+			InlineKeyboard: [][]tgInlineButton{
+				{{Text: "进入频道", URL: "https://t.me/somechannel"}},
+				{{Text: "一键转存", URL: share}},
+			},
+		},
+	}
+	if cmd, arg := tgCommand(msgBtnOnly.body()); cmd != "download" || len(botDownloadLinks(arg)) != 1 {
+		t.Fatalf("仅内联按钮的 115 链接未识别: cmd=%q body=%q", cmd, msgBtnOnly.body())
+	}
+
+	// 只有频道/广告类普通 http 按钮或超链接不能误判成离线下载
+	msgAdOnly := &tgMessage{
+		ReplyMarkup: &tgReplyMarkup{
+			InlineKeyboard: [][]tgInlineButton{{{Text: "进入频道", URL: "https://t.me/somechannel"}}},
+		},
+	}
+	if cmd, _ := tgCommand(msgAdOnly.body()); cmd == "download" {
+		t.Fatalf("不应把普通频道按钮误判为下载: %q", msgAdOnly.body())
+	}
+}
+
 func TestTGReplySplitsWithoutChangingTarget(t *testing.T) {
 	var texts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
