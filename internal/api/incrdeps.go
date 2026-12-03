@@ -45,6 +45,15 @@ type incrDeps interface {
 	// recycledParent 被删目录原来的父目录 id，从回收站列表里认（见 recyclebin115.go）。
 	// 缓存里没记过这个目录、事件的父目录又用不上时才调；认不准返回 ""
 	recycledParent(dirID, name string, at int64) string
+	// dirChildCid 在 cid 下按名字找子目录，返回 (cid, 是否真的列过且没有, error)。
+	//
+	// 只用于「三条定位路全落空」之后的最后一道反向确认（incrdeldir.go）：
+	// 按名在台账里找到一部剧之后，问一句 115「这条路径还在不在」——
+	// 还在就说明删的是工作区里同名的旧目录，不能动本地。
+	//
+	// found=false 必须是「父目录列成功了、里面确实没有」，查不了要走 error：
+	// 把「读不出来」当成「已经删了」，正好是 2026-10-17 误删三部片的判据
+	dirChildCid(cid, name string) (cid2 string, found bool, err error)
 
 	// ---- 配置 ----
 	setting(key string) string
@@ -201,6 +210,23 @@ func (d *realIncrDeps) dirGone(fileID string) string {
 	return abs
 }
 
+// dirChildCid 按名找子目录，供 incrdeldir.go 的删除反向确认使用。
+//
+// 三个返回值的分工是这个「确认」能不能成立的关键：
+// found=false 只能表示**真的把父目录列了一遍、里面没有这个名字**；
+// 列不出来（没有句柄、115 读失败、风控）必须走 err，绝不能退化成 found=false ——
+// 那等于把「查不到」当成「已经删了」，正好是 2026-10-17 误删三部片的判据。
+func (d *realIncrDeps) dirChildCid(cid, name string) (string, bool, error) {
+	if d.ops == nil || cid == "" || name == "" {
+		return "", false, fmt.Errorf("没有可用的目录句柄（cid=%q）", cid)
+	}
+	c, err := findChildDirCid(d.ops, cid, name)
+	if err != nil {
+		return "", false, err
+	}
+	return c, c != "", nil
+}
+
 // selfGoneAbs 本站自己删的目录：缓存在删的时候已经清掉了，从 selfdirs.go 的备忘里认。
 // 只有父目录 + 名字时按父目录解析一次（多半是转存文件夹，解析结果会进缓存）
 func selfGoneAbs(fileID string, absPath func(cid string) string) string {
@@ -267,7 +293,7 @@ func (d *realIncrDeps) applyResults(videos, assets []remoteFile, localPath, doma
 			assets[i].Acct = d.acct
 		}
 	}
-	return applySyncResults(d.h.DB, d.ops, videos, assets, localPath, domain, format, keepExt, skipExist, dirLabel)
+	return applySyncResults(d.h.DB, d.ops, videos, assets, localPath, domain, format, keepExt, skipExist, dirLabel, buildTombstoneSet(d.h.DB))
 }
 
 func (d *realIncrDeps) notifyRefresh(base string) { d.h.notifyEmbyRefresh(base) }

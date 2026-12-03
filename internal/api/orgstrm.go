@@ -251,7 +251,7 @@ func (s *orgSink) commit(ops *pan115Ops, media *TmdbMedia, rootRel, mediaRel str
 			vlog("[整理]     · 落盘 → %s", filepath.Join(s.localRoot, filepath.FromSlash(f.Path), f.Name))
 		}
 	}
-	st := applySyncResults(model.DB, ops, vs, as, s.localRoot, s.domain, s.format, s.keepExt, s.skipExist, rootRel)
+	st := applySyncResults(model.DB, ops, vs, as, s.localRoot, s.domain, s.format, s.keepExt, s.skipExist, rootRel, tombstoneSet{})
 	sc, dl := st.StrmCreated+st.StrmExisting, st.AssetsDownloaded
 	if st.AssetsFailed > 0 {
 		log.Printf("[整理] ○ %s：%d 个附属文件下载失败（增量同步下轮会重试）", rootRel, st.AssetsFailed)
