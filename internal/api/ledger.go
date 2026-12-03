@@ -2,8 +2,12 @@ package api
 
 import (
 	"115-station/internal/model"
+	"encoding/xml"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -397,7 +401,92 @@ func scanLedgerTitles() map[string]*ledgerTitleEntry {
 	layout := loadLibCategoryLayout()
 	var sfs []model.SyncedFile
 	model.DB.Where("kind = ?", "video").Find(&sfs)
-	return aggregateLedgerTitles(layout, sfs)
+	out := aggregateLedgerTitles(layout, sfs)
+	nfoFillMissingTmdbIDs(layout, out)
+	return out
+}
+
+// nfoFillMissingTmdbIDs 目录名里没有 TMDB 编号的片目，从片目目录里已刮削的 NFO 回读编号
+// （tvshow.nfo / movie.nfo / <视频名>.nfo 的 <uniqueid type="tmdb"> 或 <tmdbid>）。
+//
+// 用户手动建目录（「剧名(年份).S01」）时目录名不带编号，海报墙卡片永远挂「无编号」徽章、
+// 刮削只能按片名猜（同名就停在待确认）。而刮削成功后 NFO 一定写了编号——
+// 不回读的话，刮得再对卡片还是「无编号」，重新刮一遍也照样。
+//
+// 只读一次目录、每个片目最多读一个 NFO；读不出（没刮过/文件损坏）就维持 0，不猜
+func nfoFillMissingTmdbIDs(layout libCategoryLayout, out map[string]*ledgerTitleEntry) {
+	root := localMediaRoot()
+	if root == "" {
+		return
+	}
+	for _, e := range out {
+		if e.TmdbID > 0 {
+			continue
+		}
+		dir := filepath.Join(root, filepath.FromSlash(e.dirKey()))
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		// 片目级 NFO 优先（tvshow.nfo / movie.nfo），否则取第一个 .nfo（多部同目录的平铺片目不在这里处理）
+		nfoName := ""
+		for _, d := range ents {
+			if d.IsDir() {
+				continue
+			}
+			n := strings.ToLower(d.Name())
+			if n == "tvshow.nfo" || n == "movie.nfo" {
+				nfoName = d.Name()
+				break
+			}
+			if nfoName == "" && strings.HasSuffix(n, ".nfo") {
+				nfoName = d.Name()
+			}
+		}
+		if nfoName == "" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, nfoName))
+		if err != nil {
+			continue
+		}
+		if id := nfoTmdbID(b); id > 0 {
+			e.TmdbID = id
+		}
+	}
+}
+
+// nfoTmdbID NFO XML 里的 TMDB 编号：<uniqueid type="tmdb">297253</uniqueid> 或 <tmdbid>297253</tmdbid>
+// （复用 scrape.go 的 nfoUniqueID）
+func nfoTmdbID(b []byte) int {
+	var d struct {
+		XMLName xml.Name      `xml:"movie"`
+		IDs     []nfoUniqueID `xml:"uniqueid"`
+		TmdbID  string        `xml:"tmdbid"`
+	}
+	// tvshow.nfo 的根是 tvshow：解码失败时退回不挑根名的宽松结构
+	if xml.Unmarshal(b, &d) != nil || d.XMLName.Local != "movie" {
+		var t struct {
+			XMLName xml.Name      `xml:"tvshow"`
+			IDs     []nfoUniqueID `xml:"uniqueid"`
+			TmdbID  string        `xml:"tmdbid"`
+		}
+		if xml.Unmarshal(b, &t) != nil || t.XMLName.Local != "tvshow" {
+			return 0 // 读不懂的不猜
+		}
+		d.IDs, d.TmdbID = t.IDs, t.TmdbID
+	}
+	for _, u := range d.IDs {
+		if strings.EqualFold(strings.TrimSpace(u.Type), "tmdb") {
+			if n, err := strconv.Atoi(strings.TrimSpace(u.Value)); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(d.TmdbID)); err == nil && n > 0 {
+		return n
+	}
+	return 0
 }
 
 // aggregateLedgerTitles 台账视频行按片目聚合（分享 STRM 进海报墙也走它，sharestrmposter.go）
@@ -477,6 +566,9 @@ var (
 	reTitleDirYear    = regexp.MustCompile(`(?:19|20)\d{2}`)
 	reTitleDirLetter  = regexp.MustCompile(`^[A-Z\d]-`)
 	reTitleDirSepRuns = regexp.MustCompile(`([-. _])[-. _]+`)
+	// 目录名尾巴上的季标记：S01 / S01E05 / Season 1 / 第2季（parseTitleDir 摘掉它，
+	// 片名不带这些尾巴；内部不捕获分组，FindStringSubmatchIndex 只用整体位置）
+	reTitleSeasonTail = regexp.MustCompile(`(?i)[s]\d{1,4}(?:[e]\d{1,4})?$|(?:season[ ._-]?\d{1,4})$|(?:第\s*\d{1,4}\s*季)$`)
 )
 
 // titleDirYearAt 最右侧一个「前后是分隔符或括号」的四位年份的位置，没有返回 -1。
@@ -500,6 +592,7 @@ func titleDirYearAt(s string) (int, int) {
 //	"流浪地球.2019.{tmdbid=535167}"  → (流浪地球, 2019, 535167)   默认重命名模板
 //	"流浪地球 (2019) [tmdbid=535167]" → (流浪地球, 2019, 535167)   Emby 风格
 //	"Z-重器-2026-[tmdb=291856]"       → (重器, 2026, 291856)       首字母分组的老模板
+//	"伟大的长征(2026).S01"            → (伟大的长征, 2026, 0)      用户按「剧名.Sxx」手动建的目录
 //
 // 编号标签交给识别环节同一个 takeTags 摘（[tmdbid=…] / [tmdb=…] / {tmdb-…} / {[tmdbid=…;type=tv]} 都认）。
 // 此前只认 [tmdb=…]，而默认模板渲染出来的是 {tmdbid=…}：用默认模板的库，
@@ -519,6 +612,16 @@ func parseTitleDir(dir string) (title, year string, tmdb int) {
 			}
 		}
 		rest = before + after
+	}
+	// 尾巴上的季标记（剧名.S01 / 剧 S01 / 剧 - S01E05 这种用户手建的单季目录）：
+	// 片名是「伟大的长征」，不是「伟大的长征.S01」。只摘尾部（名字本身含 S1 的
+	// 「S.W.A.T.S03」摘完剩 S.W.A.T，同样是对的）；前面要有分隔符才摘，
+	// 「S02E」这种纯季号名不会被误伤。季号顺便不认 —— 卡片年份跟 TMDB/文件名走
+	if m := reTitleSeasonTail.FindStringSubmatchIndex(rest); m != nil && m[0] > 0 {
+		sep := rest[m[0]-1]
+		if strings.ContainsRune("- ._", rune(sep)) {
+			rest = rest[:m[0]]
+		}
 	}
 	title = reTitleDirSepRuns.ReplaceAllString(rest, "$1") // 摘掉年份留下的 ".." / "--"
 	title = reTitleDirLetter.ReplaceAllString(title, "")
