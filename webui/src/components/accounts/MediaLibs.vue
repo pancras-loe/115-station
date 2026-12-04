@@ -254,6 +254,9 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <FolderInput :size="12" /><span>{{ l.organize ? l.staging_path || `cid ${l.staging_cid}` : '没设转存' }}</span>
             </li>
             <li><FolderTree :size="12" /><span>{{ l.scheme_id ? l.scheme_name : '不分类' }}</span></li>
+            <li :class="{ ok: l.sync_mode === 'dual' }" :title="l.sync_mode === 'dual' ? `网盘+挂载双库：播放走 Strm 302，媒体信息走挂载探测（${l.mount_root}）` : '网盘>Strm库：传统 302，媒体信息与播放都走网盘直连'">
+              <HardDrive :size="12" /><span>{{ l.sync_mode === 'dual' ? (l.mount_ok ? '双库·挂载就绪' : '双库·挂载不可读') : '网盘>Strm' }}</span>
+            </li>
             <li><ImageDown :size="12" /><span>{{ SCRAPE_TEXT[l.scrape] || l.scrape }}</span></li>
             <li :class="{ ok: l.upload }" :title="l.upload ? '本地新产生的 NFO / 图片回传 115' : '只写本地，不往网盘写'">
               <Upload :size="12" /><span>{{ l.upload ? '回传 115' : '不回传' }}</span>
@@ -304,6 +307,8 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
             <dd>{{ l.scheme_id ? l.scheme_name : '不分类（片目直接放在库目录下）' }}</dd>
             <dt><ImageDown :size="13" />刮削</dt>
             <dd>{{ SCRAPE_TEXT[l.scrape] || l.scrape }}</dd>
+            <dt>同步模式</dt>
+            <dd>{{ l.sync_mode === 'dual' ? (l.mount_ok ? '双库·挂载就绪' : '双库·挂载不可读') : '网盘>Strm' }}</dd>
             <dt><Upload :size="13" />上传</dt>
             <dd>
               <span v-if="l.upload">本地新产生的 NFO / 图片回传 115</span>

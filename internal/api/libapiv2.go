@@ -42,6 +42,9 @@ type mediaLibView struct {
 	Depth       int    `json:"depth"`
 	Scrape      string `json:"scrape"`
 	Upload      bool   `json:"upload"` // 本地新产生的 NFO / 图片回传 115（libupload.go）
+	SyncMode    string `json:"sync_mode"`             // strm302 | dual（dual=网盘+挂载双源）
+	MountRoot   string `json:"mount_root"`            // dual 用：挂载根（绝对路径）
+	MountOK     bool   `json:"mount_ok"`              // dual 且挂载可读
 	// LocalLocked 台账里已经有这个库的内容：本地目录不能再改（改了旧 STRM 没人管、Emby 条目全换）
 	LocalLocked bool         `json:"local_locked"`
 	LastSync    *libSyncStat `json:"last_sync,omitempty"`
@@ -138,6 +141,7 @@ func (h *Handler) mediaLibsNow() mediaLibsView {
 		mv := mediaLibView{ID: l.ID, Name: l.Name, Account: l.Account, AccountName: acctName[l.Account], Cid: l.Cid, Path: l.Path,
 			Local: l.Local, LocalAbs: root + "/" + normLibLocal(local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,
 			SchemeID: l.SchemeID, SchemeName: schemeName(l.SchemeID), Depth: l.Depth, Scrape: l.Scrape, Upload: l.Upload,
+			SyncMode: libSyncMode(&l), MountRoot: l.MountRoot, MountOK: mountReadable(&l),
 			LocalLocked: ledgerHasLib(l.Local), Organize: l.StagingCid != ""}
 		if mv.AccountName == "" {
 			mv.AccountName = fmt.Sprintf("已删除的账号 %d", l.Account)
@@ -207,6 +211,8 @@ type mediaLibReq struct {
 	Scrape      string `json:"scrape"`
 	// Upload 不带 = 不改（批量添加与老页面不发这个字段，别把开着的关掉）
 	Upload *bool `json:"upload"`
+	SyncMode *string `json:"sync_mode"` // strm302 | dual；不带 = 不改
+	MountRoot *string `json:"mount_root"` // dual 挂载根；不带 = 不改
 	// Kind VICETK 库类型：strm（默认，302 直链）/ local（本地影视库，视频在本地磁盘；vicetklocal.go）
 	Kind string `json:"kind"`
 }
@@ -222,6 +228,12 @@ func (r mediaLibReq) applyTo(l *model.Library) {
 	l.SchemeID, l.Depth, l.Scrape = r.SchemeID, r.Depth, strings.TrimSpace(r.Scrape)
 	if r.Upload != nil {
 		l.Upload = *r.Upload
+	}
+	if r.SyncMode != nil {
+		l.SyncMode = normalizeSyncMode(*r.SyncMode)
+	}
+	if r.MountRoot != nil {
+		l.MountRoot = strings.TrimSpace(*r.MountRoot)
 	}
 	if l.SchemeID != 0 {
 		l.Depth = 0 // 有分类方案时片目层级按方案认
@@ -270,6 +282,10 @@ func checkMediaLibChange(old *model.Library, next model.Library, accounts []acct
 	}
 	if old != nil && (old.Account != next.Account) && ledgerHasLib(old.Local) {
 		return fmt.Errorf("媒体库「%s」已经有同步的内容了，不能换账号：删掉这个库再新建一个", old.Name)
+	}
+	// VICETK: 同步模式校验（2026-12-05）——dual 必须给可读的挂载根
+	if err := ValidateSyncModeReq(next.SyncMode, next.MountRoot); err != nil {
+		return err
 	}
 	return nil
 }

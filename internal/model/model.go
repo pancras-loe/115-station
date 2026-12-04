@@ -830,6 +830,14 @@ type Library struct {
 	// local = 本地影视库（视频文件就在本地磁盘/内网存储，不走 302）。
 	// 空 = 按 strm 处理（老数据兼容）。刮削/翻译对两种库都生效（vicetklocal.go）
 	Kind string `json:"kind" gorm:"size:16;default:strm"`
+	// SyncMode 探测/媒体信息获取模式（2026-12-05）：
+	//   strm302 = 传统 302（探测走网盘直链，默认；空同 strm302 老数据兼容）
+	//   dual    = 网盘+挂载双源（播放走 strm 302 直链；媒体信息由 VICETK 对挂载内
+	//             同名真实文件 ffprobe 后经 Link 插件直写，见 vicetkprobe.go）
+	SyncMode string `json:"sync_mode" gorm:"size:16;default:strm302"`
+	// MountRoot 双库模式用：挂载根（如 /mnt/cloudnas），库内相对路径与网盘树一致；
+	// 空 = 未配置挂载（dual 模式下回退 strm302 行为）
+	MountRoot string `json:"mount_root" gorm:"size:500"`
 	// StagingCid 转存/待整理文件夹（和网盘目录同一个账号）；空 = 只同步不整理
 	StagingCid  string `json:"staging_cid" gorm:"size:64"`
 	StagingPath string `json:"staging_path" gorm:"size:1000"`

@@ -45,7 +45,7 @@ const dirInput = ref<InstanceType<typeof Cid115Input> | null>(null)
 const stagingInput = ref<InstanceType<typeof Cid115Input> | null>(null)
 
 function blank(): MediaLibReq {
-  return { name: '', account: 0, cid: '', path: '', local: '', staging_cid: '', staging_path: '', scheme_id: 0, depth: 1, scrape: 'manual', upload: false }
+  return { name: '', account: 0, cid: '', path: '', local: '', staging_cid: '', staging_path: '', scheme_id: 0, depth: 1, scrape: 'manual', upload: false, sync_mode: 'strm302', mount_root: '' }
 }
 
 watch(show, (v) => {
@@ -68,6 +68,8 @@ watch(show, (v) => {
         depth: l.depth || 1,
         scrape: l.scrape || 'manual',
         upload: !!l.upload,
+        sync_mode: l.sync_mode || 'strm302',
+        mount_root: l.mount_root || '',
       }
     : { ...blank(), scheme_id: props.view.schemes[0]?.id ?? 0 }
   dir.value = { cid: form.value.cid, path: form.value.path || form.value.cid }
@@ -81,6 +83,10 @@ const accountOpts = computed(() => props.view.accounts.map((a) => ({ label: a.ma
 const showAccount = computed(() => props.view.accounts.length > 1 || form.value.account !== 0)
 // VICETK: 二级分类选择已从表单移除（schemeOpts 不再需要），保留 form.scheme_id 的
 // 读写以兼容已有库的编辑回显——保存时沿用原值，不丢配置
+const SYNC_MODE_OPTS = [
+  { label: '网盘>Strm库（传统 302）', value: 'strm302' },
+  { label: '网盘+挂载双库', value: 'dual' },
+]
 const SCRAPE_OPTS = [
   { label: '自动刮新片', value: 'auto' },
   { label: '只手动刮', value: 'manual' },
@@ -272,6 +278,20 @@ async function scanAutoPreview() {
           : '同步这个目录生成 STRM；本站整理的片也放进这里。和别的库不能互相包含。'"
       >
         <Cid115Input :key="`dir-${form.account}`" ref="dirInput" v-model="dir" :account="form.account || undefined" :placeholder="autoMode ? '如 /ESrtm（媒体根目录）' : '如 /影视/电影'" />
+      </FieldRow>
+
+      <FieldRow label="同步模式" required tip="网盘>Strm库：传统 302，媒体信息与播放都走网盘直连。网盘+挂载双库：播放走 Strm 302 直链，媒体信息由挂载目录快速探测（需 CD2/rclone 挂载）。">
+        <HSegmented v-model="form.sync_mode" :options="SYNC_MODE_OPTS" aria-label="同步模式" />
+      </FieldRow>
+
+      <FieldRow
+        v-if="form.sync_mode === 'dual'"
+        label="挂载库根目录"
+        required
+        :hint="view.media_root && form.mount_root ? (form.mount_root.startsWith('/') ? '' : '建议绝对路径') : 'CD2/rclone 把网盘挂到本机的只读目录'"
+        tip="挂载目录须与网盘媒体库为同一目录树的镜像（如 CD2 挂 /CloudNAS 后填 /CloudNAS/ESrtm）。探测读挂载内同名视频文件（.strm 基名一致）。"
+      >
+        <HInput v-model="form.mount_root" placeholder="如 /mnt/cloudnas/115open/ESrtm" :input-attrs="{ 'aria-label': '挂载库根目录' }" />
       </FieldRow>
 
       <template v-if="!autoMode">

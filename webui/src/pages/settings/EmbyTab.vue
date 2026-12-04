@@ -57,7 +57,6 @@ const serverName = computed(() =>
 
 const banner = ref<BannerState | null>(null)
 const testing = ref(false)
-const pathProbe = ref('')
 const embyMediaRoot = ref('')
 /** 映射本地这一侧，空 = 跟随本地媒体根（后端 embyPathRoots 同口径） */
 const localPath = ref('')
@@ -154,58 +153,6 @@ async function detectEmbyRoot() {
 
 // VICETK: 路径映射简化 —— 「从 Emby 读取」直取媒体库路径列表，点选填入；
 // 「选本地目录」打开媒体根下的目录树点选。替代原来的推算/跟随/改本地一侧流程。
-const embyLibs = ref<{ name: string; locations: string[] }[]>([])
-const embyLibsOpen = ref(false)
-const embyLibsLoading = ref(false)
-async function loadEmbyLibs() {
-  embyLibsLoading.value = true
-  try {
-    const d = await localApi.vicetkEmbyLibPaths()
-    if (!d.configured || d.error) {
-      detectNote.value = d.error || '先填好 Emby 服务器地址与 API 密钥并保存'
-      return
-    }
-    embyLibs.value = d.libraries ?? []
-    embyLibsOpen.value = true
-    detectNote.value = ''
-  } catch (e: any) {
-    detectNote.value = e?.message ?? '读取 Emby 媒体库失败'
-  } finally {
-    embyLibsLoading.value = false
-  }
-}
-function pickEmbyLibPath(loc: string) {
-  const norm2 = (p: string) => p.trim().replace(/\\/g, '/').replace(/(.)\/+$/, '$1')
-  embyMediaRoot.value = norm2(loc)
-  embyLibsOpen.value = false
-  detectNote.value = `已选 Emby 媒体库路径 ${embyMediaRoot.value}，确认无误后点「保存」`
-}
-
-// 本地目录树选择器
-const localTree = ref<{ name: string; path: string; empty: boolean }[]>([])
-const localTreeSub = ref('')
-const localTreeOpen = ref(false)
-const localTreeLoading = ref(false)
-async function openLocalTree(sub = '') {
-  localTreeLoading.value = true
-  localTreeSub.value = sub
-  try {
-    const d = await localApi.vicetkLocalPaths(sub || undefined)
-    localTree.value = d.dirs
-    localTreeOpen.value = true
-  } catch (e: any) {
-    detectNote.value = e?.message ?? '读不了本地目录'
-  } finally {
-    localTreeLoading.value = false
-  }
-}
-function pickLocalDir() {
-  localPath.value = localTreeSub.value
-    ? `${mediaRoot.value}/${localTreeSub.value}`
-    : mediaRoot.value
-  localCustom.value = true
-  localTreeOpen.value = false
-}
 
 // 从对账弹窗跳过来时带着推算值（?emby_root= &emby_local=）：等配置读完再填，否则会被读回来的旧值盖掉
 watch(
@@ -296,15 +243,6 @@ async function testConnection() {
 }
 
 /** 本地路径 → Emby 路径。规则是「本地前缀#Emby前缀」，仅前缀匹配时替换 */
-const pathResult = computed(() => {
-  const input = pathProbe.value
-  if (!input) return ''
-  let out = input
-  const src = localSide.value
-  const dst = embyMediaRoot.value.trim().replace(/\/+$/, '')
-  if (src && dst && (input === src || input.startsWith(src + '/'))) out = dst + input.slice(src.length)
-  return model.value.style === 'windows' ? out.replace(/\//g, '\\') : out
-})
 
 // ---- Emby Webhook 接收地址 ----
 const notifyToken = ref('')
@@ -575,81 +513,7 @@ watch(
       </SectionCard>
     </div>
 
-    <SectionCard title="路径映射" hint="Emby 侧路径一键读取点选，本地侧在挂载目录里点选；两个容器挂同一目录时本地侧保持默认">
-      <template #extra>
-        <div class="map-actions">
-          <HButton size="sm" variant="secondary" :loading="embyLibsLoading" :disabled="isFnos" @click="loadEmbyLibs">从 Emby 读取</HButton>
-          <HButton size="sm" variant="tertiary" @click="openLocalTree('')">选本地目录</HButton>
-        </div>
-      </template>
-
-      <div class="map">
-        <div class="cell">
-          <span class="cell-label">本地媒体目录</span>
-          <div class="root-ro">
-            <code>{{ localPath || mediaRoot || '/media' }}</code>
-            <HButton variant="ghost" size="sm" class="text-btn" @click="openLocalTree('')">选择</HButton>
-          </div>
-        </div>
-        <span class="arrow">→</span>
-        <label class="cell">
-          <span class="cell-label">{{ serverName }} 媒体库目录</span>
-          <HInput v-model="embyMediaRoot" placeholder="点「从 Emby 读取」选择，或手动填" />
-        </label>
-        <div class="cell">
-          <span class="cell-label">
-            路径风格
-            <HHelpTip text="通知 Emby 的路径分隔符：Unix（/）或 Windows（\），与 Emby 挂载方式一致。" />
-          </span>
-          <HSegmented v-model="model.style" :options="[{ label: 'Unix', value: 'unix' }, { label: 'Windows', value: 'windows' }]" />
-        </div>
-
-        <label class="cell">
-          <span class="cell-label">转换测试：输入一个本地路径</span>
-          <HInput v-model="pathProbe" placeholder="如 /media/电影/钢铁侠.mkv" />
-        </label>
-        <span class="arrow">→</span>
-        <div class="cell span-rest">
-          <span class="cell-label">{{ serverName }} 里的路径</span>
-          <CopyBox v-if="pathResult" :value="pathResult" tone="success" />
-          <div v-else class="probe-empty">输入左边的路径后显示，与 Emby 里的一致即映射正确</div>
-        </div>
-      </div>
-
-      <!-- VICETK: Emby 媒体库路径点选（API 密钥读取 /Library/VirtualFolders） -->
-      <div v-if="embyLibsOpen" class="pick-panel">
-        <p class="pick-title">Emby 媒体库 — 点路径填入右侧</p>
-        <div v-for="lib in embyLibs" :key="lib.name" class="pick-row">
-          <span class="pick-name">{{ lib.name }}</span>
-          <button v-for="loc in lib.locations" :key="loc" type="button" class="pick-path" @click="pickEmbyLibPath(loc)">{{ loc }}</button>
-          <span v-if="!lib.locations?.length" class="pick-none">（无路径）</span>
-        </div>
-      </div>
-
-      <!-- VICETK: 本地目录树点选（挂载目录浏览） -->
-      <div v-if="localTreeOpen" class="pick-panel">
-        <p class="pick-title">
-          {{ mediaRoot }}<template v-if="localTreeSub"> / {{ localTreeSub }}</template>
-          <HButton v-if="localTreeSub" variant="ghost" size="sm" class="text-btn" @click="openLocalTree(localTreeSub.split('/').slice(0, -1).join('/'))">上一级</HButton>
-          <HButton size="sm" variant="primary" class="text-btn" @click="pickLocalDir">就选这里</HButton>
-        </p>
-        <div class="tree-grid">
-          <button
-            v-for="d in localTree"
-            :key="d.path"
-            type="button"
-            class="pick-path"
-            :disabled="d.empty"
-            @click="openLocalTree(d.path)"
-          >
-            📁 {{ d.name }}<span v-if="d.empty" class="muted">（空）</span>
-          </button>
-        </div>
-      </div>
-
-      <p v-if="localSideWarn" class="side-warn">{{ localSideWarn }}</p>
-      <p v-if="detectNote" class="detect-note">{{ detectNote }}</p>
-    </SectionCard>
+    
 
     <SaveBar :dirty="dirty" :saving="saving" note="连接、入库刷新与路径映射一起保存；Webhook 的 token 改完即生效" @save="saveEmby" />
   </div>
