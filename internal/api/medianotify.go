@@ -20,6 +20,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,8 @@ type mediaNotifEntry struct {
 	Episodes   string  // E01-E12（全）（整理侧）
 	Notes      []string
 	PosterURL  string // 公网封面 URL（TMDB）
+	BackdropURL string // TMDB 第一张背景图（fanart）——TG 入库卡片首图用
+	Overview   string // 剧情简介（TG 入库卡片第 6 行；Emby 侧或整理侧）
 	PosterAlt  string // Emby 直链封面（内网，企微 picurl 可尝试）
 	PosterData []byte // 封面字节（Emby 下载，TG 上传用）
 	Link       string
@@ -160,6 +163,12 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 	}
 	if e.PosterURL == "" {
 		e.PosterURL = o.PosterURL
+	}
+	if e.BackdropURL == "" {
+		e.BackdropURL = o.BackdropURL
+	}
+	if e.Overview == "" {
+		e.Overview = o.Overview
 	}
 	if o.Link != "" {
 		e.Link = o.Link
@@ -357,16 +366,17 @@ func sendMediaNotifSingle(cfg *MessageConfig, e mediaNotifEntry) {
 		}()
 	}
 	// TG：有字节直接上传（内网 Emby 图 TG 服务器拉不到），否则 URL，再退文本
+	// VICETK: 入库卡片按用户模板——首图 fanart（TMDB 第一张背景图），
+	// caption 六行富格式（HTML 模式：粗体+彩色标题）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		caption := title
-		if body != "" {
-			caption += "\n" + body
-		}
+		caption := tgIngestCaptionHTML(e)
 		switch {
+		case e.BackdropURL != "":
+			go sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
 		case len(e.PosterData) > 0:
 			go sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
 		case e.PosterURL != "":
-			go sendTelegramPhoto(cfg.TG, title, body, e.PosterURL)
+			go sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 		default:
 			go sendTelegram(cfg.TG, caption)
 		}
@@ -550,6 +560,7 @@ func sendTelegramPhotoData(cfg TGConfig, caption string, photo []byte) error {
 	w := multipart.NewWriter(&buf)
 	_ = w.WriteField("chat_id", cfg.ChatID)
 	_ = w.WriteField("caption", truncateStr(caption, 1000))
+	_ = w.WriteField("parse_mode", "HTML") // VICETK: 入库 caption 是 HTML 富格式
 	fw, err := w.CreateFormFile("photo", "poster.jpg")
 	if err == nil {
 		_, err = fw.Write(photo)
@@ -589,4 +600,124 @@ func fetchHTTPBytes(url string, timeout time.Duration) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+
+// tgIngestCaptionHTML VICETK 入库卡片 caption（TG HTML 模式，用户六行模板）：
+//
+//	第 2 行  影片中文名(年份) → 入库成功     黑色粗体
+//	第 3 行  季集：S01 / S01 E01-E60 / S01-S05   紫色粗体标题+紫色内容
+//	第 4 行  入库时间：2026/10/01 23:59:59    蓝色粗体标题+蓝色内容
+//	第 5 行  分隔线                          红色
+//	第 6 行  剧情：70 字截断                  黑色粗体标题+黑色内容
+//
+// （第 1 行是图片本身：fanart 由 sendPhoto 的 photo 参数承载）
+// TG HTML 支持的实体只有 b/strong/i/em/u/s/a/code/pre + <a>；颜色用 TG 官方
+// 专属 emoji 表情（🟣 紫 🔵 🔴 ⚫ 黑）近似表达，粗体用 <b>。
+func tgIngestCaptionHTML(e mediaNotifEntry) string {
+	head := e.headline()
+	var b strings.Builder
+	// 第 2 行：片名 → 入库成功（黑色粗体）
+	b.WriteString("<b>" + tgEscape(head) + " → 入库成功</b>\n")
+	// 第 3 行：季集（紫色）——剧集才有；电影跳过。
+	// 形态：S01（单季无集号）/ S01 E01-E60（单季带集范围）/ S01-S05（多季）
+	if e.Kind == "剧集" {
+		b.WriteString("<b>🟣 季集：</b>" + tgEscape(e.seasonRange()) + "\n")
+	}
+	// 第 4 行：入库时间（蓝色）
+	b.WriteString("<b>🔵 入库时间：</b>" + time.Now().Format("2006/01/02 15:04:05") + "\n")
+	// 第 5 行：分隔线（红色）
+	b.WriteString("🔴 ———————————🔴\n")
+	// 第 6 行：剧情（黑色，70 rune 截断）
+	ov := e.Overview
+	if ov == "" && e.orgMedia != nil {
+		ov = e.orgMedia.Overview
+	}
+	if ov != "" {
+		r := []rune(ov)
+		if len(r) > 70 {
+			r = r[:70]
+		}
+		b.WriteString("<b>⚫ 剧情：</b>" + tgEscape(string(r)))
+	}
+	out := b.String()
+	return truncateStr(out, 1000)
+}
+
+// seasonRange 季集显示：S01 / S01 E01-E60 / S01-S05（TG 卡片第 3 行）。
+// Episodes 现有形态 'E01-E12（全）'/'E01-E12（缺 E03）'→ 组合成 'S01 E01-E12'；
+// 多季（orgVideos 横跨多个季号）→ 'S01-S05'
+func (e mediaNotifEntry) seasonRange() string {
+	// 多季判定：从文件名解析季号集合（与 episodeRangeWithMissing 同款解析）
+	if len(e.orgVideos) > 0 && e.orgMedia != nil && e.orgMedia.MediaType == "tv" {
+		seasons := map[int]bool{}
+		for _, vf := range e.orgVideos {
+			p := parseVideoInDir(vf, nil, nil)
+			s := p.Season
+			if s == 0 {
+				s = 1
+			}
+			if e.orgMedia.SeasonNum > 0 {
+				s = e.orgMedia.SeasonNum
+			}
+			seasons[s] = true
+		}
+		if len(seasons) > 1 {
+			mn, mx := 1<<30, -1
+			for s := range seasons {
+				if s < mn {
+					mn = s
+				}
+				if s > mx {
+					mx = s
+				}
+			}
+			return fmt.Sprintf("S%02d-S%02d", mn, mx)
+		}
+	}
+	// 单季：季号来自 orgMedia.SeasonNum（缺省 1）
+	n := 1
+	if e.orgMedia != nil && e.orgMedia.SeasonNum > 0 {
+		n = e.orgMedia.SeasonNum
+	}
+	// 集范围（剥离（全）/（缺 …）尾巴）
+	ep := e.Episodes
+	if i := strings.Index(ep, "（"); i > 0 {
+		ep = ep[:i]
+	}
+	if ep == "" {
+		return fmt.Sprintf("S%02d", n)
+	}
+	return fmt.Sprintf("S%02d %s", n, ep)
+}
+
+// tgEscape TG HTML 转义
+func tgEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
+}
+
+// sendTelegramPhotoHTML TG sendPhoto（URL 图 + HTML caption）——fanart 公网 URL
+func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
+	client := &http.Client{Timeout: 20 * time.Second}
+	if proxyURL := getProxyURL(); proxyURL != "" {
+		if pu, err := parseProxyURL(proxyURL); err == nil {
+			client.Transport = &http.Transport{Proxy: pu}
+		}
+	}
+	form := url.Values{
+		"chat_id":    {cfg.ChatID},
+		"photo":      {photoURL},
+		"caption":    {truncateStr(caption, 1000)},
+		"parse_mode": {"HTML"},
+	}
+	resp, err := client.PostForm(fmt.Sprintf("https://api.telegram.org/bot%s/sendPhoto", cfg.Token), form)
+	if err != nil {
+		return sendTelegram(cfg, caption)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return sendTelegram(cfg, caption)
+	}
+	return nil
 }

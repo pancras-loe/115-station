@@ -3954,6 +3954,10 @@ func notifyMediaStoredFull(media *TmdbMedia, category string, videoFiles []remot
 	entry.Notes = washNotesFor(entry.mergeKey())
 	if media.TmdbID != 0 && media.PosterPath != "" {
 		entry.PosterURL = tmdbImageBase() + "/t/p/w500" + media.PosterPath
+		// VICETK: TG 入库卡片首图用 TMDB 第一张背景图（fanart，用户模板规格）
+		if media.BackdropPath != "" {
+			entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + media.BackdropPath
+		}
 		if media.MediaType == "tv" {
 			entry.Link = fmt.Sprintf("https://www.themoviedb.org/tv/%d", media.TmdbID)
 		} else {

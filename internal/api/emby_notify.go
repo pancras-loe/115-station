@@ -340,6 +340,14 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if r, ok := item["CommunityRating"].(float64); ok && r > 0 {
 		entry.Rating = r
 	}
+	// VICETK: 剧情简介（TG 入库卡片第 6 行用）
+	if ov := str(item, "Overview"); ov != "" {
+		entry.Overview = ov
+	}
+	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）
+	if e := str(item, "EpisodeNumberText"); e != "" {
+		entry.Episodes = e
+	}
 	// 洗版替换的说明挂到这部片的卡片上，不再单独推一条
 	entry.Notes = washNotesFor(entry.mergeKey())
 	// Emby 封面与播放链接
