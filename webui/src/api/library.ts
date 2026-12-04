@@ -417,7 +417,7 @@ export interface EmbyLibCand {
   libs: string[]
   paths: EmbyLibPath[]
   /** create 新建 / add 给 Emby 里同名的库加路径 / skip 不动 */
-  action: 'create' | 'add' | 'skip'
+  action: 'create' | 'add' | 'skip' | 'repair'
   target?: string
   why?: string
   note?: string
