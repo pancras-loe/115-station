@@ -340,10 +340,10 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 	// VICETK（2026-12-05）：NFO 的中文演员名/角色名同步写进 Emby 影片条目的
 	// People（POST /Items/{影片id} 整 DTO）——刷新（ReplaceAll/Full）只会让 TMDB
 	// 英文 Role 回盖，NFO 读取器也合并不进内嵌 People；DTO 直写是唯一可靠路径
-	// actors 只带名字；角色名从改写后的 NFO 文本直接解析（name→role）
-	if len(actors) > 0 {
-		go r.syncEmbyPeople(t, nfoRolePairs(text))
-	}
+	// actors 只带名字；角色名从改写后的 NFO 文本直接解析（name→role）。
+	// 无条件幂等触发：存量片目（NFO 早已中文、本轮无改写）的 Emby People
+	// 英文 Role 也靠这里补齐（changed==0 不写，不产生请求）
+	go r.syncEmbyPeople(t, nfoRolePairs(text))
 }
 
 // nfoRolePairs 解析 NFO 文本里的 <actor> 段 → {name: role}（中文名与角色都已是改写后的）
