@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import HButton from '@/components/hero/HButton.vue'
-import HHelpTip from '@/components/hero/HHelpTip.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
@@ -99,29 +98,6 @@ watch(
   { immediate: true },
 )
 
-/** 实际生效的本地这一侧 */
-const localSide = computed(() => norm(localPath.value) || mediaRoot.value)
-
-/** 填了却不在本地媒体库目录下：本站的 STRM 都在那下面，填到外面一定对不上 */
-const localSideWarn = computed(() => {
-  const l = norm(localPath.value)
-  const root = mediaRoot.value
-  if (!l) return ''
-  if (!isAbs(l)) return '请填绝对路径（以 / 开头）'
-  if (root && l !== root && !l.startsWith(root + '/') && !root.startsWith(l + '/'))
-    return `不在本地媒体库目录 ${root} 下，本站生成的 STRM 都在那里面，这样填对不上`
-  return ''
-})
-
-// ---- 映射两侧：按 Emby 媒体库的路径推算（/emby/path-suggest），只填进表单，保存由用户点 ----
-const detecting = ref(false)
-const detectNote = ref('')
-
-function applySuggest(root: string, local: string, how: string) {
-  // 推算的本地一侧就是本地媒体库目录时留空（跟随），以后改了本地目录不用回来再改
-  const l = norm(local) === mediaRoot.value ? '' : norm(local)
-  const desc = l ? `本地 ${l} ⇄ Emby ${root}` : root
-  if (root === embyMediaRoot.value.trim() && l === norm(localPath.value)) {
     detectNote.value = `推算结果与当前一致：${desc}`
     return
   }
