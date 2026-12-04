@@ -19,6 +19,7 @@ import {
   HardDrive,
   ImageDown,
   Upload,
+  FileCode,
   LayoutGrid,
   List,
   Pencil,
@@ -34,7 +35,6 @@ import HSegmented from '@/components/hero/HSegmented.vue'
 import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
 import DeployComposeDialog from './DeployComposeDialog.vue'
-import { FileCode } from '@lucide/vue
 import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
 import { libraryApi } from '@/api'
 import type { LibSyncStat, MediaLib, MediaLibsView } from '@/api/library'
