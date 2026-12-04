@@ -409,21 +409,40 @@ func sendMediaNotifBatch(cfg *MessageConfig, items []mediaNotifEntry) {
 	// TG：首图 + 汇总列表（caption 截到 3800：sendMessage/caption 上限 4096，
 	// 超限 TG 直接 400 整条丢失，此前无截断）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		list := strings.Join(lines, "\n")
-		if len(list) > 3800 {
-			// 按 rune 截断：字节截断会把多字节中文劈成非法 UTF-8，TG 整条 400
-			list = string([]rune(list)[:3800]) + "\n…（超长截断）"
-		}
-		caption := title + "\n" + list
-		first := items[0]
-		switch {
-		case len(first.PosterData) > 0:
-			go sendTelegramPhotoData(cfg.TG, caption, first.PosterData)
-		case first.PosterURL != "":
-			go sendTelegramPhoto(cfg.TG, title, list, first.PosterURL)
-		default:
-			go sendTelegram(cfg.TG, caption)
-		}
+		// VICETK：逐部发六行模版卡片（fanart+剧情，与单条同款）——一部一张。
+		// 串行 1.2s 间隔（TG 限流）；每部独立失败日志——一部卡死不拖垮整轮
+		go func() {
+			defer func() {
+				if v := recover(); v != nil {
+					log.Printf("[通知] ✗ TG 逐部通知循环异常退出: %v", v)
+				}
+			}()
+			sent, failed := 0, 0
+			for i, e := range items {
+				if i > 0 {
+					time.Sleep(1200 * time.Millisecond)
+				}
+				caption := tgIngestCaptionHTML(e)
+				var err error
+				switch {
+				case e.BackdropURL != "":
+					err = sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
+				case len(e.PosterData) > 0:
+					err = sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
+				case e.PosterURL != "":
+					err = sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
+				default:
+					err = sendTelegram(cfg.TG, caption)
+				}
+				if err != nil {
+					failed++
+					log.Printf("[通知] ○ TG 卡片《%s》发送失败: %v", e.headline(), err)
+				} else {
+					sent++
+				}
+			}
+			log.Printf("[通知] ○ TG 逐部通知完成：成功 %d / 失败 %d（共 %d 部）", sent, failed, len(items))
+		}()
 	}
 	// 飞书 / QQ OneBot / QQ 官方：文本汇总
 	sendExtraChannels(cfg, notifyMsg{Kind: kindIngest, Title: title, Content: strings.Join(lines, "\n"), Image: items[0].PosterURL})
