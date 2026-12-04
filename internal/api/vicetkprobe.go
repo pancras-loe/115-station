@@ -103,8 +103,18 @@ func dualProbeOne(it dualProbeItem) {
 		return
 	}
 
-	// 2) 台账相对路径 → 挂载内真实文件（同名换扩展名 + 模糊兜底）
-	mountFile := MountFilePath(lib, rel)
+	// 2) 台账相对路径 → 挂载内真实文件（同名换扩展名 + 模糊兜底）。
+	//    rel 含库目录前缀（ESrtm/…，媒体根下口径），而 MountRoot 本身已含库层
+	//    （/mnt/cloudnas/115open/ESrtm）——先剥前缀再拼，否则路径重复
+	libPrefix := strings.Trim(normLibLocal(lib.Local), "/")
+	if libPrefix == "" {
+		libPrefix = vicetkLocalNameOfLib(*lib)
+	}
+	mountRel := rel
+	if libPrefix != "" && (mountRel == libPrefix || strings.HasPrefix(mountRel, libPrefix+"/")) {
+		mountRel = strings.TrimPrefix(strings.TrimPrefix(mountRel, libPrefix), "/")
+	}
+	mountFile := MountFilePath(lib, mountRel)
 	if mountFile == "" {
 		log.Printf("[挂载库探测] ✗ %s：挂载内找不到对应文件（strm=%s，挂载根=%s，同名换扩展名都没命中）", label, rel, lib.MountRoot)
 		return
