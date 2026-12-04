@@ -383,7 +383,6 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/media-libs", h.ListMediaLibs)
 		protected.POST("/media-libs", h.CreateMediaLib)
 		protected.POST("/media-libs/batch", h.CreateMediaLibsBatch)
-		protected.POST("/media-libs/auto-import", h.VicetkAutoImportMediaLibs) // VICETK: 网盘目录一键建库（vicetkautolib.go）
 		protected.POST("/media-libs/local-scan", h.VicetkScanLocalLibs)      // VICETK: 本地库扫描入台账（vicetklocal.go）
 		protected.GET("/vicetk/monitor", h.VicetkMonitorCfgGet)              // VICETK: 监控目录配置读（vicetkmonitor.go）
 		protected.POST("/vicetk/monitor", h.VicetkMonitorCfgSave)            // VICETK: 监控目录配置存 + 引擎重启

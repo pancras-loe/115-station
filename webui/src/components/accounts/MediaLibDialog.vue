@@ -9,19 +9,17 @@
  * 跟随网盘目录名），原「从网盘目录自动建库」独立弹窗移除（功能重复）。
  */
 import { computed, ref, watch } from 'vue'
-import { Wand2, FolderOpen } from '@lucide/vue'
+import { FolderOpen } from '@lucide/vue'
 import HButton from '@/components/hero/HButton.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HModal from '@/components/hero/HModal.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
-import HAlert from '@/components/hero/HAlert.vue'
 import HSelect from '@/components/hero/HSelect.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import Cid115Input, { type CidValue } from '@/components/Cid115Input.vue'
 import DirPickerModal from '@/components/DirPickerModal.vue' // VICETK: 本地目录树选择（local 模式）
 import { libraryApi } from '@/api'
-import { http } from '@/api/client'
 import type { MediaLib, MediaLibReq, MediaLibsView } from '@/api/library'
 import type { LibScrape } from '@/api/organize'
 import { toastError, useFeedback } from '@/composables/useFeedback'
@@ -32,10 +30,6 @@ const emit = defineEmits<{ saved: [MediaLibsView] }>()
 const { message } = useFeedback()
 
 /** VICETK: 子目录自动建库（仅新建时可用；修改老库隐藏） */
-const autoMode = ref(false)
-const autoPreview = ref<{ name: string; cats: string[]; title_dirs: number }[] | null>(null)
-const autoScanning = ref(false)
-const autoResult = ref<{ created: number; skipped: number; problems: string[] } | null>(null)
 
 const form = ref<MediaLibReq>(blank())
 const dir = ref<CidValue>({ cid: '', path: '' })
@@ -51,9 +45,6 @@ function blank(): MediaLibReq {
 watch(show, (v) => {
   if (!v) return
   // VICETK: 弹窗打开时重置自动建库状态（仅新建态可用）
-  autoMode.value = false
-  autoPreview.value = null
-  autoResult.value = null
   const l = props.lib
   form.value = l
     ? {
@@ -152,29 +143,6 @@ async function submit() {
     message.error('选一个具体的 115 目录（不能是网盘根）')
     return
   }
-  // VICETK: 自动建库模式——一级子目录批量建库（分类自动识别、本地目录留空跟随），
-  // 走 auto-import 接口；名称/转存等单库字段不参与
-  if (autoMode.value && isNew.value) {
-    saving.value = true
-    try {
-      const d = await http.post<{ created: number; skipped: number; problems: string[] }>(
-        '/media-libs/auto-import',
-        { cid, account: form.value.account, root_path: dir.value.path || '' },
-      )
-      autoResult.value = d
-      const msg = `已从网盘子目录创建 ${d.created} 个媒体库` + (d.skipped ? `，跳过 ${d.skipped} 个已存在` : '')
-      message.success(msg)
-      const v = await libraryApi.getMediaLibs()
-      emit('saved', v)
-      // 留窗显示结果（problems 可能要看）；全部干净时直接关
-      if (!d.problems?.length) show.value = false
-    } catch (e) {
-      toastError(e, '自动建库失败')
-    } finally {
-      saving.value = false
-    }
-    return
-  }
   let stagingCid = ''
   if (staging.value.path.trim()) {
     stagingCid = (await stagingInput.value?.ensureCid()) ?? staging.value.cid
@@ -204,62 +172,12 @@ async function submit() {
   }
 }
 
-/** VICETK: 自动建库预览（选完目录可先扫一眼会建出什么） */
-async function scanAutoPreview() {
-  const cid = (await dirInput.value?.ensureCid()) ?? dir.value.cid
-  if (!cid || cid === '0') {
-    message.error('先选一个具体的 115 目录')
-    return
-  }
-  autoScanning.value = true
-  autoResult.value = null
-  try {
-    const d = await http.post<{ plans: { name: string; cats: string[]; title_dirs: number }[] }>(
-      '/media-libs/auto-import',
-      { cid, account: form.value.account, root_path: dir.value.path || '', preview: true },
-    )
-    autoPreview.value = d.plans ?? []
-    if (!autoPreview.value.length) message.error('这个目录下没有子目录可建库')
-  } catch (e) {
-    toastError(e, '扫描失败')
-  } finally {
-    autoScanning.value = false
-  }
-}
 </script>
 
 <template>
   <HModal v-model:show="show" :title="isNew ? '添加媒体库' : `修改「${lib?.name}」`" width="640px" persistent>
     <div class="form">
       <!-- VICETK: 子目录自动建库开关（仅新建；把原独立弹窗并入这里） -->
-      <FieldRow
-        v-if="isNew"
-        label="子目录自动建库"
-        tip="开启后：选定的网盘目录下每个一级子目录自动建一个媒体库，二级目录自动成为分类（按内容识别，片目目录自动跳过），本地目录留空跟随网盘目录名。名称等单库字段不参与。"
-      >
-        <div class="auto-row">
-          <HSwitch v-model="autoMode" aria-label="子目录自动建库" />
-          <HButton v-if="autoMode" size="sm" variant="secondary" :loading="autoScanning" :disabled="!dir.cid" @click="scanAutoPreview">
-            <Wand2 :size="13" />预览将建的库
-          </HButton>
-        </div>
-      </FieldRow>
-
-      <!-- 自动建库预览清单 -->
-      <div v-if="autoMode && autoPreview?.length" class="auto-preview">
-        <p class="auto-title">将创建 {{ autoPreview.length }} 个媒体库：</p>
-        <div v-for="p in autoPreview" :key="p.name" class="auto-plan">
-          <span class="auto-name">{{ p.name }}</span>
-          <span v-if="p.cats.length" class="auto-cats">{{ p.cats.join(' / ') }}</span>
-          <span v-else class="auto-flat">不分类（片目平铺）</span>
-        </div>
-      </div>
-
-      <HAlert v-if="autoResult" status="success" class="auto-result">
-        已创建 {{ autoResult.created }} 个库<template v-if="autoResult.skipped">，跳过 {{ autoResult.skipped }} 个已存在</template>。
-        <div v-for="p in autoResult.problems" :key="p" class="auto-problem">{{ p }}</div>
-      </HAlert>
-
       <FieldRow v-if="showAccount" label="账号" tip="这个库在哪个 115 账号上。115 网盘目录和转存文件夹都是这个账号里的。">
         <HSelect
           :model-value="form.account"
@@ -273,11 +191,9 @@ async function scanAutoPreview() {
       <FieldRow
         label="115 网盘目录"
         required
-        :tip="autoMode
-          ? '选媒体根目录：它下面的每个一级子目录都会自动建为一个媒体库（如选 /ESrtm → 建出 电影、动漫电影、中文电视剧…）。'
-          : '同步这个目录生成 STRM；本站整理的片也放进这里。和别的库不能互相包含。'"
+        tip="同步这个目录生成 STRM；本站整理的片也放进这里。和别的库不能互相包含。全量/增量同步会自动按这个目录的层级在本地建目录与 strm。"
       >
-        <Cid115Input :key="`dir-${form.account}`" ref="dirInput" v-model="dir" :account="form.account || undefined" :placeholder="autoMode ? '如 /ESrtm（媒体根目录）' : '如 /影视/电影'" />
+        <Cid115Input :key="`dir-${form.account}`" ref="dirInput" v-model="dir" :account="form.account || undefined" placeholder="如 /影视/电影" />
       </FieldRow>
 
       <FieldRow label="同步模式" required tip="网盘>Strm库：传统 302，媒体信息与播放都走网盘直连。网盘+挂载双库：播放走 Strm 302 直链，媒体信息由挂载目录快速探测（需 CD2/rclone 挂载）。">
@@ -294,7 +210,6 @@ async function scanAutoPreview() {
         <HInput v-model="form.mount_root" placeholder="如 /mnt/cloudnas/115open/ESrtm" :input-attrs="{ 'aria-label': '挂载库根目录' }" />
       </FieldRow>
 
-      <template v-if="!autoMode">
       <FieldRow label="名称" required tip="给人看的名字，各库不能重名。">
         <HInput v-model="form.name" placeholder="如 电影" :input-attrs="{ 'aria-label': '媒体库名称' }" />
       </FieldRow>
@@ -362,7 +277,7 @@ async function scanAutoPreview() {
     <template #footer>
       <HButton variant="tertiary" @click="show = false">取消</HButton>
       <HButton variant="primary" :loading="saving" @click="submit">
-        {{ autoMode && isNew ? `创建${autoPreview?.length ? ` ${autoPreview.length} 个库` : ''}` : isNew ? '添加' : '保存' }}
+        {{ isNew ? '添加' : '保存' }}
       </HButton>
     </template>
   </HModal>
@@ -375,53 +290,6 @@ async function scanAutoPreview() {
   gap: 4px;
 }
 /* VICETK: 子目录自动建库（原独立弹窗并入） */
-.auto-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.auto-preview {
-  margin: 8px 0;
-  max-height: 240px;
-  overflow: auto;
-  border: 1px solid var(--bd-1, #ccc);
-  border-radius: 8px;
-  padding: 10px 12px;
-}
-.auto-title {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.auto-plan {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  padding: 3px 0;
-  font-size: 13px;
-  border-bottom: 1px dashed var(--bd-1, #eee);
-}
-.auto-plan:last-child {
-  border-bottom: none;
-}
-.auto-name {
-  font-weight: 600;
-  white-space: nowrap;
-}
-.auto-cats {
-  color: var(--tx-2, #666);
-}
-.auto-flat {
-  color: var(--tx-3, #999);
-  font-style: italic;
-}
-.auto-result {
-  margin-top: 8px;
-}
-.auto-problem {
-  font-size: 12px;
-  margin-top: 4px;
-}
 .local-row {
   display: flex;
   align-items: center;
