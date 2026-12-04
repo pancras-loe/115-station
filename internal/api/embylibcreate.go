@@ -167,6 +167,24 @@ func gatherEmbyLibDirs() (dirs []embyLibDir, warnings []string) {
 			mode = legacy
 		}
 		base := embyLibDir{LibName: l.Name, Scrape: mode}
+		// VICETK: Local 空 = 跟随网盘目录名的总库——网盘目录树是用户自己建的（分类与
+		// 本站规则无关），「在 Emby 建库」按【网盘真实一级子目录】出候选（目录即库，
+		// Type 按目录名猜），不按分类方案虚构路径——虚构的路径在 strm 树里不存在，
+		// Emby 建出来扫不到内容（2026-12-05 用户实测踩坑）
+		if strings.TrimSpace(l.Local) == "" {
+			subs := localSubdirs(filepath.FromSlash(abs))
+			if len(subs) == 0 {
+				warnings = append(warnings, fmt.Sprintf("「%s」的本地目录 %s 下还没有子目录：跑过全量同步再来", l.Name, abs))
+				continue
+			}
+			for _, s := range subs {
+				d := base
+				d.Key, d.Name, d.Type = fmt.Sprintf("lib:%d/%s", l.ID, s), s, guessEmbyLibType(s)
+				d.Local = abs + "/" + s
+				dirs = append(dirs, d)
+			}
+			continue
+		}
 		switch {
 		case l.SchemeID != 0:
 			if _, ok := schemeByID(l.SchemeID); !ok {
