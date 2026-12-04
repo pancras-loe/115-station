@@ -249,8 +249,62 @@ func (r *titleRun) put(d metaDest, name string, data []byte, how string) bool {
 	if d.Local != "" {
 		r.st.written = append(r.st.written, filepath.Join(d.Local, name))
 	}
-	r.logv("✎ %s%s → %s", name, how, metaDestText(d))
+	// VICETK: 图片类产物用中文类别标签的简洁日志（用户要求：去 URL/大小/耗时，
+	// 一眼看出拉了哪类图到哪部片）。非图片产物（NFO/字幕等）保留原明细格式
+	if kind, ok := scrapeImageKindLabel(name); ok {
+		switch kind {
+		case "季图像":
+			r.logv("【季图像】拉取完成 -%s → %s", name, destShort(d))
+		case "集图像":
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+			base = strings.TrimSuffix(base, "-thumb")
+			r.logv("【集图像】拉取完成 ✎ %s → %s", base, destShort(d))
+		default:
+			r.logv("【%s】拉取完成 ✎ → %s", kind, destShort(d))
+		}
+	} else {
+		r.logv("✎ %s%s → %s", name, how, metaDestText(d))
+	}
 	return true
+}
+
+// scrapeImageKindLabel 图片产物文件名 → 中文类别（真图才算；NFO 等返回 false）
+func scrapeImageKindLabel(name string) (string, bool) {
+	n := strings.ToLower(name)
+	switch {
+	case n == "poster.jpg" || n == "poster.png":
+		return "海报", true
+	case n == "fanart.jpg" || n == "fanart.png":
+		return "背景图", true
+	case n == "landscape.jpg" || n == "landscape.png":
+		return "缩略图", true
+	case n == "clearlogo.png" || n == "clearlogo.jpg" || n == "logo.png" || n == "logo.jpg":
+		return "徽标", true
+	case strings.HasPrefix(n, "season") && strings.HasSuffix(n, "-poster.jpg") || strings.HasSuffix(n, "-poster.png"):
+		return "季图像", true
+	case strings.HasSuffix(n, "-thumb.jpg") || strings.HasSuffix(n, "-thumb.png"):
+		return "集图像", true
+	case n == "backdrop.jpg" || n == "backdrop.png":
+		return "背景图", true
+	}
+	// -poster / -fanart 等按视频名的横幅变体
+	base := filepath.Base(n)
+	if strings.HasSuffix(base, "-poster.jpg") || strings.HasSuffix(base, "-poster.png") {
+		return "海报", true
+	}
+	if strings.HasSuffix(base, "-fanart.jpg") || strings.HasSuffix(base, "-fanart.png") {
+		return "背景图", true
+	}
+	return "", false
+}
+
+// destShort 日志里的目标短路径（片目层级：分类/片目，去掉媒体根前缀长路径）
+func destShort(d metaDest) string {
+	s := metaDestText(d)
+	if root := strings.TrimRight(localMediaRoot(), "/"); root != "" && strings.HasPrefix(s, root+"/") {
+		return s[len(root)+1:]
+	}
+	return s
 }
 
 func metaDestText(d metaDest) string {

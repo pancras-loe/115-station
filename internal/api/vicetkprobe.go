@@ -116,7 +116,7 @@ func dualProbeOne(it dualProbeItem) {
 	}
 	mountFile := MountFilePath(lib, mountRel)
 	if mountFile == "" {
-		log.Printf("[挂载库探测] ✗ %s：挂载内找不到对应文件（strm=%s，挂载根=%s，同名换扩展名都没命中）", label, rel, lib.MountRoot)
+		log.Printf("[挂载库探测] ✗ %s：挂载内无同名文件（%s）", label, mountPathShort(rel))
 		return
 	}
 
