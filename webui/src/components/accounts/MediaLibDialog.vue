@@ -116,7 +116,7 @@ function setAccount(v: number) {
 const localPickerShow = ref(false)
 /** VICETK: 挂载库目录选择器（DirPickerModal local 模式；挂载根是绝对路径，原样存） */
 const mountPickerShow = ref(false)
-const mountPickerInitial = computed(() => form.value.mount_root.trim() || '/mnt')
+const mountPickerInitial = computed(() => (form.value.mount_root || '').trim() || '/mnt')
 function onPickMountDir(v: { path: string }) {
   const p = (v.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
   if (p) form.value.mount_root = p
