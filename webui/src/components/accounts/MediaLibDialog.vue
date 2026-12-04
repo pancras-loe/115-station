@@ -114,6 +114,13 @@ function setAccount(v: number) {
 
 /** VICETK: 本地目录树选择器（DirPickerModal local 模式，与选择 115 目录同款） */
 const localPickerShow = ref(false)
+/** VICETK: 挂载库目录选择器（DirPickerModal local 模式；挂载根是绝对路径，原样存） */
+const mountPickerShow = ref(false)
+const mountPickerInitial = computed(() => form.value.mount_root.trim() || '/mnt')
+function onPickMountDir(v: { path: string }) {
+  const p = (v.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  if (p) form.value.mount_root = p
+}
 const localPickerInitial = computed(() => {
   const root = (props.view.media_root || '/media').replace(/\/+$/, '')
   const l = form.value.local.trim().replace(/^\/+|\/+$/g, '')
@@ -186,16 +193,16 @@ async function submit() {
         />
       </FieldRow>
 
+      <FieldRow label="同步模式" required tip="网盘>Strm库：传统 302，媒体信息与播放都走网盘直连。网盘+挂载双库：播放走 Strm 302 直链，媒体信息由挂载目录快速探测（需 CD2/rclone 挂载）。">
+        <HSegmented v-model="form.sync_mode" :options="SYNC_MODE_OPTS" aria-label="同步模式" />
+      </FieldRow>
+
       <FieldRow
         label="115 网盘目录"
         required
         tip="同步这个目录生成 STRM；本站整理的片也放进这里。和别的库不能互相包含。全量/增量同步会自动按这个目录的层级在本地建目录与 strm。"
       >
         <Cid115Input :key="`dir-${form.account}`" ref="dirInput" v-model="dir" :account="form.account || undefined" placeholder="如 /影视/电影" />
-      </FieldRow>
-
-      <FieldRow label="同步模式" required tip="网盘>Strm库：传统 302，媒体信息与播放都走网盘直连。网盘+挂载双库：播放走 Strm 302 直链，媒体信息由挂载目录快速探测（需 CD2/rclone 挂载）。">
-        <HSegmented v-model="form.sync_mode" :options="SYNC_MODE_OPTS" aria-label="同步模式" />
       </FieldRow>
 
       <FieldRow
@@ -205,7 +212,13 @@ async function submit() {
         :hint="view.media_root && form.mount_root ? (form.mount_root.startsWith('/') ? '' : '建议绝对路径') : 'CD2/rclone 把网盘挂到本机的只读目录'"
         tip="挂载目录须与网盘媒体库为同一目录树的镜像（如 CD2 挂 /CloudNAS 后填 /CloudNAS/ESrtm）。探测读挂载内同名视频文件（.strm 基名一致）。"
       >
-        <HInput v-model="form.mount_root" placeholder="如 /mnt/cloudnas/115open/ESrtm" :input-attrs="{ 'aria-label': '挂载库根目录' }" />
+        <div class="local-row">
+          <HInput v-model="form.mount_root" placeholder="如 /mnt/cloudnas/115open/ESrtm" :input-attrs="{ 'aria-label': '挂载库根目录' }" />
+          <HButton variant="tertiary" class="pick-btn" aria-label="选择挂载目录" @click="mountPickerShow = true">
+            <template #icon><FolderOpen :size="14" /></template>
+            <span class="pick-label">选择目录</span>
+          </HButton>
+        </div>
       </FieldRow>
 
       <FieldRow label="名称" required tip="给人看的名字，各库不能重名。">
@@ -237,6 +250,14 @@ async function submit() {
         mode="local"
         :initial="localPickerInitial"
         @pick="onPickLocalDir"
+      />
+
+      <!-- VICETK: 挂载库目录选择（同款 local 模式；绝对路径不经媒体根剥前缀） -->
+      <DirPickerModal
+        v-model:show="mountPickerShow"
+        mode="local"
+        :initial="mountPickerInitial"
+        @pick="onPickMountDir"
       />
 
       <FieldRow
