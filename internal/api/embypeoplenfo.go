@@ -364,24 +364,28 @@ func nfoRolePairs(src string) map[string]string {
 	return out
 }
 
-// syncEmbyPeople 把 NFO 演员段（中文名/角色）写进 Emby 影片条目的 People。
-// 失败仅记日志（对齐是尽力而为，不能阻塞演职补全主流程）。
+// syncEmbyPeople 把 NFO 的中文角色名写进 Emby 影片条目的 People。
+// t.People 是扫描时带下来的引用列表（含 Role）——按名字对齐 NFO 角色后整条
+// DTO 写回（POST /Items/{影片id}）。幂等：无差异不写。失败仅记日志。
 func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]string) {
 	defer func() {
 		if v := recover(); v != nil {
-			log.Printf("[演职人员] ✗ 《%s》Emby 人物同步异常: %v", t.Name, v)
+			log.Printf("[演职人员] ✗ 《%s》Emby 角色同步异常: %v", t.Name, v)
 		}
 	}()
+	if len(t.People) == 0 || len(roleByName) == 0 || t.ID == "" {
+		return
+	}
 	cfg, ok := loadEmbyRefreshCfg()
-	if !ok || t.ID == "" {
+	if !ok {
 		return
 	}
 	base, key := cfg.ServerURL, cfg.APIKey
-	// 读影片完整 DTO（含 People）
+	// 读影片完整 DTO（PUT 需要整条：少带字段会被清空）
 	var item map[string]any
-	if err := embyGetJSONAny(base, key, "/Items/"+url.PathEscape(t.ID), url.Values{
-		"Fields": {"People,ProviderIds,Overview,SortName,Path,Settings"}, "EnableUserData": {"false"},
-	}, &item); err != nil {
+	q := url.Values{"Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating"}, "EnableUserData": {"false"}}
+	if err := embyGetJSONAny(base, key, "/Items/"+url.PathEscape(t.ID), q, &item); err != nil {
+		vlog("[演职人员] ○ 《%s》读影片 DTO 失败，跳过角色同步: %v", t.Name, err)
 		return
 	}
 	people, _ := item["People"].([]any)
@@ -405,7 +409,6 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 	if changed == 0 {
 		return
 	}
-	// 写回（POST /Items/{id}）
 	body, err := json.Marshal(item)
 	if err != nil {
 		return
