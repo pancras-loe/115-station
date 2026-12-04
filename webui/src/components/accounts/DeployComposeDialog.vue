@@ -91,7 +91,7 @@ function download() {
         <div v-if="loading" class="loading">生成中…</div>
         <template v-else-if="yamlText">
           <div class="yaml-actions">
-            <CopyBox :value="yamlText" tone="neutral" />
+            <CopyBox :value="yamlText" />
             <HButton size="sm" variant="secondary" @click="download">下载 .yml</HButton>
           </div>
           <pre class="yaml">{{ yamlText }}</pre>
