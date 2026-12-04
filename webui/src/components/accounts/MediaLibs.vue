@@ -356,7 +356,6 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <p v-else-if="loading" class="muted">正在读取…</p>
 
     <MediaLibDialog v-if="view" v-model:show="dialogShow" :view="view" :lib="editing" @saved="apply" />
-    <DeployComposeDialog v-model:show="deployShow" :view="view" />
 
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
     <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
