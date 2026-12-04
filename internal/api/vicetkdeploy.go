@@ -70,25 +70,37 @@ func (h *Handler) VicetkDeployCompose(c *gin.Context) {
 
 	for i := range libs {
 		l := libs[i]
+		// 存量库 Local 可能为空（老配置迁移：空 = 跟随网盘目录名）——
+		// 从网盘绝对路径取最后一段当本地目录名
+		local := l.Local
+		if strings.TrimSpace(local) == "" {
+			seg := strings.Trim(strings.ReplaceAll(filepath.ToSlash(l.Path), "\\", "/"), "/")
+			if seg != "" {
+				local = seg[strings.LastIndex(seg, "/")+1:]
+			}
+			if strings.TrimSpace(local) == "" {
+				local = l.Name
+			}
+		}
 		e := DeployComposeEntry{
 			LibID:    l.ID,
 			LibName:  l.Name,
 			Kind:     libKind(&l),
 			SyncMode: libSyncMode(&l),
-			Local:    l.Local,
+			Local:    local,
 			MountRO:  true,
 		}
 		// 容器内路径（约定）
-		e.CtrMedia = pathJoinRoot(mediaRoot, l.Local)
+		e.CtrMedia = pathJoinRoot(mediaRoot, local)
 		if e.SyncMode == "dual" && l.MountRoot != "" {
-			e.CtrMount = pathJoinRoot(ctrMountRoot, l.Local)
+			e.CtrMount = pathJoinRoot(ctrMountRoot, local)
 		}
 		// 宿主机建议值：占位（用户按自己的宿主机目录改左侧）
 		e.HostMedia = fmt.Sprintf("/opt/115-station/media/%s", l.Local)
 		if e.SyncMode == "dual" && l.MountRoot != "" {
 			// 挂载库：宿主机挂载根直接引用用户配置的 MountRoot（它本身就是宿主机路径——
-			// VICETK 与 Emby 同宿主机时 /mnt/cloudnas 即宿主机路径）
-			e.HostMount = l.MountRoot
+			// VICETK 与 Emby 同宿主机时 /mnt/cloudnas 即宿主机路径）。库子目录拼在挂载根下
+			e.HostMount = strings.TrimSuffix(l.MountRoot, "/") + "/" + local
 		}
 
 		// 查重：两个库映射到同一容器路径会互相覆盖
