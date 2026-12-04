@@ -128,7 +128,7 @@ func (h *Handler) PipelineSaveConfig(c *gin.Context) {
 // PipelineRun POST /pipeline/run —— 手动触发一条龙
 func (h *Handler) PipelineRun(c *gin.Context) {
 	job, err := enqueueJob(h.DB, jobSpec{
-		Kind: jobKindPipeline, Title: "同步媒体库（一条龙）", DedupeKey: "pipeline",
+		Kind: jobKindPipeline, Title: "同步媒体库", DedupeKey: "pipeline",
 		Source: "manual", Priority: jobPriorityManual,
 	})
 	if err != nil {
@@ -420,7 +420,7 @@ func init() { jobExecutors[jobKindPipeline] = execPipelineJob }
 // 上一条还没跑完时入队去重（DedupeKey=pipeline），跑完才轮到下一次
 func (h *Handler) runScheduledPipeline() {
 	if _, err := enqueueJob(h.DB, jobSpec{
-		Kind: jobKindPipeline, Title: "定时同步媒体库（一条龙）", DedupeKey: "pipeline",
+		Kind: jobKindPipeline, Title: "定时同步媒体库", DedupeKey: "pipeline",
 		Source: "cron", Priority: jobPriorityBackground,
 	}); err != nil {
 		log.Printf("[一条龙] ✗ 定时任务入队失败: %v", err)

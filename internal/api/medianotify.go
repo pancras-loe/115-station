@@ -302,6 +302,12 @@ func FlushMediaNotif() {
 		if errors.Is(err, errNoMessageConfig) {
 			// 从未配置任何通知渠道：主动选择，静默丢弃（与 NotifyMessage 同口径）。
 			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志
+			// VICETK: Emby Webhook 已生效（token 已配置且 Emby 推过事件）时，
+			// 媒体事件实际已由 webhook 通道送达——不刷「未配置」的误导消息
+			if embyWebhookLive() {
+				log.Printf("[通知] ○ %d 条媒体通知走 Emby Webhook 送达（消息渠道未配置，无需启用）", len(items))
+				return
+			}
 			log.Printf("[通知] ○ 未配置消息渠道，%d 条媒体通知不再发送（到「消息配置」启用渠道后生效）", len(items))
 			return
 		}
