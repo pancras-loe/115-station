@@ -1,0 +1,252 @@
+package api
+
+// ==================== VICETK: 挂载库直探调度（2026-12-05，双库模式媒体信息获取） ====================
+//
+// 用户诉求：①「从挂载库获取媒体信息」要在日志里能看到（无法辨别生效）②全链路
+// 各环节日志太简，无法得知做了什么、结果是什么。
+//
+// 本文件做两件事：
+//  1. 双库直探队列：dual 库的条目不再走 Emby PlaybackInfo（strm 直链 ffprobe 3~5s/条
+//     且占 115 额度），改经 Link 插件 /api/link/mediaInfo {Path, ProbePath}——
+//     插件进程内 ffprobe 读挂载真实文件（CD2/rclone 只读挂载，1~1.4s/条）直写 Emby。
+//     每一条都有明确的日志（✔ 成功带轨道数/时长，✗ 失败带原因）。
+//  2. 队列入口：QueueDualProbe(strm路径, emby路径) —— metafill 探测分流与
+//     全量同步收尾都会调它（dual 库的条目走这里，其余照旧走 embyextract）。
+//
+// 路径换算：strm 的 Emby 路径 ↔ 挂载内真实文件（同名换扩展名），用
+// libsyncmode.go 的 MountFilePath（Local 空的库走 vicetkLocalNameOfLib 兜底）。
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"115-station/internal/model"
+)
+
+// dualProbeItem 一个待直探的条目
+type dualProbeItem struct {
+	EmbyPath string // strm 在 Emby 里的路径（/mnt/share1/ESrtm/电影/…/xxx.strm）
+	Label    string // 给日志看的名字
+}
+
+// dualProbeQueue 直探队列（内存去重；worker 慢速消费——CD2 挂载 IO 别打满）
+var dualProbeQueue struct {
+	mu      sync.Mutex
+	items   []dualProbeItem
+	seen    map[string]bool
+	started bool
+}
+
+// QueueDualProbe 排一条直探。EmbyPath 必填；重复排入自动去重。
+func QueueDualProbe(embyPath, label string) {
+	if strings.TrimSpace(embyPath) == "" {
+		return
+	}
+	q := &dualProbeQueue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.seen == nil {
+		q.seen = map[string]bool{}
+	}
+	if q.seen[embyPath] {
+		return
+	}
+	q.seen[embyPath] = true
+	q.items = append(q.items, dualProbeItem{EmbyPath: embyPath, Label: label})
+	if !q.started {
+		q.started = true
+		go dualProbeWorker()
+		log.Printf("[挂载库探测] ▶ 队列启动（挂载直探：经 Link 插件 ffprobe 挂载文件直写 Emby）")
+	}
+}
+
+// dualProbeWorker 一次一条、间隔 500ms（挂载是网络文件系统，别打满）
+func dualProbeWorker() {
+	for {
+		q := &dualProbeQueue
+		q.mu.Lock()
+		if len(q.items) == 0 {
+			q.started = false
+			q.mu.Unlock()
+			log.Printf("[挂载库探测] ○ 队列排空，worker 待机")
+			return
+		}
+		it := q.items[0]
+		q.items = q.items[1:]
+		q.mu.Unlock()
+
+		dualProbeOne(it)
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// dualProbeOne 探一条：找 dual 库 + 挂载文件 → POST Link 插件 mediaInfo。
+// 每一步都有日志——用户要求「能辨别挂载库获取媒体信息生效」。
+func dualProbeOne(it dualProbeItem) {
+	label := firstNonEmpty(it.Label, path2Base(it.EmbyPath))
+
+	// 1) strm 的 Emby 路径 → 本地相对路径 → 归属库
+	rel := embyPathToLedgerRel(it.EmbyPath)
+	if rel == "" {
+		log.Printf("[挂载库探测] ✗ %s：路径 %s 换算不出本地台账路径（不在媒体根映射内）", label, it.EmbyPath)
+		return
+	}
+	lib := dualLibOfRel(rel)
+	if lib == nil {
+		// 不是 dual 库（或换算不出归属库）——这不是错误：调用方只把 dual 库的排进来
+		log.Printf("[挂载库探测] ○ %s：不属于双库模式，跳过（库未启用 dual）", label)
+		return
+	}
+
+	// 2) 台账相对路径 → 挂载内真实文件（同名换扩展名 + 模糊兜底）
+	mountFile := MountFilePath(lib, rel)
+	if mountFile == "" {
+		log.Printf("[挂载库探测] ✗ %s：挂载内找不到对应文件（strm=%s，挂载根=%s，同名换扩展名都没命中）", label, rel, lib.MountRoot)
+		return
+	}
+
+	// 3) 经 link-service 转发到 Link 插件 /api/link/mediaInfo（双令牌由它注入——
+	//    install 轮换令牌后无需改 VICETK 配置）。地址：setting vicetk.link_service_url，
+	//    留空按 Emby 同宿主机推导 http://<emby host>:5257
+	cfg := loadEmbyRefreshCfgSilent()
+	if cfg.ServerURL == "" {
+		log.Printf("[挂载库探测] ✗ %s：Emby 未配置，无法定位 link-service", label)
+		return
+	}
+	et := vicetkLinkToken()
+	if et == "" {
+		log.Printf("[挂载库探测] ✗ %s：link-service 令牌未配置（setting vicetk.link_token，抄 link-service state.json 的 push_token）", label)
+		return
+	}
+	url := vicetkLinkServiceURL(cfg.ServerURL)
+	if url == "" {
+		log.Printf("[挂载库探测] ✗ %s：link-service 地址无法确定（setting vicetk.link_service_url 为空且 Emby 地址不是 host:port 形态）", label)
+		return
+	}
+
+	body, _ := json.Marshal(map[string]string{
+		"Path":      it.EmbyPath,
+		"ProbePath": mountFile,
+	})
+	req, _ := http.NewRequest(http.MethodPost, url+"/api/forward/mediaInfo", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Link-Token", et)
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	t0 := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("[挂载库探测] ✗ %s：调 Link 插件失败：%v", label, err)
+		return
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Status      string `json:"Status"`
+		StreamCount int    `json:"StreamCount"`
+		Detail      string `json:"Detail"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != 200 || out.Status != "ok" {
+		log.Printf("[挂载库探测] ✗ %s：插件返回 %d（%s）", label, resp.StatusCode, out.Status)
+		return
+	}
+	log.Printf("[挂载库探测] ✔ %s：挂载文件 %s → %d 条轨道写入 Emby（%.1fs）",
+		label, mountPathShort(mountFile), out.StreamCount, time.Since(t0).Seconds())
+}
+
+// embyPathToLedgerRel Emby 路径 → 媒体根下相对路径（path_mapping 反向换算）
+func embyPathToLedgerRel(embyPath string) string {
+	cfg := loadEmbyRefreshCfgSilent()
+	local := embyPathToLocal(cfg.PathMapping, embyPath)
+	root := strings.TrimRight(localMediaRoot(), "/")
+	if root == "" || local == "" {
+		return ""
+	}
+	local = strings.TrimRight(filepath2Slash(local), "/")
+	if !strings.HasPrefix(local, root+"/") {
+		return ""
+	}
+	return strings.TrimPrefix(local, root+"/")
+}
+
+// dualLibOfRel 相对路径归属的库是 dual 模式吗（Local 空走 vicetkLocalNameOfLib 兜底名匹配）
+func dualLibOfRel(rel string) *model.Library {
+	libs := loadLibraries()
+	rel = normLibLocal(rel)
+	for i := range libs {
+		l := &libs[i]
+		local := normLibLocal(l.Local)
+		if local == "" {
+			local = vicetkLocalNameOfLib(*l)
+		}
+		if local == "" {
+			continue
+		}
+		if rel == local || strings.HasPrefix(rel, local+"/") {
+			if libSyncMode(l) == "dual" && strings.TrimSpace(l.MountRoot) != "" {
+				return l
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// vicetkLinkToken link-service 的鉴权令牌（push_token，state.json 双令牌之一；
+// install 轮换不轮换它都由 link-service 侧鉴权兼容）。
+func vicetkLinkToken() string {
+	return strings.TrimSpace(settingValueCompat("vicetk.link_token"))
+}
+
+// vicetkLinkServiceURL link-service 基址：setting vicetk.link_service_url 优先；
+// 留空时按「Emby 与 link-service 同宿主机」推导 http://<emby-host>:5257
+func vicetkLinkServiceURL(embyURL string) string {
+	if v := strings.TrimSpace(settingValueCompat("vicetk.link_service_url")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	// 从 Emby URL 取 host（去 scheme）
+	u := embyURL
+	if i := strings.Index(u, "://"); i >= 0 {
+		u = u[i+3:]
+	}
+	if i := strings.IndexAny(u, "/"); i >= 0 {
+		u = u[:i]
+	}
+	if u == "" {
+		return ""
+	}
+	return "http://" + u + ":5257"
+}
+
+// loadEmbyRefreshCfgSilent 不打日志读 Emby 配置（探测是高频路径）
+func loadEmbyRefreshCfgSilent() embyRefreshCfg {
+	cfg, _ := loadEmbyRefreshCfg()
+	return cfg
+}
+
+// path2Base / filepath2Slash / mountPathShort 小工具
+func path2Base(p string) string {
+	p = filepath2Slash(p)
+	p = strings.TrimRight(p, "/")
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+func filepath2Slash(p string) string {
+	return strings.ReplaceAll(p, "\\", "/")
+}
+
+func mountPathShort(p string) string {
+	p = filepath2Slash(p)
+	if len(p) > 42 {
+		return "…" + p[len(p)-40:]
+	}
+	return p
+}
