@@ -13,7 +13,6 @@ import FieldRow from '@/components/ui/FieldRow.vue'
 import TestBanner, { type BannerState } from '@/components/ui/TestBanner.vue'
 import CopyBox from '@/components/ui/CopyBox.vue'
 import SaveBar from '@/pages/scrape/SaveBar.vue'
-import { configApi, localApi } from '@/api'
 import { plainProps } from '@/utils/autofill'
 import { useSetting } from '@/composables/useSetting'
 import { useFullSetting } from '@/pages/strm/fullSetting'
@@ -144,12 +143,7 @@ const dirty = computed(() => {
  * 用户填过映射的一律不碰
  */
 function autoDetectIfEmpty() {
-  // 推算读的是 Emby 媒体库的路径，飞牛没有这个接口
-  if (isFnos.value || embyMediaRoot.value.trim() || detecting.value) return
-  const s = saved.value
-  if (s.server_url.trim() !== model.value.server_url.trim() || s.api_key.trim() !== model.value.api_key.trim()) return
-  if (!s.server_url.trim() || !s.api_key.trim()) return
-  detectEmbyRoot()
+  // VICETK: 路径映射 UI 已移除——自动推算不再触发；对账跳转带值时由 watch(loading) 直填
 }
 
 async function saveEmby() {
