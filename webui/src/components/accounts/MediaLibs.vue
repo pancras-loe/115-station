@@ -33,6 +33,8 @@ import HButton from '@/components/hero/HButton.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
+import DeployComposeDialog from './DeployComposeDialog.vue'
+import { FileCode } from '@lucide/vue
 import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
 import { libraryApi } from '@/api'
 import type { LibSyncStat, MediaLib, MediaLibsView } from '@/api/library'
@@ -47,6 +49,10 @@ const editing = ref<MediaLib | null>(null)
 const dialogShow = ref(false)
 const batchShow = ref(false)
 const embyShow = ref(false)
+const deployShow = ref(false)
+function openDeploy() {
+  deployShow.value = true
+}
 
 function apply(v: MediaLibsView) {
   emit('update', v)
@@ -198,6 +204,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
           <Tv :size="14" />在 Emby 建库<span v-if="embyGaps" class="gap-dot">{{ embyGaps }}</span>
         </HButton>
         <HButton size="sm" variant="secondary" @click="batchShow = true"><FolderPlus :size="14" />批量添加</HButton>
+        <HButton size="sm" variant="secondary" @click="openDeploy"><FileCode :size="14" />生成部署 Compose</HButton>
         <HButton size="sm" variant="primary" @click="openNew"><Plus :size="14" />添加媒体库</HButton>
       </div>
     </template>
@@ -356,6 +363,8 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <p v-else-if="loading" class="muted">正在读取…</p>
 
     <MediaLibDialog v-if="view" v-model:show="dialogShow" :view="view" :lib="editing" @saved="apply" />
+    <DeployComposeDialog v-model:show="deployShow" :view="view" />
+
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
     <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
     <!-- VICETK: 网盘目录自动建库 -->
