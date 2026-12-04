@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { configApi } from '@/api'
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import HButton from '@/components/hero/HButton.vue'
@@ -105,10 +106,6 @@ function applySuggest(emby: string, local: string, _how: string) {
   embyMediaRoot.value = emby
   localPath.value = local
   if (local) localCustom.value = true
-}
-
-async function detectEmbyRoot() {
-  // 路径映射 UI 已移除：自动推算不再主动触发；对账跳转带值时由 watch(loading) 直填
 }
 
 // 从对账弹窗跳过来时带着推算值（?emby_root= &emby_local=）：等配置读完再填，否则会被读回来的旧值盖掉
