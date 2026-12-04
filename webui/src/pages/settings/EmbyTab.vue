@@ -96,9 +96,6 @@ watch(
     if (m.local && m.local !== root) localCustom.value = true
   },
   { immediate: true },
-)
-
-    detectNote.value = `推算结果与当前一致：${desc}`
     return
   }
   embyMediaRoot.value = root
@@ -107,28 +104,19 @@ watch(
   detectNote.value = `${how}已填入 ${desc}，确认无误后点「保存」`
 }
 
-async function detectEmbyRoot() {
-  detecting.value = true
-  detectNote.value = ''
-  try {
-    const d = await localApi.embyPathSuggest()
-    if (!d.configured) detectNote.value = '先填好 Emby 服务器地址与 API 密钥并保存'
-    else if (d.error) detectNote.value = d.error
-    else if (!d.suggest)
-      detectNote.value = 'Emby 媒体库的目录在本地媒体库根下（含往下一层的库目录）找不到同名目录，推算不出来，请对照 Emby 媒体库路径手动填写'
-    else {
-      const ev = d.evidence?.[0]
-      applySuggest(d.suggest, d.suggest_local || '', ev ? `按 Emby「${ev.location}」⇄ 本地「${ev.local}」` : '')
-    }
-  } catch (e) {
-    toastError(e, '检测失败')
-  } finally {
-    detecting.value = false
-  }
-}
-
 // VICETK: 路径映射简化 —— 「从 Emby 读取」直取媒体库路径列表，点选填入；
 // 「选本地目录」打开媒体根下的目录树点选。替代原来的推算/跟随/改本地一侧流程。
+
+/** VICETK: 路径映射已并入媒体库配置——这里仅保留 state 写入（对账跳转/保存拼回仍用） */
+function applySuggest(emby: string, local: string, _how: string) {
+  embyMediaRoot.value = emby
+  localPath.value = local
+  if (local) localCustom.value = true
+}
+
+async function detectEmbyRoot() {
+  // 路径映射 UI 已移除：自动推算不再主动触发；对账跳转带值时由 watch(loading) 直填
+}
 
 // 从对账弹窗跳过来时带着推算值（?emby_root= &emby_local=）：等配置读完再填，否则会被读回来的旧值盖掉
 watch(
