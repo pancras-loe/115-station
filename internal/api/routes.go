@@ -381,7 +381,6 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		// 媒体库卡片：汇总读（零 115 请求）+ 合并写（附加库 / 转存入口 / 移除库，libraries.go）
 		// 媒体库页面（一个库一条，libapiv2.go）与分类方案（catschemeapi.go），V2 阶段 4
 		protected.GET("/media-libs", h.ListMediaLibs)
-		protected.GET("/media-libs/deploy-compose", h.VicetkDeployCompose) // VICETK: 按库生成部署 compose（vicetkdeploy.go）
 		protected.POST("/media-libs", h.CreateMediaLib)
 		protected.POST("/media-libs/batch", h.CreateMediaLibsBatch)
 		protected.POST("/media-libs/auto-import", h.VicetkAutoImportMediaLibs) // VICETK: 网盘目录一键建库（vicetkautolib.go）

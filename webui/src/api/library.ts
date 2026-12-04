@@ -275,29 +275,6 @@ export const createMediaLib = (req: MediaLibReq) => http.post<MediaLibsView>('/m
 /** 一次建几个库：只给 staging_path 的转存文件夹由后端按路径找、没有就建；全成或全不成 */
 export const createMediaLibsBatch = (libs: MediaLibReq[]) => http.post<MediaLibsView>('/media-libs/batch', { libs })
 export const updateMediaLib = (id: number, req: MediaLibReq) => http.put<MediaLibsView>(`/media-libs/${id}`, req)
-
-/** VICETK: 按媒体库配置生成部署 compose（多 strm/本地/挂载路径映射） */
-export interface DeployComposeEntry {
-  lib_id: number
-  lib_name: string
-  kind: string
-  sync_mode: string
-  local: string
-  host_media: string
-  host_mount: string
-  ctr_media: string
-  ctr_mount: string
-  mount_ro: boolean
-}
-export interface DeployComposeResult {
-  generated_at: string
-  media_root: string
-  mount_root: string
-  entries: DeployComposeEntry[]
-  compose_yaml: string
-  notice: string[]
-}
-export const getDeployCompose = () => http.get<DeployComposeResult>('/media-libs/deploy-compose')
 export const deleteMediaLib = (id: number) => http.del<MediaLibsView>(`/media-libs/${id}`)
 export const dismissMediaLibNotice = () => http.post<{ ok: boolean }>('/media-libs/notice/dismiss', {})
 
