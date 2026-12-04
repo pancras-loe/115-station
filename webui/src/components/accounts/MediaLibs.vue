@@ -20,6 +20,7 @@ import {
   ImageDown,
   Upload,
   LayoutGrid,
+  RefreshCw,
   List,
   Pencil,
   Plus,
@@ -35,6 +36,10 @@ import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
 import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
 import { libraryApi } from '@/api'
+import { syncApi } from '@/api/sync'
+import { useSetting } from '@/composables/useSetting'
+import { defaultFull } from '@/pages/strm/fullSetting'
+import { useQueueStore } from '@/stores/queue'
 import type { LibSyncStat, MediaLib, MediaLibsView } from '@/api/library'
 import { fullTime, relTime } from '@/utils/time'
 import { toastError, useFeedback } from '@/composables/useFeedback'
@@ -47,6 +52,32 @@ const editing = ref<MediaLib | null>(null)
 const dialogShow = ref(false)
 const batchShow = ref(false)
 const embyShow = ref(false)
+
+/** VICETK: 单库「同步建库」——按该库网盘目录在本地 strm 目录内全量建目录与 strm */
+const syncing = ref<Set<number>>(new Set())
+const fullSetting = useSetting<ReturnType<typeof defaultFull>>('full', defaultFull())
+const queue = useQueueStore()
+async function syncLib(l: MediaLib) {
+  if (syncing.value.has(l.id)) return
+  syncing.value.add(l.id)
+  try {
+    const s = fullSetting.saved.value || fullSetting.model.value || defaultFull()
+    const d = await syncApi.runFull({
+      library_ids: [l.id],
+      local_path: s.local_path || '/media',
+      video_ext: s.video_ext,
+      image_ext: s.image_ext,
+      data_ext: s.data_ext,
+      mode: 'fast',
+    })
+    message.success(`「${l.name}」同步建库已提交`)
+    void queue.submitted(d.job_id)
+  } catch (e) {
+    toastError(e, '提交同步建库失败')
+  } finally {
+    syncing.value.delete(l.id)
+  }
+}
 
 function apply(v: MediaLibsView) {
   emit('update', v)
@@ -245,6 +276,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <code class="row-path" :title="`本地：${l.local_abs}`"><HardDrive :size="13" />{{ l.local_abs }}</code>
             </div>
             <div class="lib-ops">
+              <HButton size="sm" variant="ghost" :loading="syncing.has(l.id)" :aria-label="`同步建库 ${l.name}`" :title="`按网盘目录在本地 strm 目录内全量建目录与 strm`" @click="syncLib(l)"><RefreshCw :size="14" /></HButton>
               <HButton size="sm" variant="ghost" :aria-label="`修改 ${l.name}`" @click="openEdit(l)"><Pencil :size="14" /></HButton>
               <HButton size="sm" variant="ghost" :aria-label="`删除 ${l.name}`" @click="remove(l)"><Trash2 :size="14" /></HButton>
             </div>
@@ -279,6 +311,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <span class="tag" :class="{ 'tag-on': l.organize }">{{ l.organize ? '本站整理' : '只同步' }}</span>
             </div>
             <div class="lib-ops">
+              <HButton size="sm" variant="secondary" :loading="syncing.has(l.id)" @click="syncLib(l)"><RefreshCw :size="14" />同步建库</HButton>
               <HButton size="sm" variant="secondary" @click="openEdit(l)"><Pencil :size="14" />修改</HButton>
               <HButton size="sm" variant="ghost" :aria-label="`删除 ${l.name}`" @click="remove(l)"><Trash2 :size="14" /></HButton>
             </div>
