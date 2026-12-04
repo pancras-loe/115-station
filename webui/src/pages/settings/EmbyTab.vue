@@ -96,13 +96,7 @@ watch(
     if (m.local && m.local !== root) localCustom.value = true
   },
   { immediate: true },
-    return
-  }
-  embyMediaRoot.value = root
-  localPath.value = l
-  if (l) localCustom.value = true
-  detectNote.value = `${how}已填入 ${desc}，确认无误后点「保存」`
-}
+)
 
 // VICETK: 路径映射简化 —— 「从 Emby 读取」直取媒体库路径列表，点选填入；
 // 「选本地目录」打开媒体根下的目录树点选。替代原来的推算/跟随/改本地一侧流程。
