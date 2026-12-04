@@ -381,13 +381,17 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 		return
 	}
 	base, key := cfg.ServerURL, cfg.APIKey
-	// 读影片完整 DTO（PUT 需要整条：少带字段会被清空）
-	var item map[string]any
-	q := url.Values{"Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating"}, "EnableUserData": {"false"}}
-	if err := embyGetJSONAny(base, key, "/Items/"+url.PathEscape(t.ID), q, &item); err != nil {
+	// 读影片完整 DTO（PUT 需要整条：少带字段会被清空）。
+	// /Items?Ids= 形态（与 embyGetPerson 同款：不触发用户视角的按需刷新）
+	var page struct {
+		Items []map[string]any `json:"Items"`
+	}
+	q := url.Values{"Ids": {t.ID}, "Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating"}, "EnableUserData": {"false"}}
+	if err := embyGetJSONAny(base, key, "/Items", q, &page); err != nil || len(page.Items) == 0 {
 		vlog("[演职人员] ○ 《%s》读影片 DTO 失败，跳过角色同步: %v", t.Name, err)
 		return
 	}
+	item := page.Items[0]
 	people, _ := item["People"].([]any)
 	if len(people) == 0 {
 		return
