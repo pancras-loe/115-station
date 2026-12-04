@@ -554,6 +554,15 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 		return r, fmt.Errorf("遍历 115 目录失败: %w", err)
 	}
 	r.modeUsed, r.complete, r.videos, r.assets = modeUsed, complete, len(videos), len(assets)
+
+	// VICETK: 目录骨架镜像——网盘目录树（含空目录）在本地建齐（2026-12-05）。
+	// strm 只对视频生成，但空分类目录（还没放片的）也要出现在本地，
+	// 用户预期本地目录结构 = 网盘目录结构
+	if err == nil && r.name != "" {
+		if n := mirrorEmptyDirs(ops, cid, p.LocalPath, r.name, 1); n > 0 {
+			log.Printf("[同步] + 目录骨架镜像：新建 %d 个本地目录（含网盘空目录）", n)
+		}
+	}
 	if t.acct != acctMain {
 		// 附加账号的文件：直链与台账都带账号（acctlibs.go）
 		for i := range videos {
