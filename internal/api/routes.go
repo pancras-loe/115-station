@@ -115,6 +115,17 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动同步 cron 调度器（每分钟检查 full / incr 配置）
 	StartSyncScheduler(h)
+	// VICETK: 演职人员补全被服务重启打断的自动续跑（启动后 30 秒检查一次；
+	// 标记在中断时写入 personfill.resume——手动任务不该因部署重启无声消失）
+	go func() {
+		time.Sleep(30 * time.Second)
+		if v := h.Config.GetSetting(personFillResumeSetting); strings.TrimSpace(v) == "1" {
+			_ = h.Config.SaveSetting(personFillResumeSetting, "")
+			if _, err := enqueuePersonJob(h, "web", jobPriorityManual); err == nil {
+				log.Printf("[演职人员] ○ 服务重启后自动续跑上次被打断的补全任务（从断点片目接着补）")
+			}
+		}
+	}()
 
 	// 启动转存目录守望者（下载完成后 ~1 分钟自动整理）
 	StartTransferWatcher(h)

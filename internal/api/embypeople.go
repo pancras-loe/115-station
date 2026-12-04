@@ -1084,8 +1084,14 @@ scan:
 	}
 	if stopped || capped || broken {
 		h.savePersonFillCursor(stopAt)
+		// VICETK: 被打断（服务重启/停止请求）的演职任务记录在案——启动恢复钩子
+		// 据此自动重排续跑（手动启用的任务不该因部署重启就无声消失）
+		if stopped {
+			_ = h.Config.SaveSetting(personFillResumeSetting, "1")
+		}
 	} else {
 		h.savePersonFillCursor(0) // 绕满一圈，下次从头
+		_ = h.Config.SaveSetting(personFillResumeSetting, "")
 	}
 	if broken && titles == 0 {
 		return jobOutcome{}, errors.New("读取 Emby 片目失败，详见日志")
@@ -1245,6 +1251,9 @@ func (h *Handler) savePersonFillCursor(n int) {
 		log.Printf("[演职人员] ✗ 保存续扫位置失败: %v", err)
 	}
 }
+
+// personFillResumeSetting 被中断的演职任务标记（启动恢复用）
+const personFillResumeSetting = "personfill.resume"
 
 // enqueuePersonJob 入队。定时与手动共用一个去重键：排着一个就不再排第二个
 func enqueuePersonJob(h *Handler, source string, priority int) (model.TaskJob, error) {
