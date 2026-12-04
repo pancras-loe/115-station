@@ -2,9 +2,12 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"html"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -334,6 +337,104 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 	if r.cfg.Image {
 		r.saveActorImages(t, dir, actors)
 	}
+	// VICETK（2026-12-05）：NFO 的中文演员名/角色名同步写进 Emby 影片条目的
+	// People（POST /Items/{影片id} 整 DTO）——刷新（ReplaceAll/Full）只会让 TMDB
+	// 英文 Role 回盖，NFO 读取器也合并不进内嵌 People；DTO 直写是唯一可靠路径
+	// actors 只带名字；角色名从改写后的 NFO 文本直接解析（name→role）
+	if len(actors) > 0 {
+		go r.syncEmbyPeople(t, nfoRolePairs(text))
+	}
+}
+
+// nfoRolePairs 解析 NFO 文本里的 <actor> 段 → {name: role}（中文名与角色都已是改写后的）
+func nfoRolePairs(src string) map[string]string {
+	out := map[string]string{}
+	for _, block := range reNFOActor.FindAllString(src, -1) {
+		nm := reNFOActorName.FindStringSubmatch(block)
+		rm := reNFOActorRole.FindStringSubmatch(block)
+		if nm == nil || rm == nil {
+			continue
+		}
+		name := strings.TrimSpace(html.UnescapeString(nm[1]))
+		role := strings.TrimSpace(html.UnescapeString(rm[1]))
+		if name != "" && role != "" {
+			out[name] = role
+		}
+	}
+	return out
+}
+
+// syncEmbyPeople 把 NFO 演员段（中文名/角色）写进 Emby 影片条目的 People。
+// 失败仅记日志（对齐是尽力而为，不能阻塞演职补全主流程）。
+func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]string) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("[演职人员] ✗ 《%s》Emby 人物同步异常: %v", t.Name, v)
+		}
+	}()
+	cfg, ok := loadEmbyRefreshCfg()
+	if !ok || t.ID == "" {
+		return
+	}
+	base, key := cfg.ServerURL, cfg.APIKey
+	// 读影片完整 DTO（含 People）
+	var item map[string]any
+	if err := embyGetJSONAny(base, key, "/Items/"+url.PathEscape(t.ID), url.Values{
+		"Fields": {"People,ProviderIds,Overview,SortName,Path,Settings"}, "EnableUserData": {"false"},
+	}, &item); err != nil {
+		return
+	}
+	people, _ := item["People"].([]any)
+	if len(people) == 0 {
+		return
+	}
+	changed := 0
+	for _, pi := range people {
+		p, _ := pi.(map[string]any)
+		if p == nil || p["Type"] != "Actor" {
+			continue
+		}
+		name, _ := p["Name"].(string)
+		if role, ok := roleByName[name]; ok {
+			if cur, _ := p["Role"].(string); cur != role {
+				p["Role"] = role
+				changed++
+			}
+		}
+	}
+	if changed == 0 {
+		return
+	}
+	// 写回（POST /Items/{id}）
+	body, err := json.Marshal(item)
+	if err != nil {
+		return
+	}
+	resp, err := embyRequest(http.MethodPost, base, key, "/Items/"+url.PathEscape(t.ID), nil, body)
+	if err != nil {
+		log.Printf("[演职人员] ✗ 《%s》Emby 角色同步失败: %v", t.Name, err)
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode >= 400 {
+		log.Printf("[演职人员] ✗ 《%s》Emby 角色同步返回 %d", t.Name, resp.StatusCode)
+		return
+	}
+	log.Printf("[演职人员] ✓ 《%s》NFO 中文角色已同步 Emby（%d 个）", t.Name, changed)
+}
+
+// embyGetJSONAny 通用 GET（map 形态）
+func embyGetJSONAny(base, key, path string, q url.Values, out any) error {
+	resp, err := embyRequest(http.MethodGet, base, key, path, q, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 // saveActorImages 演员头像存进 .actors（只看前 MaxCast 位，与补全同一个范围）
