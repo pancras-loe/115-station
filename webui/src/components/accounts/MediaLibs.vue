@@ -36,7 +36,7 @@ import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
 import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
 import { libraryApi } from '@/api'
-import { syncApi } from '@/api/sync'
+import { runFull as runFullSyncApi } from '@/api/sync'
 import { useSetting } from '@/composables/useSetting'
 import { defaultFull } from '@/pages/strm/fullSetting'
 import { useQueueStore } from '@/stores/queue'
@@ -62,7 +62,7 @@ async function syncLib(l: MediaLib) {
   syncing.value.add(l.id)
   try {
     const s = fullSetting.saved.value || fullSetting.model.value || defaultFull()
-    const d = await syncApi.runFull({
+    const d = await runFullSyncApi({
       library_ids: [l.id],
       local_path: s.local_path || '/media',
       video_ext: s.video_ext,
