@@ -219,12 +219,15 @@ func vicetkLinkServiceURL(embyURL string) string {
 	if v := strings.TrimSpace(settingValueCompat("vicetk.link_service_url")); v != "" {
 		return strings.TrimRight(v, "/")
 	}
-	// 从 Emby URL 取 host（去 scheme）
+	// 从 Emby URL 取 host（去 scheme、去端口——8096 是 Emby 的，link-service 是 5257）
 	u := embyURL
 	if i := strings.Index(u, "://"); i >= 0 {
 		u = u[i+3:]
 	}
 	if i := strings.IndexAny(u, "/"); i >= 0 {
+		u = u[:i]
+	}
+	if i := strings.LastIndex(u, ":"); i >= 0 && !strings.Contains(u[i:], "]") {
 		u = u[:i]
 	}
 	if u == "" {
