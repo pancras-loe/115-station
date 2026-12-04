@@ -546,12 +546,6 @@ watch(
   font-size: 12.5px;
   line-height: 1.7;
 }
-.root-ro {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-}
 .tab {
   display: flex;
   flex-direction: column;
@@ -564,104 +558,6 @@ watch(
   align-items: stretch;
 }
 
-/* 映射与转换测试共用一张网格：两行的输入框、箭头上下对齐，一眼看出「这边进、那边出」 */
-.map {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
-  gap: 12px 10px;
-  align-items: end;
-}
-/* VICETK: 路径映射点选浮层与按钮组 */
-.map-actions {
-  display: flex;
-  gap: 8px;
-}
-.pick-panel {
-  margin-top: 12px;
-  border: 1px solid var(--bd-1, #ccc);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: var(--bg-2, #fafafa);
-}
-.pick-title {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  word-break: break-all;
-}
-.pick-row {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  padding: 3px 0;
-  font-size: 13px;
-  flex-wrap: wrap;
-}
-.pick-name {
-  font-weight: 600;
-  min-width: 80px;
-}
-.pick-path {
-  font-family: inherit;
-  font-size: 12.5px;
-  background: none;
-  border: 1px dashed var(--bd-1, #ccc);
-  border-radius: 6px;
-  padding: 2px 8px;
-  cursor: pointer;
-  word-break: break-all;
-  text-align: left;
-}
-.pick-path:hover:not(:disabled) {
-  border-style: solid;
-}
-.pick-path:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.pick-none {
-  color: var(--muted, #999);
-  font-size: 12px;
-}
-.tree-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 6px;
-}
-.muted {
-  color: var(--muted, #999);
-}
-.cell {
-  min-width: 0;
-}
-.cell-label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-bottom: 5px;
-  font-size: 12px;
-  color: var(--c-text-3);
-}
-.span-rest {
-  grid-column: 3 / -1;
-}
-.arrow {
-  padding-bottom: 8px;
-  color: var(--c-text-3);
-}
-.probe-empty {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: var(--r-lg);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: 12px;
-  color: var(--muted);
-}
 .side-warn {
   margin: 10px 0 0;
   font-size: 12px;
@@ -692,15 +588,6 @@ watch(
   }
 }
 @media (max-width: 720px) {
-  .map {
-    grid-template-columns: 1fr;
-  }
-  .arrow {
-    display: none;
-  }
-  .span-rest {
-    grid-column: auto;
-  }
 }
 </style>
 
