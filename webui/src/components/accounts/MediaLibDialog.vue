@@ -177,7 +177,6 @@ async function submit() {
 <template>
   <HModal v-model:show="show" :title="isNew ? '添加媒体库' : `修改「${lib?.name}」`" width="640px" persistent>
     <div class="form">
-      <!-- VICETK: 子目录自动建库开关（仅新建；把原独立弹窗并入这里） -->
       <FieldRow v-if="showAccount" label="账号" tip="这个库在哪个 115 账号上。115 网盘目录和转存文件夹都是这个账号里的。">
         <HSelect
           :model-value="form.account"
@@ -272,7 +271,6 @@ async function submit() {
       >
         <HSegmented :model-value="form.upload" :options="UPLOAD_OPTS" size="sm" @update:model-value="(v) => (form.upload = v as boolean)" />
       </FieldRow>
-      </template>
     </div>
     <template #footer>
       <HButton variant="tertiary" @click="show = false">取消</HButton>
