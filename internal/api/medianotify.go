@@ -16,6 +16,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+
+	xdraw "golang.org/x/image/draw"
+	_ "image/gif"
+	_ "image/png"
 	"io"
 	"log"
 	"mime/multipart"
@@ -697,8 +703,15 @@ func tgEscape(s string) string {
 	return r.Replace(s)
 }
 
-// sendTelegramPhotoHTML TG sendPhoto（URL 图 + HTML caption）——fanart 公网 URL
+// sendTelegramPhotoHTML TG 入库卡片发送：拉图→缩放 431x242（用户模版规格）→
+// 字节直传；拉取/缩放失败退 URL 直发（TG 服务器自己拉）；再退文本
 func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
+	if data, err := fetchHTTPBytes(photoURL, 12*time.Second); err == nil && len(data) > 0 {
+		if scaled := scaleToTelegramCard(data); len(scaled) > 0 {
+			return sendTelegramPhotoData(cfg, caption, scaled)
+		}
+		return sendTelegramPhotoData(cfg, caption, data)
+	}
 	client := &http.Client{Timeout: 20 * time.Second}
 	if proxyURL := getProxyURL(); proxyURL != "" {
 		if pu, err := parseProxyURL(proxyURL); err == nil {
@@ -720,4 +733,34 @@ func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
 		return sendTelegram(cfg, caption)
 	}
 	return nil
+}
+
+// scaleToTelegramCard 入库卡片首图：431x242（VICETK 用户模版规格）。
+// 原图裁中缩放（cover）保横向比例；JPEG 输出
+func scaleToTelegramCard(data []byte) []byte {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	const w, h = 431, 242
+	bounds := src.Bounds()
+	sw, sh := bounds.Dx(), bounds.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	scale := float64(w) / float64(sw)
+	if hs := float64(h) / float64(sh); hs > scale {
+		scale = hs
+	}
+	cropW := int(float64(w) / scale)
+	cropH := int(float64(h) / scale)
+	x0 := bounds.Min.X + (sw-cropW)/2
+	y0 := bounds.Min.Y + (sh-cropH)/2
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, image.Rect(x0, y0, x0+cropW, y0+cropH), xdraw.Over, nil)
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
+		return nil
+	}
+	return out.Bytes()
 }
