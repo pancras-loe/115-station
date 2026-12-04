@@ -145,9 +145,18 @@ func gatherEmbyLibDirs() (dirs []embyLibDir, warnings []string) {
 	root := strings.TrimRight(strings.ReplaceAll(mediaRoot(), `\`, "/"), "/")
 	legacy := ""
 	for _, l := range loadLibraries() {
+		// VICETK: Local 空（老数据迁移：跟随网盘目录名）不再跳过——回退网盘路径末段，
+		// 让总库（如 /ESrtm）也能出现在「在 Emby 建库」候选里做全量建库
 		local := normLibLocal(l.Local)
 		if local == "" {
-			continue
+			seg := strings.Trim(strings.ReplaceAll(filepath.ToSlash(l.Path), "\\", "/"), "/")
+			if seg != "" {
+				local = seg[strings.LastIndex(seg, "/")+1:]
+			}
+			if strings.TrimSpace(local) == "" {
+				warnings = append(warnings, fmt.Sprintf("「%s」没有本地目录也没有网盘路径，跳过", l.Name))
+				continue
+			}
 		}
 		abs := root + "/" + local
 		mode := l.Scrape

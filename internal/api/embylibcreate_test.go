@@ -62,8 +62,8 @@ func TestPlanEmbyLibsAgainstEmby(t *testing.T) {
 		{Name: "动画", CollectionType: "tvshows", Locations: []string{"/mnt/media/A/动漫/日本"}},
 	}
 	cs := planEmbyLibs(dirs, folders, "/media#/mnt/media", nil)
-	if c := findCand(t, cs, "cat:电影/华语电影"); c.Action != embyLibSkip || c.Paths[0].State != embyPathCovered {
-		t.Fatalf("已覆盖：%+v", c)
+	if c := findCand(t, cs, "cat:电影/华语电影"); c.Action != embyLibRepair || c.Paths[0].State != embyPathCovered {
+		t.Fatalf("已覆盖改判修复：%+v", c)
 	}
 	if c := findCand(t, cs, "cat:电影/欧美电影"); c.Action != embyLibAdd || c.TargetID != "42" {
 		t.Fatalf("同名加路径：%+v", c)
