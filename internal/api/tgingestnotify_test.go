@@ -5,47 +5,44 @@ import (
 	"testing"
 )
 
-// TestTgIngestCaptionHTML VICETK 入库卡片六行模版渲染（TG HTML 模式）
+// TestTgIngestCaptionHTML VICETK 入库卡片（ETK 排版）渲染
 func TestTgIngestCaptionHTML(t *testing.T) {
 	e := mediaNotifEntry{
 		Title: "测试影片", Year: "2025", Kind: "剧集",
 		Episodes: "E01-E12（全）",
-		orgMedia: &TmdbMedia{Overview: strings.Repeat("剧情内容", 30)},
+		Overview: strings.Repeat("剧情内容", 60),
 	}
 	s := tgIngestCaptionHTML(e)
-	// 第 2 行：片名+入库成功（粗体）
-	if !strings.Contains(s, "<b>测试影片（2025） → 入库成功</b>") {
+	// 第 1 行：📺 图标 + 粗体标题 + 入库成功
+	if !strings.Contains(s, "📺 <b>测试影片（2025）</b> ✨ 入库成功") {
 		t.Fatalf("标题行: %q", s)
 	}
-	// 第 3 行：季集（紫色标记 + 单季集范围）
-	if !strings.Contains(s, "<b>🟣 季集：</b>S01 E01-E12") {
-		t.Fatalf("季集行: %q", s)
+	// 集数行（🎞️ + code 等宽，ETK 形态 S01E01-E12）
+	if !strings.Contains(s, "🎞️ <b>集数</b>: <code>S01E01-E12</code>") {
+		t.Fatalf("集数行: %q", s)
 	}
-	// 第 4 行：入库时间（蓝色标记 + 时间格式）
-	if !strings.Contains(s, "<b>🔵 入库时间：</b>2026/") {
+	// 时间行（⏰ + code）
+	if !strings.Contains(s, "⏰ <b>时间</b>: <code>2026/") {
 		t.Fatalf("时间行: %q", s)
 	}
-	// 第 5 行：红色分隔线
-	if !strings.Contains(s, "🔴") {
-		t.Fatalf("分隔线: %q", s)
-	}
-	// 第 6 行：剧情 70 rune 截断
-	if !strings.Contains(s, "<b>⚫ 剧情：</b>") {
+	// 剧情行（📝，200 rune 截断）
+	if !strings.Contains(s, "📝 <b>剧情</b>: ") {
 		t.Fatalf("剧情行: %q", s)
 	}
-	if n := len([]rune(strings.TrimPrefix(s[strings.Index(s, "⚫ 剧情：</b>")+len("⚫ 剧情：</b>"):], ""))); n > 70 {
+	idx := strings.Index(s, "📝 <b>剧情</b>: ")
+	if n := len([]rune(s[idx+len("📝 <b>剧情</b>: "):])); n > 200 {
 		t.Fatalf("剧情未截断: %d", n)
 	}
-	// 电影：无季集行
-	e2 := mediaNotifEntry{Title: "电影X", Year: "1999", Kind: "电影"}
+	// 电影：无集数行、🎬 图标
+	e2 := mediaNotifEntry{Title: "电影X", Year: "1999", Kind: "电影", Overview: "剧情"}
 	s2 := tgIngestCaptionHTML(e2)
-	if strings.Contains(s2, "季集") {
-		t.Fatalf("电影不应有季集行: %q", s2)
+	if strings.Contains(s2, "集数") || !strings.Contains(s2, "🎬") {
+		t.Fatalf("电影形态: %q", s2)
 	}
-	// 多季形态
+	// 多季形态 S01-S05
 	e3 := mediaNotifEntry{Title: "多季剧", Year: "2020", Kind: "剧集"}
 	s3 := tgIngestCaptionHTML(e3)
-	if !strings.Contains(s3, "<b>🟣 季集：</b>S01") {
+	if !strings.Contains(s3, "S01") {
 		t.Fatalf("多季默认行: %q", s3)
 	}
 }

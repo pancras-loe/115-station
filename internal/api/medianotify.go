@@ -628,45 +628,46 @@ func fetchHTTPBytes(url string, timeout time.Duration) ([]byte, error) {
 }
 
 
-// tgIngestCaptionHTML VICETK 入库卡片 caption（TG HTML 模式，用户六行模板）：
+// tgIngestCaptionHTML VICETK 入库卡片 caption（TG HTML 模式，ETK 排版）：
 //
-//	第 2 行  影片中文名(年份) → 入库成功     黑色粗体
-//	第 3 行  季集：S01 / S01 E01-E60 / S01-S05   紫色粗体标题+紫色内容
-//	第 4 行  入库时间：2026/10/01 23:59:59    蓝色粗体标题+蓝色内容
-//	第 5 行  分隔线                          红色
-//	第 6 行  剧情：70 字截断                  黑色粗体标题+黑色内容
+//	🎬 <b>片名(年份)</b> ✨ 入库成功
+//	🎞️ <b>集数</b>: <code>S01E01-E03</code>（剧集才有）
+//	⏰ <b>时间</b>: <code>2026/12/05 16:57:45</code>
+//	📝 <b>剧情</b>: 200 字截断
 //
-// （第 1 行是图片本身：fanart 由 sendPhoto 的 photo 参数承载）
-// TG HTML 支持的实体只有 b/strong/i/em/u/s/a/code/pre + <a>；颜色用 TG 官方
-// 专属 emoji 表情（🟣 紫 🔵 🔴 ⚫ 黑）近似表达，粗体用 <b>。
+// 排版与 emoji 对齐 ETK handler/telegram.py 的 send_media_notification（2026-12-05 参照落地）。
+// 格式用 HTML 模式（<b> 粗体 / <code> 等宽）而非 MarkdownV2——HTML 转义只 &lt;&gt;&amp; 三字符，
+// 对外部元数据（片名/剧情里的标点）远比 MarkdownV2 的 18 字符转义稳。
 func tgIngestCaptionHTML(e mediaNotifEntry) string {
 	head := e.headline()
-	var b strings.Builder
-	// 第 2 行：片名 → 入库成功（黑色粗体）
-	b.WriteString("<b>" + tgEscape(head) + " → 入库成功</b>\n")
-	// 第 3 行：季集（紫色）——剧集才有；电影跳过。
-	// 形态：S01（单季无集号）/ S01 E01-E60（单季带集范围）/ S01-S05（多季）
+	icon := "🎬"
 	if e.Kind == "剧集" {
-		b.WriteString("<b>🟣 季集：</b>" + tgEscape(e.seasonRange()) + "\n")
+		icon = "📺"
 	}
-	// 第 4 行：入库时间（蓝色）
-	b.WriteString("<b>🔵 入库时间：</b>" + time.Now().Format("2006/01/02 15:04:05") + "\n")
-	// 第 5 行：分隔线（红色）
-	b.WriteString("🔴 ———————————🔴\n")
-	// 第 6 行：剧情（黑色，70 rune 截断）
+	var b strings.Builder
+	// 第 1 行：图标 + 标题 + 入库成功（ETK：✨ 入库成功）
+	b.WriteString(icon + " <b>" + tgEscape(head) + "</b> ✨ 入库成功\n")
+	// 集数行（剧集才有，与 ETK 🎞️ *集数* 同位）：本季集范围 / 多季范围
+	if e.Kind == "剧集" {
+		if s := e.seasonRange(); s != "" {
+			b.WriteString("🎞️ <b>集数</b>: <code>" + tgEscape(s) + "</code>\n")
+		}
+	}
+	// 时间行（ETK：⏰ *时间*）
+	b.WriteString("⏰ <b>时间</b>: <code>" + time.Now().Format("2006/01/02 15:04:05") + "</code>\n")
+	// 剧情行（ETK：📝 *剧情*，200 字）
 	ov := e.Overview
 	if ov == "" && e.orgMedia != nil {
 		ov = e.orgMedia.Overview
 	}
 	if ov != "" {
 		r := []rune(ov)
-		if len(r) > 70 {
-			r = r[:70]
+		if len(r) > 200 {
+			r = r[:200]
 		}
-		b.WriteString("<b>⚫ 剧情：</b>" + tgEscape(string(r)))
+		b.WriteString("📝 <b>剧情</b>: " + tgEscape(string(r)))
 	}
-	out := b.String()
-	return truncateStr(out, 1000)
+	return truncateStr(b.String(), 1000)
 }
 
 // seasonRange 季集显示：S01 / S01 E01-E60 / S01-S05（TG 卡片第 3 行）。
@@ -713,7 +714,8 @@ func (e mediaNotifEntry) seasonRange() string {
 	if ep == "" {
 		return fmt.Sprintf("S%02d", n)
 	}
-	return fmt.Sprintf("S%02d %s", n, ep)
+	// ETK 形态：S01E01-E12（季号与集范围连写，无空格）
+	return fmt.Sprintf("S%02d%s", n, ep)
 }
 
 // tgEscape TG HTML 转义
