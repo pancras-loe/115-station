@@ -611,7 +611,12 @@ func sendMediaNotifBatch(cfg *MessageConfig, items []mediaNotifEntry) {
 	}
 	// 飞书 / QQ OneBot / QQ 官方：文本汇总
 	sendExtraChannels(cfg, notifyMsg{Kind: kindIngest, Title: title, Content: strings.Join(lines, "\n"), Image: items[0].PosterURL})
-	log.Printf("[通知] 聚合入库通知已发送: %d 部", len(items))
+	// 逐条列出卡片标题：聚合之后「几部、分别是哪几季」是排查时最需要的一行
+	names := make([]string, 0, len(items))
+	for _, e := range items {
+		names = append(names, e.headline())
+	}
+	log.Printf("[通知] 聚合入库通知已发送: %d 部 —— %s", len(items), strings.Join(names, " / "))
 }
 
 // pickPicURL 选企微 news 卡片的封面图。PosterAlt 是 Emby 内网封面直链，

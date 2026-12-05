@@ -172,6 +172,13 @@ func TestParseEpFromStrmPath(t *testing.T) {
 			"/media/ESrtm/电视剧/某剧(2018)/某剧.S03E01.strm",
 			epInfo{Series: "某剧", Year: "2018", Season: 3, Ep: 1},
 		},
+		{
+			// 现场（2026-12-05《异人之下》）：第二季的季目录叫「决战！碧游村」，
+			// 跟剧名完全不同 —— 季目录只能提供季号，剧名必须取它上一级
+			"季目录名与剧名不同",
+			"/media/ESrtm/中文电视剧/大陆TV/异人之下(2023){tmdb=225941}/决战！碧游村(2025).S02/决战！碧游村(2025).S02E07.WEB1080P.Mandarin.CHS.strm",
+			epInfo{Series: "异人之下", Year: "2023", Season: 2, Ep: 7},
+		},
 	}
 	for _, c := range cases {
 		got := parseEpFromStrmPath(c.path)
