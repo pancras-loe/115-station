@@ -130,9 +130,9 @@ func (c *deleteCard) enrich() {
 	}
 	isTV := c.Kind == "剧集" || c.Kind == "季" || c.Kind == "单集"
 	m, err := tc.getByTmdbID(c.Tmdb, isTV)
-	if (err != nil || m == nil) && isTV {
-		// 剧集查不到很可能是电影（Folder 事件没有 Type）
-		m, err = tc.getByTmdbID(c.Tmdb, false)
+	if err != nil || m == nil {
+		// Folder 事件没有 Type，猜错 movie/tv 很正常：按另一种再取一次
+		m, err = tc.getByTmdbID(c.Tmdb, !isTV)
 	}
 	if err != nil || m == nil {
 		return
