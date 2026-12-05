@@ -30,8 +30,12 @@ var embyDelGrace = 3 * time.Second
 // 同一条目的事件在这段时间内都算同一次删除（原 embyDeleteDuplicate 的窗口）
 const embyDelWindow = 2 * time.Minute
 
-// embyDelSend 可替换，测试里收消息用
-var embyDelSend = func(title, content string) { go NotifyMessage(kindDelete, title, content) }
+// embyDelSend 可替换，测试里收消息用。
+// VICETK（2026-12-05 用户要求）：删除通知标题后带「删除成功」状态词——
+// 纯文本进多渠道（企微/飞书安全）；TG 渠道在发送层转成 <i>斜体</i>（无粗体）
+var embyDelSend = func(title, content string) {
+	go NotifyMessage(kindDelete, title+"：删除成功", content)
+}
 
 type embyDelNotice struct {
 	title   string // 空 = 不推这次删除本身（本站自产的回声），只在深删被拦下 / 失败时单报

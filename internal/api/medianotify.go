@@ -645,8 +645,8 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 		icon = "📺"
 	}
 	var b strings.Builder
-	// 第 1 行：图标 + 标题 + 入库成功（ETK：✨ 入库成功）
-	b.WriteString(icon + " <b>" + tgEscape(head) + "</b> ✨ 入库成功\n")
+	// 第 1 行：图标 + 粗体标题 + 粗体入库成功（用户要求：入库成功也粗体）
+	b.WriteString(icon + " <b>" + tgEscape(head) + " ✨ 入库成功</b>\n")
 	// 集数行（剧集才有，与 ETK 🎞️ *集数* 同位）：本季集范围 / 多季范围
 	if e.Kind == "剧集" {
 		if s := e.seasonRange(); s != "" {

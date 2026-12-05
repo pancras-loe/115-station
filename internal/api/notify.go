@@ -264,7 +264,13 @@ func NotifyMessage(kind notifyKind, title, content string) {
 
 	// Telegram
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		go sendTelegram(cfg.TG, fullMsg)
+		// VICETK（2026-12-05）：删除通知的状态词「删除成功」在 TG（HTML 模式）里
+		// 转成斜体（无粗体）；其它渠道保持纯文本（企微/飞书不认 HTML 实体）
+		msg := fullMsg
+		if kind == kindDelete {
+			msg = strings.Replace(msg, "删除成功", "<i>删除成功</i>", 1)
+		}
+		go sendTelegram(cfg.TG, msg)
 	}
 
 	// 飞书 / QQ OneBot / QQ 官方机器人 / IYUU / Webhook

@@ -14,7 +14,7 @@ func TestTgIngestCaptionHTML(t *testing.T) {
 	}
 	s := tgIngestCaptionHTML(e)
 	// 第 1 行：📺 图标 + 粗体标题 + 入库成功
-	if !strings.Contains(s, "📺 <b>测试影片（2025）</b> ✨ 入库成功") {
+	if !strings.Contains(s, "📺 <b>测试影片（2025） ✨ 入库成功</b>") {
 		t.Fatalf("标题行: %q", s)
 	}
 	// 集数行（🎞️ + code 等宽，ETK 形态 S01E01-E12）
