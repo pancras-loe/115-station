@@ -19,8 +19,11 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -262,4 +265,80 @@ func mountPathShort(p string) string {
 		return "…" + p[len(p)-40:]
 	}
 	return p
+}
+
+// ProbeChangedDirs 只对「本轮变动目录」做挂载直探（2026-12-05 用户要求：
+// 增量模式下挂载探测不必全库重来，变到哪探到哪）。
+//
+// paths 是本轮增量真正动过的本地绝对路径（新增/移动后的目录、被删的旧目录）。
+// 被删的、已经不存在的路径直接跳过；剩下的逐个走 Emby 该目录下的条目，
+// dual 库的排进直探队列，其余留给原有探测链路（这里不建任务，避免和 metafill 抢）。
+// 返回排进队列的条数；0 表示本轮没有需要探的（日志一行说明）。
+func (h *Handler) ProbeChangedDirs(paths []string) (int, string) {
+	if len(paths) == 0 {
+		return 0, "本轮无变动，无需探测"
+	}
+	ecfg, ok := loadEmbyRefreshCfg()
+	if !ok {
+		return 0, "Emby 未配置，跳过探测"
+	}
+	// 同一目录下的多个路径只留最浅的一个：变动的常常是一批文件，逐个遍历是重复请求
+	roots := shallowPaths(paths)
+	ledger := scanLedgerTitlesCached()
+	seen := map[string]bool{}
+	queued, dirs := 0, 0
+	for _, root := range roots {
+		if st, err := os.Stat(root); err != nil || !st.IsDir() {
+			continue // 删掉的路径没什么可探
+		}
+		dirs++
+		n, err := walkLocalEmby(ecfg, root, ledger, func(_ string, it embyExtractItem) {
+			if it.ID == "" || seen[it.ID] || !it.needsProbe(ecfg.PathMapping) {
+				return
+			}
+			rel := embyPathToLedgerRel(it.Path)
+			if rel == "" || dualLibOfRel(rel) == nil {
+				return // 只有双库（挂载直探）的条目走这里
+			}
+			seen[it.ID] = true
+			QueueDualProbe(it.Path, it.label())
+			queued++
+		})
+		if err != nil {
+			log.Printf("[挂载库探测] ✗ 遍历 %s 失败: %v", mountPathShort(root), err)
+			continue
+		}
+		_ = n
+	}
+	if queued == 0 {
+		return 0, fmt.Sprintf("已扫 %d 个变动目录，没有缺媒体信息、需要直探的条目", dirs)
+	}
+	log.Printf("[挂载库探测] ○ 变动目录 %d 个，排入直探 %d 条（只探缺媒体信息的双库条目）", dirs, queued)
+	return queued, fmt.Sprintf("变动目录 %d 个，排入挂载直探 %d 条", dirs, queued)
+}
+
+// shallowPaths 去重并去掉被更上层覆盖的路径（/a 在，/a/b 就不必再列一次）
+func shallowPaths(paths []string) []string {
+	clean := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
+		if p != "" {
+			clean = append(clean, p)
+		}
+	}
+	sort.Strings(clean)
+	out := make([]string, 0, len(clean))
+	for _, p := range clean {
+		covered := false
+		for _, kept := range out {
+			if p == kept || strings.HasPrefix(p, kept+"/") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, p)
+		}
+	}
+	return out
 }

@@ -182,6 +182,11 @@ type incrSummary struct {
 	Suppressed       int    `json:"suppressed"` // 整理自己产生、已由整理落盘的变更，本轮跳过
 	Elapsed          string `json:"elapsed"`
 
+	// ChangedPaths 本轮真正动过的本地绝对路径（新增的最浅目录、删除、整目录搬迁）。
+	// 下游（同步媒体库流水线的库刷新 / 媒体库海报 / 挂载探测）据此只处理受影响的
+	// 媒体库与目录，不再整库全量重来（用户 2026-12-05 要求）
+	ChangedPaths []string `json:"changed_paths,omitempty"`
+
 	// ---- 回退目录遍历的账（排查「为什么这一轮跑了十几分钟」）----
 	DirsShallow int `json:"dirs_shallow"` // 浅遍历目标数（只列本层）
 	DirsDeep    int `json:"dirs_deep"`    // 深遍历目标数（递归整棵子树）
@@ -1243,6 +1248,19 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	if len(panDeleted) > 0 {
 		d.notifyDeleted(true, dedupeStrings(panDeleted)...)
 	}
+
+	// 本轮真正动过的路径（新增的最浅目录 / 删除 / 整目录搬迁）：
+	// 给流水线用它判断「哪些媒体库受影响」。空转轮次留空 = 下游可以整段跳过。
+	// ⚠ 不能用上面的 refreshBases：它在没有变动时被兜底成库根，
+	// 而库根会让下游把「所有库」都判成命中，等于回到全量
+	changed := make([]string, 0, len(shallowest)+len(relocatedPaths)+len(deletedPaths)+len(panDeleted))
+	for _, rel := range shallowest {
+		changed = append(changed, filepath.Join(p.LocalPath, filepath.FromSlash(rel)))
+	}
+	changed = append(changed, relocatedPaths...)
+	changed = append(changed, deletedPaths...)
+	changed = append(changed, panDeleted...)
+	sum.ChangedPaths = dedupeStrings(changed)
 
 	sum.Elapsed = time.Since(incrStart).Truncate(time.Second).String()
 

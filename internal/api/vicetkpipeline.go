@@ -141,6 +141,9 @@ func (h *Handler) PipelineRun(c *gin.Context) {
 // pipelineResult 每阶段一行摘要（任务详情里逐阶段看）
 type pipelineResult struct {
 	Stages []pipelineStage `json:"stages"`
+	// ChangedPaths 本轮 STRM 增量真正动过的本地路径（空 = 什么都没变）。
+	// ⑦ 库刷新 / ⑧ 媒体库海报据此只处理受影响的库；空则这两个阶段直接跳过
+	ChangedPaths []string `json:"changed_paths,omitempty"`
 }
 
 type pipelineStage struct {
@@ -148,6 +151,62 @@ type pipelineStage struct {
 	Status  string `json:"status"`            // done / skipped / failed / empty
 	Note    string `json:"note,omitempty"`    // 一行摘要（数量/原因）
 	Elapsed string `json:"elapsed,omitempty"` // 耗时
+}
+
+// changedEmbyPaths 把「本轮变动的本地路径」换算成 Emby 视角的路径。
+//
+// 两套路径不是一回事：本站写 STRM 用的是容器内媒体根（/media/ESrtm/…），
+// Emby 看到的是宿主机挂载点（/mnt/share1/ESrtm/…）。媒体库的 Locations 是后者，
+// 直接拿本地路径去比永远不命中，增量收窄就会退化成「一个库都不刷」。
+func changedEmbyPaths(local []string) []string {
+	if len(local) == 0 {
+		return nil
+	}
+	cfg, ok := loadEmbyRefreshCfg()
+	if !ok {
+		return local
+	}
+	return mapChangedEmbyPaths(cfg, local)
+}
+
+// mapChangedEmbyPaths 换算式本体（不读配置，便于单测）：
+// 有 path_mapping 就换算，没有就原样返回（同一套路径时才可能这样配）
+func mapChangedEmbyPaths(cfg embyRefreshCfg, local []string) []string {
+	if len(local) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(local))
+	for _, p := range local {
+		out = append(out, embyPathOf(cfg, p))
+	}
+	return out
+}
+
+// pickRefreshLibs 本轮只刷哪些媒体库（⑦ 库级刷新）。
+//
+// 用户口径（2026-12-05）：增量模式下没变化的库不必跟着一起重扫 ——
+// 库级 Refresh 是 Recursive 全量重扫，六个库一起提等于把增量做成全量。
+// changed 为空（本轮什么都没动）→ 一个都不刷，直接跳过这一步。
+// Locations 为空的库（合集的挂载目录不在文件系统上）在有变动时一律带上：
+// 任何一部片增删都会改变合集内容。
+func pickRefreshLibs(libs []embyMediaFolder, changed []string) ([]embyMediaFolder, string) {
+	if len(changed) == 0 {
+		return nil, "本轮无变动，无需库级刷新"
+	}
+	out := make([]embyMediaFolder, 0, len(libs))
+	for _, lib := range libs {
+		if len(lib.Locations) == 0 || locationsTouched(lib.Locations, changed) {
+			out = append(out, lib)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Sprintf("本轮变动路径不在任何媒体库内（共 %d 个库），未刷新（检查 Emby 路径映射）", len(libs))
+	}
+	names := make([]string, 0, len(out))
+	for _, lib := range out {
+		names = append(names, lib.Name)
+	}
+	return out, fmt.Sprintf("命中 %d/%d 个媒体库（%s）", len(out), len(libs), strings.Join(names, "、"))
 }
 
 // execPipelineJob 一条龙执行体。同一个 job 内按序跑完 ①–⑨，
@@ -252,6 +311,8 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 				fin(fmt.Sprintf("事件 %d，新增 STRM %d（已存在 %d），附属下载 %d",
 					sum.EventsTotal, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded))
 			}
+			// 交给 ⑦ 库刷新 / ⑧ 媒体库海报：只处理这些路径命中的库
+			res.ChangedPaths = sum.ChangedPaths
 		},
 		"scrape": func(fin func(note string, status ...string)) {
 			n := h.waitQueueDrain("scrape", 30*time.Minute)
@@ -296,12 +357,14 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 				fin("Emby 通知未配置或未开启，跳过", "skipped")
 				return
 			}
-			libs := embyMediaFolders(cfg)
-			if len(libs) == 0 {
-				fin("取不到 Emby 媒体库列表，跳过", "failed")
+			// 只探本轮变动目录（用户 2026-12-05 要求：媒体信息补齐 / 挂载探测
+			// 都只针对有变化的库与目录，不做全库重来）。入库刷新已由增量/刮削触发
+			n, note := h.ProbeChangedDirs(res.ChangedPaths)
+			if n == 0 {
+				fin(note, "empty")
 				return
 			}
-			fin(fmt.Sprintf("入库通知已由刮削/同步阶段触发；本次确认 %d 个媒体库可达", len(libs)))
+			fin("入库通知已由刮削/同步阶段触发；" + note)
 		},
 		"synclib": func(fin func(note string, status ...string)) {
 			cfg, ok := loadEmbyRefreshCfg()
@@ -314,24 +377,51 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 				fin("取不到媒体库列表", "failed")
 				return
 			}
+			// 只刷本轮变动路径命中的库（用户 2026-12-05 要求：无关联的库不一起推）。
+			// 空转轮次（什么都没变）直接跳过：库级 Refresh 是 Recursive 重扫，最贵的一步
+			embyPaths := changedEmbyPaths(res.ChangedPaths)
+			targets, note := pickRefreshLibs(libs, embyPaths)
+			if len(targets) == 0 {
+				if len(res.ChangedPaths) == 0 {
+					fin(note, "empty")
+					return
+				}
+				// 有变动却一个库都对不上：多半是路径映射没配。此时收窄就变成了「不刷」，
+				// 那比全刷更糟（Emby 里看不到新片），回退全量并把原因写清楚
+				log.Printf("[同步媒体库] ⚠ %s —— 回退为全量库刷新（检查「Emby 路径映射」）", note)
+				targets, note = libs, note+"，路径映射对不上，已回退全量"
+			}
 			n := 0
-			for _, lib := range libs {
+			for _, lib := range targets {
 				if embyRefreshItem(cfg, lib.ID) {
 					n++
 				}
 			}
-			if n == len(libs) {
-				fin(fmt.Sprintf("已提交 %d 个媒体库的库级刷新（Recursive 重扫）", n))
+			if n == len(targets) {
+				fin(fmt.Sprintf("%s：已提交 %d 个媒体库的库级刷新（Recursive 重扫）", note, n))
 			} else {
-				fin(fmt.Sprintf("媒体库刷新 %d/%d 成功", n, len(libs)), "failed")
+				fin(fmt.Sprintf("%s：媒体库刷新 %d/%d 成功", note, n, len(targets)), "failed")
 			}
 		},
 		"cover": func(fin func(note string, status ...string)) {
-			if _, _, _, err := h.runCoverGen(); err != nil {
-				fin("海报生成失败："+err.Error(), "failed")
-			} else {
-				fin("媒体库封面已生成并推送 Emby")
+			// 只推送本轮变动命中的媒体库 + 合集（用户 2026-12-05 要求）；
+			// 空转轮次跳过：海报是六个库各取图 → 渲染 → 推 Emby，没必要空跑
+			if len(res.ChangedPaths) == 0 {
+				fin("本轮无变动，无需重画媒体库海报", "empty")
+				return
 			}
+			// 路径必须是 Emby 视角的：coverLib.Locations 是宿主机挂载点
+			// （/mnt/share1/ESrtm/…），拿本站容器内路径去比永远不命中
+			n, done, skipped, err := h.runCoverGenScoped(changedEmbyPaths(res.ChangedPaths))
+			if err != nil {
+				fin("海报生成失败："+err.Error(), "failed")
+				return
+			}
+			note := fmt.Sprintf("媒体库封面已生成并推送 Emby：%d 个（%s）", n, strings.Join(done, "、"))
+			if len(skipped) > 0 {
+				note += "；跳过 " + strings.Join(skipped, "；")
+			}
+			fin(note)
 		},
 		"poster": func(fin func(note string, status ...string)) {
 			forgetLocalTitles() // 台账片目缓存清空，下次打开海报墙按新状态重建
