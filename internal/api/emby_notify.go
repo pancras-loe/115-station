@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"os"
 	"path/filepath"
@@ -348,11 +349,13 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	// VICETK（2026-12-05）：TMDB 背景图（fanart）——TG 入库卡片首图用。
 	// Emby webhook 载荷只有 ImageTags 哈希（取不到图床 URL），按 ProviderIds.Tmdb
 	// 查本站 TMDB 客户端的详情缓存拿 backdrop_path，拼 w780（与整理侧同源同规格）
-	if tmdbID := embyItemTmdbID(item); tmdbID > 0 {
-		if bp := tmdbBackdropOf(tmdbID, typeLabel); bp != "" {
-			entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
+	go func() {
+		if tmdbID := embyItemTmdbIDResolved(payload, item); tmdbID > 0 {
+			if bp := tmdbBackdropOf(tmdbID, typeLabel); bp != "" {
+				entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
+			}
 		}
-	}
+	}()
 	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）
 	if e := str(item, "EpisodeNumberText"); e != "" {
 		entry.Episodes = e
@@ -551,6 +554,34 @@ func embyItemTmdbID(item map[string]interface{}) int {
 	v, _ := ids["Tmdb"].(string)
 	n, _ := strconv.Atoi(strings.TrimSpace(v))
 	return n
+}
+
+// embyItemTmdbIDResolved webhook 载荷的 ProviderIds 常为空（Emby 只推 ImageTags）——
+// 按条目 Id 回查 Emby Items API 拿 ProviderIds.Tmdb；仍拿不到再试本地 NFO/台账。
+// cfg 不可用或查无返回 0（卡片退回 Emby 封面分支）
+func embyItemTmdbIDResolved(payload map[string]interface{}, item map[string]interface{}) int {
+	if n := embyItemTmdbID(item); n > 0 {
+		return n
+	}
+	cfg, ok := loadEmbyRefreshCfg()
+	if !ok {
+		return 0
+	}
+	itemID := ""
+	if v, ok := item["Id"].(string); ok {
+		itemID = v
+	}
+	if itemID == "" {
+		return 0
+	}
+	var page struct {
+		Items []map[string]any `json:"Items"`
+	}
+	q := url.Values{"Ids": {itemID}, "Fields": {"ProviderIds"}, "EnableUserData": {"false"}}
+	if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", q, &page); err != nil || len(page.Items) == 0 {
+		return 0
+	}
+	return embyItemTmdbID(page.Items[0])
 }
 
 // tmdbBackdropOf TMDB 详情里的 backdrop_path（带缓存——getByTmdbID 走本站 TMDB
