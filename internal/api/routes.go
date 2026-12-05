@@ -178,6 +178,13 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		c.JSON(http.StatusOK, gin.H{"message": "115-Station Emby Webhook 接收端就绪，请使用 POST 推送事件"})
 	})
 
+	// Link 2.0 媒体信息出口（插件刷新条目时问「媒体信息从哪来」，见 link_mediainfo.go）。
+	// 与 webhook 同组：调用方是 Emby 里的插件进程，没有登录会话；
+	// 鉴权用 setting.yaml 的 emby-notify.token（?token=），不是 Emby 的 api_key。
+	// 设计目标 <5ms，它是每条目每次刷新的热路径
+	r.GET("/emby/mediaInfo", h.EmbyMediaInfo)
+	r.GET("/emby/mediaInfo/stats", h.EmbyMediaInfoStats) // 只读诊断：mode 分布与耗时
+
 	// 以下接口需要认证
 	protected := r.Group("/")
 	protected.Use(h.AuthMiddleware())

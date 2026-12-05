@@ -90,42 +90,31 @@ func dualProbeWorker() {
 
 // dualProbeOne 探一条：找 dual 库 + 挂载文件 → POST Link 插件 mediaInfo。
 // 每一步都有日志——用户要求「能辨别挂载库获取媒体信息生效」。
+//
+// 路径换算不再写在这里：① Emby 路径 → ② 台账 rel → ③ 挂载真实文件 三步
+// 与 /api/emby/mediaInfo 出口**共用** resolveMediaInfoTarget（link_mediainfo.go）。
+// 两处各写一遍必然漂移，而漂移的表现是「探的还是 strm」这种极难排查的故障
 func dualProbeOne(it dualProbeItem) {
 	label := firstNonEmpty(it.Label, path2Base(it.EmbyPath))
 
-	// 1) strm 的 Emby 路径 → 本地相对路径 → 归属库
-	rel := embyPathToLedgerRel(it.EmbyPath)
-	if rel == "" {
-		log.Printf("[挂载库探测] ✗ %s：路径 %s 换算不出本地台账路径（不在媒体根映射内）", label, it.EmbyPath)
+	mode, mountFile, _, lib, err := resolveMediaInfoTarget(it.EmbyPath)
+	switch {
+	case err != nil:
+		log.Printf("[挂载库探测] ✗ %s：%v", label, err)
 		return
-	}
-	lib := dualLibOfRel(rel)
-	if lib == nil {
-		// 不是 dual 库（或换算不出归属库）——这不是错误：调用方只把 dual 库的排进来
-		log.Printf("[挂载库探测] ○ %s：不属于双库模式，跳过（库未启用 dual）", label)
+	case lib == nil:
+		// 换算得出路径但认不出归属库：调用方只把 dual 库的排进来，走到这里说明库配置改过
+		log.Printf("[挂载库探测] ○ %s：不属于任何已配置的媒体库，跳过", label)
 		return
-	}
-
-	// 2) 台账相对路径 → 挂载内真实文件（同名换扩展名 + 模糊兜底）。
-	//    rel 含库目录前缀（ESrtm/…，媒体根下口径），而 MountRoot 本身已含库层
-	//    （/mnt/cloudnas/115open/ESrtm）——先剥前缀再拼，否则路径重复
-	libPrefix := strings.Trim(normLibLocal(lib.Local), "/")
-	if libPrefix == "" {
-		libPrefix = vicetkLocalNameOfLib(*lib)
-	}
-	mountRel := rel
-	if libPrefix != "" && (mountRel == libPrefix || strings.HasPrefix(mountRel, libPrefix+"/")) {
-		mountRel = strings.TrimPrefix(strings.TrimPrefix(mountRel, libPrefix), "/")
-	}
-	mountFile := MountFilePath(lib, mountRel)
-	if mountFile == "" {
-		log.Printf("[挂载库探测] ✗ %s：挂载内无同名文件（%s）", label, mountPathShort(rel))
+	case mode != mediaInfoModeProbe:
+		// 归属 dual 库但挂载里没有对应文件（挂载断/文件被删/改名对不上）
+		log.Printf("[挂载库探测] ✗ %s：挂载内无同名文件（%s）", label, mountPathShort(it.EmbyPath))
 		return
 	}
 
-	// 3) 经 link-service 转发到 Link 插件 /api/link/mediaInfo（双令牌由它注入——
-	//    install 轮换令牌后无需改 VICETK 配置）。地址：setting vicetk.link_service_url，
-	//    留空按 Emby 同宿主机推导 http://<emby host>:5257
+	// 经 link-service 转发到 Link 插件 /api/link/mediaInfo（双令牌由它注入——
+	// install 轮换令牌后无需改 VICETK 配置）。地址：setting vicetk.link_service_url，
+	// 留空按 Emby 同宿主机推导 http://<emby host>:5257
 	cfg := loadEmbyRefreshCfgSilent()
 	if cfg.ServerURL == "" {
 		log.Printf("[挂载库探测] ✗ %s：Emby 未配置，无法定位 link-service", label)
@@ -168,8 +157,48 @@ func dualProbeOne(it dualProbeItem) {
 		log.Printf("[挂载库探测] ✗ %s：插件返回 %d（%s）", label, resp.StatusCode, out.Status)
 		return
 	}
+	// 轨道刚写进条目：Emby 会重新识别并回推一条 library.new —— 片子早在库里，
+	// 那是回声不是入库（2026-12-06 真机：03:30 写完轨道 03:31 Emby 就重推四部）。
+	// 标记口径与演职人员同步一致（embypeoplenfo.go）：记片目目录不记单个 strm，
+	// Emby 报的可能是影片目录也可能是里面的 .strm
+	if dir := ledgerDirOfRel(it.EmbyPath); dir != "" {
+		markEmbyMetaRewrite(dir)
+	}
 	log.Printf("[挂载库探测] ✔ %s：挂载文件 %s → %d 条轨道写入 Emby（%.1fs）",
 		label, mountPathShort(mountFile), out.StreamCount, time.Since(t0).Seconds())
+}
+
+// ledgerDirOfRel Emby 路径 → 本地层级里这条 strm 所在的片目目录（本地绝对路径）。
+//
+// 剧集的季目录不是片目（演职人员的口径是剧目录），往上找到没有季标记的那层为止；
+// 电影本身就是片目目录。找不到（路径不在媒体根内）返回空串，调用方跳过标记
+func ledgerDirOfRel(embyPath string) string {
+	local := embyPathToLocal(loadEmbyRefreshCfgSilent().PathMapping, embyPath)
+	if local == "" {
+		return ""
+	}
+	p := filepath2Slash(local)
+	dir := dirOfSlash(p)
+	dirParsed := parseFileName(path2Base(dir))
+	// 季目录（S01 / Season 1 / 第一季）：上一级才是片目。
+	// 目录不是季目录时它本身就是片目（如 大时代(1992){tmdb}/大时代(1992).S01E30.strm
+	// —— 没有季目录层），不再往上走
+	if dirParsed.Season > 0 && !dirParsed.IsMovieTitle() {
+		dir = dirOfSlash(dir)
+	}
+	if dir == "" || dir == "/" {
+		return ""
+	}
+	return dir
+}
+
+// dirOfSlash 取父目录（/ 分隔；无父返回空串）
+func dirOfSlash(p string) string {
+	i := strings.LastIndex(p, "/")
+	if i <= 0 {
+		return ""
+	}
+	return p[:i]
 }
 
 // embyPathToLedgerRel Emby 路径 → 媒体根下相对路径（path_mapping 反向换算）
@@ -187,27 +216,15 @@ func embyPathToLedgerRel(embyPath string) string {
 	return strings.TrimPrefix(local, root+"/")
 }
 
-// dualLibOfRel 相对路径归属的库是 dual 模式吗（Local 空走 vicetkLocalNameOfLib 兜底名匹配）
+// dualLibOfRel 相对路径归属的库是 dual 模式吗（Local 空走 vicetkLocalNameOfLib 兜底名匹配）。
+// 归属判定与 link_mediainfo.go 的 libOfRel 共用一份：那边要认出「单库」也要认，
+// 这边只认 dual，各写一遍的话库前缀规则改一次就要修两处
 func dualLibOfRel(rel string) *model.Library {
-	libs := loadLibraries()
-	rel = normLibLocal(rel)
-	for i := range libs {
-		l := &libs[i]
-		local := normLibLocal(l.Local)
-		if local == "" {
-			local = vicetkLocalNameOfLib(*l)
-		}
-		if local == "" {
-			continue
-		}
-		if rel == local || strings.HasPrefix(rel, local+"/") {
-			if libSyncMode(l) == "dual" && strings.TrimSpace(l.MountRoot) != "" {
-				return l
-			}
-			return nil
-		}
+	l := libOfRel(rel)
+	if l == nil || libSyncMode(l) != "dual" || strings.TrimSpace(l.MountRoot) == "" {
+		return nil
 	}
-	return nil
+	return l
 }
 
 // vicetkLinkToken link-service 的鉴权令牌（push_token，state.json 双令牌之一；
