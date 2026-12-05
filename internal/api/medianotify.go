@@ -36,15 +36,21 @@ import (
 // 字段是结构化的而不是拼好的文本：两级来源各填各的那几项，
 // 合并时按字段取舍，渲染统一在 lines() 里做
 type mediaNotifEntry struct {
-	Title       string
-	Year        string
-	Kind        string  // 电影 / 剧集
-	Source      string  // organize / emby；已发送后的延迟 webhook 去重用
-	Category    string  // 二级分类（整理侧）
-	Rating      float64 // 评分（Emby 侧）
-	Quality     string  // 画质：2160P HDR BLURAY（整理侧）
-	Files       string  // 1 个文件 · 27.4 GB（整理侧）
-	Episodes    string  // E01-E12（全）（整理侧）
+	Title    string
+	Year     string
+	Kind     string  // 电影 / 剧集
+	Source   string  // organize / emby；已发送后的延迟 webhook 去重用
+	Category string  // 二级分类（整理侧）
+	Rating   float64 // 评分（Emby 侧）
+	Quality  string  // 画质：2160P HDR BLURAY（整理侧）
+	Files    string  // 1 个文件 · 27.4 GB（整理侧）
+	Episodes string  // E01-E12（全）（整理侧）/ 集号文本（Emby 侧）
+	// Season 剧集季号（>0 才按季成卡）。Emby 一整季入库会为每一集推一条
+	// library.new，按「剧+季」聚成一张卡才不会一集一张（见 notifseason.go）
+	Season int
+	// Eps 这一季已经通知过的集号。同一季的多条事件并进来时累加，
+	// 渲染成 S01E01-E27（连续区间合并）
+	Eps         []int
 	Notes       []string
 	PosterURL   string   // 公网封面 URL（TMDB）
 	BackdropURL string   // TMDB 第一张背景图（fanart）——TG 入库卡片首图用
@@ -65,25 +71,98 @@ type mediaNotifEntry struct {
 }
 
 // mergeKey 同一部影视的合并键。
-// 剧集不带年份：整理侧拿的是首播年，Emby 单集事件给的是这一集的年份，
-// 带上年份反而合不到一起
+//
+// 剧集：不带年份（整理侧拿的是首播年，Emby 单集事件给的是这一集的年份，
+// 带上年份反而合不到一起），但要带季号 —— Emby 一整季入库会为每集推一条
+// library.new，不带季号时同一部剧的多季会被并成一张「S01-S02」的大卡，
+// 用户要的是「第一季一张、第二季一张」（2026-12-05）。季号未知（0）时
+// 仍按片名成卡，Emby 的 Series 事件就落在这里
 func (e mediaNotifEntry) mergeKey() string {
 	t := strings.ToLower(strings.TrimSpace(e.Title))
 	if t == "" {
 		return ""
 	}
 	if e.Kind == "剧集" {
+		if e.Season > 0 {
+			return fmt.Sprintf("tv:%s|s%d", t, e.Season)
+		}
 		return "tv:" + t
 	}
 	return "mv:" + t + "|" + e.Year
 }
 
-// headline 卡片标题
+// seasonKeyPrefix 这部剧所有季卡的键前缀（判「某剧已经有季卡了」用）
+func (e mediaNotifEntry) seasonKeyPrefix() string {
+	t := strings.ToLower(strings.TrimSpace(e.Title))
+	if t == "" || e.Kind != "剧集" {
+		return ""
+	}
+	return "tv:" + t + "|s"
+}
+
+// headline 卡片标题。剧集带季时写成「异人之下 第一季」——
+// 一张卡就是一季，标题里必须能看出是哪一季（2026-12-05 用户要求）
 func (e mediaNotifEntry) headline() string {
+	if e.Kind == "剧集" && e.Season > 0 {
+		return e.Title + " " + seasonLabelCN(e.Season)
+	}
 	if e.Year != "" {
 		return e.Title + "（" + e.Year + "）"
 	}
 	return e.Title
+}
+
+// addEpisodes 累加这一季的集号（去重由渲染时做）
+func (e *mediaNotifEntry) addEpisodes(eps ...int) {
+	for _, x := range eps {
+		if x > 0 {
+			e.Eps = append(e.Eps, x)
+		}
+	}
+}
+
+// mergeSeriesInfo 把「剧级」条目的信息补进季卡。
+//
+// 与 mergeFrom 的区别：这里是**覆盖**而不是补空 —— 单集事件自带的 Overview 是
+// 这一集的剧情、评分是这一集的评分、封面是这一集的剧照，拿它当整季的说明是错的；
+// 剧级条目（Emby 的 Series 事件 / 整理侧的 TMDB 详情）才是整部剧的口径
+func (e *mediaNotifEntry) mergeSeriesInfo(o mediaNotifEntry) {
+	if o.Overview != "" {
+		e.Overview = o.Overview
+	}
+	if o.Rating > 0 {
+		e.Rating = o.Rating
+	}
+	if len(o.Actors) > 0 {
+		e.Actors = o.Actors
+	}
+	if len(o.Genres) > 0 {
+		e.Genres = o.Genres
+	}
+	if len(o.PosterData) > 0 {
+		e.PosterData = o.PosterData
+	}
+	if o.PosterAlt != "" {
+		e.PosterAlt = o.PosterAlt
+	}
+	if o.PosterURL != "" {
+		e.PosterURL = o.PosterURL
+	}
+	if o.BackdropURL != "" {
+		e.BackdropURL = o.BackdropURL
+	}
+	if o.Link != "" {
+		e.Link = o.Link
+	}
+	if e.Year == "" {
+		e.Year = o.Year
+	}
+	if e.Quality == "" {
+		e.Quality = o.Quality
+	}
+	if e.Files == "" {
+		e.Files = o.Files
+	}
 }
 
 // lines 卡片正文。空字段不占行，别让卡片里留一堆「未知」
@@ -163,6 +242,11 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 	if e.Episodes == "" {
 		e.Episodes = o.Episodes
 	}
+	// 季号与集号累加：Emby 一季几十条事件并进同一张卡，集数行才能拼成 E01-E27
+	if e.Season == 0 {
+		e.Season = o.Season
+	}
+	e.addEpisodes(o.Eps...)
 	if len(o.PosterData) > 0 {
 		e.PosterData = o.PosterData
 	}
@@ -218,6 +302,25 @@ func (e *mediaNotifEntry) finalizeOrg() {
 	}
 }
 
+// mediaNotifQueued 这个合并键是否已经在待发队列里。
+//
+// Emby 一整季入库会为每一集推一条 library.new：第一集把卡片建起来（顺带取封面/
+// 剧情/主演），后面几十条只需要把集号并进去。没有这个判断时，每条事件都会回查
+// Emby、下载封面、查 TMDB —— 一季 40 集就是 40 次（现场日志的「卡片首图」42 行）
+func mediaNotifQueued(key string) bool {
+	if key == "" {
+		return false
+	}
+	mediaNotif.mu.Lock()
+	defer mediaNotif.mu.Unlock()
+	for i := range mediaNotif.items {
+		if mediaNotif.items[i].mergeKey() == key {
+			return true
+		}
+	}
+	return false
+}
+
 var mediaNotif struct {
 	mu      sync.Mutex
 	items   []mediaNotifEntry
@@ -225,6 +328,45 @@ var mediaNotif struct {
 	firstAt time.Time
 	sent    map[string]time.Time // 已经发出的媒体键；只拦截随后迟到的 Emby 回声
 	holds   int                  // 正在跑的整理轮数，见 holdMediaNotif
+}
+
+// collapseSeriesCards 冲刷前的收口：一部剧有季卡时，把它的「剧卡」
+// （Emby 的 Series 事件，季号未知）当成补充信息并进去，自己不再单独发。
+//
+// 顺序不保证：Series 事件可能先到（那时队列里还没有季卡），也可能后到。
+// 这里在处理阶段统一收口，所以两种顺序结果一致
+func collapseSeriesCards(items []mediaNotifEntry) []mediaNotifEntry {
+	hasSeason := map[string]bool{}
+	for _, e := range items {
+		if e.Kind == "剧集" && e.Season > 0 {
+			hasSeason[strings.ToLower(strings.TrimSpace(e.Title))] = true
+		}
+	}
+	if len(hasSeason) == 0 {
+		return items
+	}
+	// 同一部剧的剧级信息：后到的覆盖先到的（Emby 的 Series 事件比整理侧全）
+	seriesInfo := map[string]mediaNotifEntry{}
+	for _, e := range items {
+		if e.Kind == "剧集" && e.Season == 0 {
+			seriesInfo[strings.ToLower(strings.TrimSpace(e.Title))] = e
+		}
+	}
+	out := make([]mediaNotifEntry, 0, len(items))
+	for _, e := range items {
+		t := strings.ToLower(strings.TrimSpace(e.Title))
+		if e.Kind == "剧集" && e.Season == 0 && hasSeason[t] {
+			vlog("[通知] ○ 剧级条目并入季卡（不再单独发）: %s", e.headline())
+			continue
+		}
+		if e.Kind == "剧集" && e.Season > 0 {
+			if si, ok := seriesInfo[t]; ok {
+				e.mergeSeriesInfo(si)
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 const mediaNotifSentWindow = 10 * time.Minute
@@ -320,6 +462,10 @@ func FlushMediaNotif() {
 	if len(items) == 0 {
 		return
 	}
+	// 同一部剧既有「剧卡」（Emby 的 Series 事件，季号未知）又有「季卡」时，
+	// 把剧卡当成这一季的补充信息并进季卡，本身不再单独发 —— 否则一部剧
+	// 会先收一张「异人之下（2023）」再收「异人之下 第一季」
+	items = collapseSeriesCards(items)
 	cfg, err := loadMessageConfig()
 	if err != nil {
 		if errors.Is(err, errNoMessageConfig) {
@@ -728,11 +874,15 @@ func (e mediaNotifEntry) genreLine() string {
 	return ""
 }
 
-// seasonRange 季集显示：S01 / S01 E01-E60 / S01-S05（TG 卡片第 3 行）。
-// Episodes 现有形态 'E01-E12（全）'/'E01-E12（缺 E03）'→ 组合成 'S01 E01-E12'；
-// 多季（orgVideos 横跨多个季号）→ 'S01-S05'
+// seasonRange 季集显示：S01E01-E60 / S01E01-E03,E07 / S01-S05（TG 卡片集数行）。
+//
+// 优先用 Emby 事件累积出来的集号（Eps）：一整季 40 条 library.new 并进一张卡后，
+// 这里给出的是这一季真正的集范围，而不是某一集的集号
 func (e mediaNotifEntry) seasonRange() string {
-	// 多季判定：从文件名解析季号集合（与 episodeRangeWithMissing 同款解析）
+	if e.Season > 0 && len(e.Eps) > 0 {
+		return fmt.Sprintf("S%02d%s", e.Season, epSpanLabel(e.Eps))
+	}
+	// 整理侧：从文件名解析季号集合（与 episodeRangeWithMissing 同款解析）
 	if len(e.orgVideos) > 0 && e.orgMedia != nil && e.orgMedia.MediaType == "tv" {
 		seasons := map[int]bool{}
 		for _, vf := range e.orgVideos {

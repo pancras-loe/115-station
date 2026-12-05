@@ -346,7 +346,40 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		}
 	}
 	// 剧集条目用剧集名（单集标题没有辨识度）
+	itemType := str(item, "Type")
 	title := str(item, "SeriesName")
+	// VICETK（2026-12-05）：Emby 的 webhook 插件常把 Episode 的 SeriesName 裁掉，
+	// 于是标题退成单集名（「楚岚意外觉醒体内婴儿」），每集一张卡。缺字段时从
+	// STRM 路径反推剧名/季号/集号（路径本地就有，零请求），见 notifseason.go
+	var ep epInfo
+	if itemType == "Episode" || itemType == "Season" || itemType == "Series" {
+		ep = epInfo{
+			Series: title,
+			Season: atoiAny(item["ParentIndexNumber"]),
+			Ep:     atoiAny(item["IndexNumber"]),
+			Path:   str(item, "Path"),
+		}
+		if itemType == "Season" {
+			// Emby 的 Season 条目没有 ParentIndexNumber，季号在 IndexNumber 上
+			ep.Season, ep.Ep = atoiAny(item["IndexNumber"]), 0
+		}
+		if itemType == "Series" {
+			ep.Season, ep.Ep = 0, 0
+		}
+		fromPath := parseEpFromStrmPath(h.mapFromEmbyPath(str(item, "Path")))
+		if ep.Series == "" {
+			ep.Series = fromPath.Series
+		}
+		if ep.Season <= 0 {
+			ep.Season = fromPath.Season
+		}
+		if ep.Ep <= 0 {
+			ep.Ep = fromPath.Ep
+		}
+		if title == "" {
+			title = ep.Series
+		}
+	}
 	year := ""
 	if title == "" {
 		title = str(item, "Name")
@@ -357,16 +390,30 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if title == "" {
 		return
 	}
+	if year == "" {
+		year = ep.Year
+	}
 	typeLabel := "电影"
-	if t := str(item, "Type"); t == "Episode" || t == "Series" || t == "Season" {
+	if itemType == "Episode" || itemType == "Series" || itemType == "Season" {
 		typeLabel = "剧集"
 	}
-	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby"}
+	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby", Season: ep.Season}
+	if ep.Ep > 0 && ep.Season > 0 {
+		entry.addEpisodes(ep.Ep)
+	}
+	// 这一季的卡片已经在队列里时，只补集号就走 —— 一季几十条事件，每条都去
+	// 回查 Emby、下载封面、查 TMDB 背景图是纯浪费（现场日志：42 次卡片首图下载）
+	if entry.Season > 0 && mediaNotifQueued(entry.mergeKey()) {
+		QueueMediaNotif(entry)
+		return
+	}
 	if r, ok := item["CommunityRating"].(float64); ok && r > 0 {
 		entry.Rating = r
 	}
-	// VICETK: 剧情简介（TG 入库卡片剧情行）
-	if ov := str(item, "Overview"); ov != "" {
+	// VICETK: 剧情简介（TG 入库卡片剧情行）。
+	// 单集事件自带的 Overview 是**这一集**的剧情，一张季卡用它会误导；
+	// 季卡缺剧情时下面按 TMDB 的剧简介补（一次请求/季）
+	if ov := str(item, "Overview"); ov != "" && itemType != "Episode" {
 		entry.Overview = ov
 	}
 	// VICETK（2026-12-05）：TMDB 背景图（fanart）+ 主演 / 类型 —— TG 卡片用。
@@ -377,8 +424,20 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	// 拷贝早就发生了 —— 卡片永远落回 PosterData（竖版海报），这就是「图片还是竖的」根因
 	extra := embyItemExtras(item)
 	if extra.Tmdb > 0 {
-		if bp := tmdbBackdropOf(extra.Tmdb, typeLabel); bp != "" {
-			entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
+		// 一次详情同时拿 backdrop / 剧简介 / 评分：季卡只查一次，不再逐集重复
+		if d := tmdbMediaOf(extra.Tmdb, typeLabel == "剧集"); d != nil {
+			if d.BackdropPath != "" {
+				entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + d.BackdropPath
+			}
+			if entry.Overview == "" && d.Overview != "" {
+				entry.Overview = d.Overview
+			}
+			if entry.Rating == 0 && d.VoteAverage > 0 {
+				entry.Rating = d.VoteAverage
+			}
+			if len(entry.Actors) == 0 && len(d.Cast) > 0 {
+				entry.Actors = append([]string(nil), d.Cast...)
+			}
 		}
 	}
 	if len(extra.Genres) > 0 {
@@ -387,11 +446,12 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if len(extra.Actors) > 0 {
 		entry.Actors = extra.Actors
 	}
-	if entry.Overview == "" && extra.Overview != "" {
+	if entry.Overview == "" && extra.Overview != "" && itemType != "Episode" {
 		entry.Overview = extra.Overview
 	}
-	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）
-	if e := str(item, "EpisodeNumberText"); e != "" {
+	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）。
+	// 季卡用累积的 Epis 渲染（seasonRange），这个文本只在认不出季号时兜底
+	if e := str(item, "EpisodeNumberText"); e != "" && entry.Season == 0 {
 		entry.Episodes = e
 	}
 	// 洗版替换的说明挂到这部片的卡片上，不再单独推一条
@@ -691,14 +751,26 @@ func embyActorsOf(item map[string]interface{}) []string {
 // tmdbBackdropOf TMDB 详情里的 backdrop_path（带缓存——getByTmdbID 走本站 TMDB
 // 客户端与代理；失败返回空，卡片退回 Emby 封面分支）
 func tmdbBackdropOf(tmdbID int, kindLabel string) string {
-	tc, err := loadTmdbClient()
-	if err != nil {
-		return ""
-	}
-	isTV := kindLabel == "剧集"
-	m, err := tc.getByTmdbID(tmdbID, isTV)
-	if err != nil || m == nil {
+	m := tmdbMediaOf(tmdbID, kindLabel == "剧集")
+	if m == nil {
 		return ""
 	}
 	return m.BackdropPath
+}
+
+// tmdbMediaOf TMDB 详情（一次拿背景图 / 剧情 / 评分 / 主演）。
+// getByTmdbID 自带缓存，同一部剧的多条事件不会重复打 TMDB
+func tmdbMediaOf(tmdbID int, isTV bool) *TmdbMedia {
+	if tmdbID <= 0 {
+		return nil
+	}
+	tc, err := loadTmdbClient()
+	if err != nil {
+		return nil
+	}
+	m, err := tc.getByTmdbID(tmdbID, isTV)
+	if err != nil {
+		return nil
+	}
+	return m
 }
