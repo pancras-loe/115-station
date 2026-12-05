@@ -73,6 +73,10 @@ func TestTgIngestCaptionActorsGenres(t *testing.T) {
 	if !(iTime < iAct && iAct < iGen && iGen < iOv) {
 		t.Fatalf("行序不对（时间→主演→类型→剧情）: %q", s)
 	}
+	// 类型与剧情之间空一行（用户 2026-12-05 要求）
+	if !strings.Contains(s, "\n\n📝 <b>剧情</b>") {
+		t.Fatalf("剧情前应有一个空行: %q", s)
+	}
 	// 类型缺失时退回二级分类
 	e2 := mediaNotifEntry{Title: "X", Kind: "电影", Category: "动作-惊险"}
 	if s2 := tgIngestCaptionHTML(e2); !strings.Contains(s2, "🏷 <b>类型</b>: 动作-惊险") {

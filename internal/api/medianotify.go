@@ -681,7 +681,8 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 	if s := e.genreLine(); s != "" {
 		b.WriteString("🏷 <b>类型</b>: " + tgEscape(s) + "\n")
 	}
-	// 剧情行（ETK：📝 *剧情*，200 字）
+	// 剧情行（ETK：📝 *剧情*，200 字）。与上面几行之间空一行（用户 2026-12-05 要求）：
+	// 剧情是一段长文本，紧贴「类型」会读成一整块
 	ov := e.Overview
 	if ov == "" && e.orgMedia != nil {
 		ov = e.orgMedia.Overview
@@ -691,7 +692,7 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 		if len(r) > 200 {
 			r = r[:200]
 		}
-		b.WriteString("📝 <b>剧情</b>: " + tgEscape(string(r)))
+		b.WriteString("\n📝 <b>剧情</b>: " + tgEscape(string(r)))
 	}
 	return truncateStr(b.String(), 1000)
 }

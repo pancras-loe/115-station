@@ -181,12 +181,13 @@ func tgDeleteCaptionHTML(c deleteCard) string {
 		at = time.Now()
 	}
 	b.WriteString("⏰ <b>时间</b>: <code>" + at.Format("2006/01/02 15:04:05") + "</code>\n")
+	// 剧情前空一行（与入库卡片同版式：长文本单独成段，别贴着上面的字段）
 	if ov := strings.TrimSpace(c.Overview); ov != "" {
 		r := []rune(ov)
 		if len(r) > 200 {
 			r = r[:200]
 		}
-		b.WriteString("📝 <b>剧情</b>: " + tgEscape(string(r)))
+		b.WriteString("\n📝 <b>剧情</b>: " + tgEscape(string(r)))
 	}
 	if c.Note != "" {
 		b.WriteString("\n" + tgEscape(c.Note))

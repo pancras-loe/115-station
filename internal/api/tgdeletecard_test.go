@@ -67,6 +67,10 @@ func TestTgDeleteCaptionHTML(t *testing.T) {
 	if !strings.Contains(s, panDeleteNoteText) {
 		t.Fatalf("说明行: %q", s)
 	}
+	// 剧情前空一行（与入库卡片同版式）
+	if !strings.Contains(s, "\n\n📝 <b>剧情</b>") {
+		t.Fatalf("剧情前应有一个空行: %q", s)
+	}
 	idx := strings.Index(s, "📝 <b>剧情</b>: ")
 	if idx < 0 {
 		t.Fatalf("剧情行: %q", s)
