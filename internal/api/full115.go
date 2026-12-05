@@ -610,12 +610,26 @@ var (
 	cfgGlobal *config.Config // SetupRoutes 注入，供无 Handler 上下文的日志分级读取配置
 
 	logVerboseMu  sync.Mutex
-	logVerboseVal = true
+	logVerboseVal = "verbose" // 缓存的日志级别（simple / verbose / debug）
 	logVerboseAt  time.Time
 )
 
 // verboseLogging 当前是否详细模式（30 秒缓存；log-level=simple 时为简洁）
 func verboseLogging() bool {
+	level := cachedLogLevel()
+	return level != "simple"
+}
+
+// debugLogging 当前是否调试模式（log-level=debug）。只有排查问题才开：
+// 「跳过入库回声」这类正常但啰嗦的过程记录归在这一档，平时不写进日志
+func debugLogging() bool {
+	return cachedLogLevel() == "debug"
+}
+
+// cachedLogLevel 日志级别（simple / verbose / debug），30 秒缓存。
+//
+// 未设置时按 verbose 处理——老部署升级上来不会突然变安静
+func cachedLogLevel() string {
 	logVerboseMu.Lock()
 	defer logVerboseMu.Unlock()
 	if time.Since(logVerboseAt) < 30*time.Second {
@@ -632,13 +646,27 @@ func verboseLogging() bool {
 			level = sRow.Value
 		}
 	}
-	logVerboseVal = level != "simple"
+	if level == "" {
+		level = "verbose"
+	}
+	logVerboseVal = level
 	return logVerboseVal
 }
 
 // vlog 过程性日志：仅详细模式输出
 func vlog(format string, args ...interface{}) {
 	if verboseLogging() {
+		log.Printf(format, args...)
+	}
+}
+
+// logTrace 调试级日志：只有 log-level=debug 才输出。
+//
+// 用于「本来就该跳过」的判定记录（入库回声、改名回声、容器条目等）——每天成百上千条，
+// 混在日志页里把真正的入库/通知事件淹掉（2026-12-06 用户要求）：
+// 平时不写，需要查「这张卡为什么没推」时把日志级别切到「调试」再复现
+func logTrace(format string, args ...interface{}) {
+	if debugLogging() {
 		log.Printf(format, args...)
 	}
 }

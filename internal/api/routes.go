@@ -337,17 +337,15 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/system/update/check", h.CheckUpdateNow)
 		protected.POST("/system/update/apply", h.ApplyUpdate) // 一键更新（selfupdate.go）
 		protected.GET("/system/log-level", func(c *gin.Context) {
-			level := "verbose"
-			if !logVerboseVal {
-				level = "simple"
-			}
-			c.JSON(http.StatusOK, gin.H{"level": level})
+			// simple / verbose / debug 三档原样回传，前端据此渲染开关状态
+			c.JSON(http.StatusOK, gin.H{"level": cachedLogLevel()})
 		})
 		protected.POST("/system/log-level", func(c *gin.Context) {
 			var req struct {
-				Level string `json:"level"` // simple / verbose
+				Level string `json:"level"` // simple / verbose / debug
 			}
-			if err := c.ShouldBindJSON(&req); err != nil || (req.Level != "simple" && req.Level != "verbose") {
+			if err := c.ShouldBindJSON(&req); err != nil ||
+				(req.Level != "simple" && req.Level != "verbose" && req.Level != "debug") {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 				return
 			}

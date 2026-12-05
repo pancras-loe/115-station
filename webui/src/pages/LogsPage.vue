@@ -47,25 +47,40 @@ const filtered = computed(() => {
 
 const toneOf = logToneOf
 
-// ---- 详细模式开关（log-level：simple/verbose）----
-const verbose = ref(false)
-async function loadVerbose() {
+// ---- 日志级别开关（log-level：simple / verbose / debug）----
+// 三档的语义：
+//   simple 只留关键节点与异常
+//   verbose 加上过程性日志（整理/同步的每一步）
+//   debug   再加上「本来就该跳过」的判定记录（入库回声、改名回声、容器条目），
+//           排查「这张卡为什么没推」时才开
+const logLevel = ref<'simple' | 'verbose' | 'debug'>('verbose')
+const verbose = computed(() => logLevel.value !== 'simple')
+const debug = computed(() => logLevel.value === 'debug')
+
+async function loadLevel() {
   try {
     const v = await http.get<{ level?: string }>('/system/log-level')
-    verbose.value = (v as { level?: string })?.level !== 'simple'
+    const lv = (v as { level?: string })?.level
+    logLevel.value = lv === 'simple' || lv === 'debug' ? lv : 'verbose'
   } catch {
-    verbose.value = true
+    logLevel.value = 'verbose'
   }
 }
-async function toggleVerbose(on: boolean) {
-  verbose.value = on
+
+async function setLevel(next: 'simple' | 'verbose' | 'debug') {
+  const prev = logLevel.value
+  logLevel.value = next
   try {
-    await systemApi.setLogLevel(on ? 'verbose' : 'simple')
+    await systemApi.setLogLevel(next)
   } catch {
-    verbose.value = !on
+    logLevel.value = prev
   }
 }
-onMounted(() => void loadVerbose())
+
+const toggleVerbose = (on: boolean) => void setLevel(on ? 'verbose' : 'simple')
+const toggleDebug = (on: boolean) => void setLevel(on ? 'debug' : 'verbose')
+
+onMounted(() => void loadLevel())
 
 let timer: number | undefined
 function startTimer() {
@@ -106,6 +121,10 @@ onUnmounted(stopTimer)
         <div class="log-mode">
           <span class="log-mode-label">详细模式</span>
           <HSwitch :model-value="verbose" aria-label="详细日志模式" @update:model-value="toggleVerbose" />
+        </div>
+        <div v-if="verbose" class="log-mode">
+          <span class="log-mode-label">调试</span>
+          <HSwitch :model-value="debug" aria-label="调试日志" @update:model-value="toggleDebug" />
         </div>
         <HInput v-model="keyword" placeholder="过滤关键字" clearable class="filter" />
         <label class="auto">
@@ -181,6 +200,16 @@ onUnmounted(stopTimer)
 }
 .line.dim {
   color: var(--c-text-3);
+}
+/* 分类配色（用户 2026-12-06 指定，深色底可读） */
+.line.ingest {
+  color: #ffff99;
+}
+.line.notify {
+  color: #4da6ff;
+}
+.line.probe {
+  color: #dc73ff;
 }
 
 .state {

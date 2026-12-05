@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -350,13 +351,15 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		// library.new —— 片子还是原来那部，报「入库」是假消息。
 		// 同窗口内这条路径下真有新增内容时不会命中（见 embyRenameEcho）
 		if embyRenameEcho(localPath) || strmMigrateEcho(localPath) {
-			log.Printf("[Emby Webhook] ○ 本站改名/移动的回声，跳过入库通知: %s", itemPath)
+			logTrace("[Emby Webhook] ○ 本站改名/移动的回声，跳过入库通知: %s", itemPath)
 			return
 		}
 		// 演职人员中文化刚写过 NFO / Emby People，同样会让 Emby 重新识别条目并推
 		// library.new —— 片子早在库里，重复推就是「相同影片又一次入库」（2026-12-05）
 		if embyMetaEcho(localPath) {
-			log.Printf("[Emby Webhook] ○ 本站刚写过该条目的元数据（NFO/演职人员），跳过入库回声: %s", itemPath)
+			// 这类「本来就该跳过」的判定每天成百上千条，混在日志里会把真正的
+			// 入库/通知事件淹掉 —— 降到调试档（log-level=debug 才输出）
+			logTrace("[Emby Webhook] ○ 本站刚写过该条目的元数据（NFO/演职人员），跳过入库回声: %s", itemPath)
 			return
 		}
 	}
@@ -473,6 +476,18 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if entry.Overview == "" && extra.Overview != "" && itemType != "Episode" {
 		entry.Overview = extra.Overview
 	}
+	// 年份兜底（2026-12-06 用户反馈：入库卡片标题丢年份）。
+	// Emby 的 library.new 载荷在 NFO 还没解析完时常常没有 ProductionYear，
+	// 卡片就成了「国际机场1975」而不是「国际机场1975（1974）」。按三级兜底：
+	// 载荷 → 回查 Emby → 媒体路径里的 (YYYY) / {tmdb=}
+	if entry.Year == "" && extra.Year > 0 {
+		entry.Year = fmt.Sprintf("%d", extra.Year)
+	}
+	if entry.Year == "" {
+		if y := yearFromMediaPath(str(item, "Path")); y > 0 {
+			entry.Year = fmt.Sprintf("%d", y)
+		}
+	}
 	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）。
 	// 季卡用累积的 Epis 渲染（seasonRange），这个文本只在认不出季号时兜底
 	if e := str(item, "EpisodeNumberText"); e != "" && entry.Season == 0 {
@@ -499,6 +514,32 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		}
 	}
 	QueueMediaNotif(entry)
+}
+
+// yearFromMediaPath 从媒体路径里捞年份，给 Emby 载荷缺 ProductionYear 的卡片兜底。
+//
+// 本站的目录约定是 `…/片名(年份){tmdb=…}/文件.strm`，Emby 的 Path 指到 .strm 本身，
+// 年份在上一级目录名里。往上找三层足够覆盖 `库/分类/片目录/` 与 `库/分类/系列/片目录/`。
+// 解析不出返回 0（卡片保持「片名」不带年份，不编造）
+func yearFromMediaPath(p string) int {
+	p = strings.TrimSpace(filepathToSlash(p))
+	if p == "" {
+		return 0
+	}
+	dir := path.Dir(p)
+	for i := 0; i < 3; i++ {
+		base := path.Base(dir)
+		if base == "" || base == "/" || base == "." {
+			return 0
+		}
+		if pn := parseFileName(base); pn != nil && pn.Year != "" {
+			if y, err := strconv.Atoi(pn.Year); err == nil && y >= 1888 && y <= 2100 {
+				return y
+			}
+		}
+		dir = path.Dir(dir)
+	}
+	return 0
 }
 
 // managedMediaPathGone 只判断本站媒体根内的路径。外部 Emby 媒体库不在本站文件系统上，
@@ -676,6 +717,7 @@ func embyItemTmdbID(item map[string]interface{}) int {
 // embyItemExtra 入库卡片要、但 webhook 载荷里常缺的几项（Emby 只推 ImageTags）
 type embyItemExtra struct {
 	Tmdb     int
+	Year     int
 	Genres   []string
 	Actors   []string
 	Overview string
@@ -689,13 +731,14 @@ type embyItemExtra struct {
 func embyItemExtras(item map[string]interface{}) embyItemExtra {
 	out := embyItemExtra{
 		Tmdb:   embyItemTmdbID(item),
+		Year:   atoiAny(item["ProductionYear"]),
 		Genres: jsonStringList(item["Genres"]),
 		Actors: embyActorsOf(item),
 	}
 	if ov, _ := item["Overview"].(string); ov != "" {
 		out.Overview = ov
 	}
-	if out.Tmdb > 0 && len(out.Genres) > 0 && len(out.Actors) > 0 && out.Overview != "" {
+	if out.Tmdb > 0 && out.Year > 0 && len(out.Genres) > 0 && len(out.Actors) > 0 && out.Overview != "" {
 		return out
 	}
 	cfg, ok := loadEmbyRefreshCfg()
@@ -711,7 +754,7 @@ func embyItemExtras(item map[string]interface{}) embyItemExtra {
 	}
 	q := url.Values{
 		"Ids":            {itemID},
-		"Fields":         {"ProviderIds,Genres,People,Overview"},
+		"Fields":         {"ProviderIds,Genres,People,Overview,ProductionYear"},
 		"EnableUserData": {"false"},
 	}
 	if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", q, &page); err != nil || len(page.Items) == 0 {
@@ -726,6 +769,9 @@ func embyItemExtras(item map[string]interface{}) embyItemExtra {
 	}
 	if len(out.Actors) == 0 {
 		out.Actors = embyActorsOf(full)
+	}
+	if out.Year == 0 {
+		out.Year = atoiAny(full["ProductionYear"])
 	}
 	if out.Overview == "" {
 		if ov, _ := full["Overview"].(string); ov != "" {

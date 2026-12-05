@@ -404,14 +404,14 @@ func QueueMediaNotif(e mediaNotifEntry) {
 	// 仍允许再次通知，避免同一部剧稍后追加新集时被十分钟窗口误吞。
 	if e.Source == "emby" && key != "" {
 		if at, ok := mediaNotif.sent[key]; ok && now.Sub(at) <= mediaNotifSentWindow {
-			vlog("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件: %s", e.headline())
+			logTrace("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件: %s", e.headline())
 			return
 		}
 		// 迟到的那条没带年份（Emby 还没解析完 NFO）时键对不上，按片名再拦一次：
 		// 已发出去的那张卡已经写着这部片，再推一张就是同一部片两条消息
 		if e.Kind == "电影" && e.Year == "" {
 			if at, ok := mediaNotif.sent[e.looseKey()]; ok && now.Sub(at) <= mediaNotifSentWindow {
-				vlog("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件（卡片缺年份）: %s", e.headline())
+				logTrace("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件（卡片缺年份）: %s", e.headline())
 				return
 			}
 		}
