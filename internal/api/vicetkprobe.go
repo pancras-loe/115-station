@@ -311,7 +311,10 @@ func (h *Handler) ProbeChangedDirs(paths []string) (int, string) {
 		_ = n
 	}
 	if queued == 0 {
-		return 0, fmt.Sprintf("已扫 %d 个变动目录，没有缺媒体信息、需要直探的条目", dirs)
+		// 这句话只说「这一路没排任务」：本条通道只收「双库（有挂载副本）」的条目，
+		// 单库的技术信息由入库提前探测负责。此前写的是「没有缺媒体信息」，
+		// 遇上 Emby 里条目确实 0 条媒体流时会误导（2026-12-05 现场）
+		return 0, fmt.Sprintf("已扫 %d 个变动目录，没有需要挂载直探的双库条目", dirs)
 	}
 	log.Printf("[挂载库探测] ○ 变动目录 %d 个，排入直探 %d 条（只探缺媒体信息的双库条目）", dirs, queued)
 	return queued, fmt.Sprintf("变动目录 %d 个，排入挂载直探 %d 条", dirs, queued)
