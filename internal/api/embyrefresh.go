@@ -745,6 +745,7 @@ var (
 	embyChangeMu  sync.Mutex
 	embyRenamedAt = map[string]time.Time{} // 库内改名/移动后的新路径（本地路径）
 	embyFreshAt   = map[string]time.Time{} // 同窗口内真正新增的内容（本地路径）
+	embyMetaAt    = map[string]time.Time{} // 本站刚写过元数据的路径（本地路径，见下方说明）
 )
 
 // markEmbyRenamed 这些本地路径是库内改名/移动的产物（文件或整个目录）
@@ -752,6 +753,16 @@ func markEmbyRenamed(localPaths ...string) { markEmbyChange(embyRenamedAt, local
 
 // markEmbyFreshAdded 这些本地路径底下真的新增了内容
 func markEmbyFreshAdded(localPaths ...string) { markEmbyChange(embyFreshAt, localPaths) }
+
+// markEmbyMetaRewrite 这些本地路径的元数据刚被本站写过（NFO 改写 / Emby People 写回）。
+//
+// 演职人员中文化会动两处：本地 NFO（中文演员名/角色名）与 Emby 条目的 People
+// （POST /Items/{id} 整 DTO）。Emby 一旦发现条目元数据变了就会重新识别，随后推一条
+// library.new —— 片子早在库里躺着，这不是新入库。
+// 2026-12-05 现场：40 部片同步角色，十几秒后 Emby 连推 40 条入库事件，
+// TG 把整库又从头发了一遍卡片，用户看到的就是「相同影片重复入库」。
+// 记目录（不是单个 strm）：Emby 报的可能是影片目录、也可能是里面的 .strm，双向前缀都能命中
+func markEmbyMetaRewrite(localPaths ...string) { markEmbyChange(embyMetaAt, localPaths) }
 
 func markEmbyChange(store map[string]time.Time, localPaths []string) {
 	embyChangeMu.Lock()
@@ -766,13 +777,36 @@ func markEmbyChange(store map[string]time.Time, localPaths []string) {
 }
 
 func pruneEmbyChanges(now time.Time) {
-	for _, store := range []map[string]time.Time{embyRenamedAt, embyFreshAt} {
+	for _, store := range []map[string]time.Time{embyRenamedAt, embyFreshAt, embyMetaAt} {
 		for k, t := range store {
 			if now.Sub(t) > embySelfRenameTTL {
 				delete(store, k)
 			}
 		}
 	}
+}
+
+// embyMetaEcho 这条入库事件是不是本站刚写元数据引起的回声。
+//
+// 只认「事件路径就是标记路径，或落在它之下」这一向：标记记的是具体片目目录
+// （电影目录 / 剧集目录），Emby 报的要么是它本身（Series / Movie 条目），
+// 要么是里面的 .strm。反过来（事件路径更浅，比如分类目录）不算 —— 那已经
+// 覆盖了同一分类下的其他片，真来了新片会被误吞。
+// 也不看 embyFreshAt：NFO / People 的改动只落在这一部片目里
+func embyMetaEcho(localPath string) bool {
+	key := embyDelKey(localPath)
+	if key == "" {
+		return false
+	}
+	embyChangeMu.Lock()
+	defer embyChangeMu.Unlock()
+	pruneEmbyChanges(time.Now())
+	for k := range embyMetaAt {
+		if key == k || strings.HasPrefix(key, k+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // embyRenameEcho 这条入库事件是不是本站改名/移动动作的回声。

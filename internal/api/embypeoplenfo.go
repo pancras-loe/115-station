@@ -332,6 +332,14 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 			}
 		}
 		r.nfoStat.NFOs++
+		// Emby 的文件监控会扫到 NFO 变化并重新识别这个条目，然后推一条 library.new ——
+		// 片子早在库里的，那是回声不是入库（见 markEmbyMetaRewrite）。
+		// 记目录：Emby 报的可能是影片目录，也可能是里面的 .strm
+		if dir != "" {
+			markEmbyMetaRewrite(dir)
+		} else {
+			markEmbyMetaRewrite(nfo)
+		}
 		vlog("[演职人员] ✓ 《%s》NFO 演职人员名已换成中文", t.Name)
 	}
 	if r.cfg.Image {
@@ -429,6 +437,11 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 		return
 	}
 	log.Printf("[演职人员] ✓ 《%s》NFO 中文角色已同步 Emby（%d 个）", t.Name, changed)
+	// 条目元数据刚被改写：Emby 会重新识别并回推 library.new，标记成本站回声
+	// （路径从写回的 DTO 里取，Emby 路径 → 本地路径再入库，窗口内命中即不推通知）
+	if p, _ := item["Path"].(string); p != "" {
+		markEmbyMetaRewrite(embyPathToLocal(cfg.PathMapping, p))
+	}
 }
 
 // embyGetJSONAny 通用 GET（map 形态）

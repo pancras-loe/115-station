@@ -338,6 +338,12 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 			log.Printf("[Emby Webhook] ○ 本站改名/移动的回声，跳过入库通知: %s", itemPath)
 			return
 		}
+		// 演职人员中文化刚写过 NFO / Emby People，同样会让 Emby 重新识别条目并推
+		// library.new —— 片子早在库里，重复推就是「相同影片又一次入库」（2026-12-05）
+		if embyMetaEcho(localPath) {
+			log.Printf("[Emby Webhook] ○ 本站刚写过该条目的元数据（NFO/演职人员），跳过入库回声: %s", itemPath)
+			return
+		}
 	}
 	// 剧集条目用剧集名（单集标题没有辨识度）
 	title := str(item, "SeriesName")
