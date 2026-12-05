@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import HButton from '@/components/hero/HButton.vue'
 import HCheckbox from '@/components/hero/HCheckbox.vue'
+import HInput from '@/components/hero/HInput.vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
@@ -37,6 +38,11 @@ const DEFAULTS: PersonFillConfig = {
   max_per_run: 300,
   nfo_sync: true,
   merge_dups: false,
+  // VICETK（2026-11-26）：角色名翻译 / 前缀 / 中文名与简介的 AI 翻译开关
+  role_translate: false,
+  role_prefix: '',
+  zh_name_ai: false,
+  zh_bio_ai: false,
 }
 
 const TYPES: { v: PersonType; label: string }[] = [
@@ -192,14 +198,31 @@ function openLastJob() {
         <FieldRow label="补头像" tip="只补 Emby 里还没有头像的人物，已有的不覆盖。">
           <HSwitch v-model="form.image" aria-label="补头像" />
         </FieldRow>
+        <!-- VICETK（2026-11-26）：原「中文名」等三行开关扩成三列，每行补 AI 翻译开关；
+             新增「角色名」行 + 前缀输入。翻译开关走 AI（同 AI 增强识别的接口） -->
         <FieldRow
           label="中文名"
-          tip="名字不含汉字的人物改成 TMDB 上的中文名（翻译或别名，繁体统一转简体），并锁定名字字段，免得 Emby 刷新时又改回去。若同名的人物已存在则不改名，只补头像。补过的中文名也会用于之后刮削写 NFO 的演员表。"
+          tip="名字不含汉字的人物改成 TMDB 上的中文名（翻译或别名，繁体统一转简体），并锁定名字字段，免得 Emby 刷新时又改回去。若同名的人物已存在则不改名，只补头像。补过的中文名也会用于之后刮削写 NFO 的演员表。右侧 AI 翻译开关：TMDB 中文名为空时用大模型把演员名翻成中文。"
         >
-          <HSwitch v-model="form.zh_name" aria-label="中文名" />
+          <div class="row2">
+            <HSwitch v-model="form.zh_name" aria-label="中文名" />
+            <span class="ai-col" title="AI 翻译开关">AI 翻译<HSwitch v-model="form.zh_name_ai" size="sm" aria-label="中文名 AI 翻译" /></span>
+          </div>
         </FieldRow>
-        <FieldRow label="中文简介" tip="原简介为空或不是中文、而 TMDB 有中文简介时替换，同样锁定字段。已有头像和中文名、只缺中文简介的人物也会处理。">
-          <HSwitch v-model="form.zh_bio" aria-label="中文简介" />
+        <FieldRow
+          label="角色名"
+          tip="演员的 Role（角色）字段：开启后写 NFO 时把角色名翻成中文（ETK 同款能力）。右侧前缀：角色名前显示的标记，如「饰」——动画/纪录类自动用「配」，填了自定义值则统一用它。"
+        >
+          <div class="row2">
+            <HSwitch v-model="form.role_translate" aria-label="角色名翻译" />
+            <span class="ai-col" title="角色名前缀">前缀<HInput v-model="form.role_prefix" class="prefix-input" placeholder="饰" aria-label="角色名前缀" /></span>
+          </div>
+        </FieldRow>
+        <FieldRow label="中文简介" tip="原简介为空或不是中文、而 TMDB 有中文简介时替换，同样锁定字段。已有头像和中文名、只缺中文简介的人物也会处理。右侧 AI 翻译开关：TMDB 中文简介为空时用大模型翻译英文简介。">
+          <div class="row2">
+            <HSwitch v-model="form.zh_bio" aria-label="中文简介" />
+            <span class="ai-col" title="AI 翻译开关">AI 翻译<HSwitch v-model="form.zh_bio_ai" size="sm" aria-label="中文简介 AI 翻译" /></span>
+          </div>
         </FieldRow>
 
         <div class="sub-title">写回与整理</div>
@@ -307,6 +330,23 @@ function openLastJob() {
 </template>
 
 <style scoped>
+/* VICETK（2026-11-26）：三列开关行——原开关 + AI 翻译开关（或前缀输入） */
+.row2 {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.ai-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted, #888);
+}
+.prefix-input {
+  width: 90px;
+}
 .ms-block {
   font-size: 12.5px;
   color: var(--warning);

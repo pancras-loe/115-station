@@ -169,7 +169,7 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 		// 起播耗时排查：Emby 处理 PlaybackInfo 用了多久（STRM 缺媒体信息时它会当场 ffprobe），
 		// 媒体源各自什么容器、带没带轨道。每次播放一行，不走详细日志
 		timing := playbackInfoTiming{item: match[1], status: resp.StatusCode, ua: resp.Request.UserAgent(),
-			took: stationElapsed(resp.Request)}
+			ip: playForwardedIP(resp.Request), took: stationElapsed(resp.Request)}
 		defer timing.log()
 		if resp.StatusCode != http.StatusOK {
 			return nil
@@ -197,6 +197,8 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			restore()
 			return nil
 		}
+		// 日志里显示片名而不是只有 Emby 的 GUID（timing.log 是 defer，这里赋值来得及）
+		timing.title, _ = root["Name"].(string)
 		rememberEmbyResponseUser(resp.Request)
 		sources, _ := root["MediaSources"].([]interface{})
 		timing.sources = describePlaybackSources(db, cfg, sources)
@@ -228,12 +230,38 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 				continue
 			}
 			id, _ := ms["Id"].(string)
+			// VICETK（2026-11-30 需求）：PlaybackInfo 里显示 STRM 的 302 直链本体
+			// （http://直连域名/电影/…/xxx.mkv/d/{pickcode}.mkv?/…），客户端拿到后
+			// 直接请求该 URL——/d/ 入口按请求 UA 换链 302，播放行为与原来完全一致。
+			// STRM 读不出直链时退回本站 stream 入口（原行为）。
 			streamURL := embyStreamURL(resp.Request, match[1], id)
+			// Path 有两种形态：本地 .strm 路径（读内容取直链）或 Emby 探测后已持久化的
+			// 直链本体（http://…/d/{pc}.mkv?/…）——后者直接用，就是目标格式。
+			direct := ""
+			if strings.HasPrefix(strmPath, "http://") || strings.HasPrefix(strmPath, "https://") {
+				direct = strmPath
+			} else if d := readStrmDirectURL(db, cfg, strmPath); d != "" {
+				direct = d
+			}
+			if direct != "" {
+				streamURL = direct
+			} else {
+				vlog("[播放] ○ STRM 直链读不出（path=%q），退回 stream 入口", strmPath)
+			}
+			// VICETK：直链域名要换成「客户端访问本站的地址」——STRM 里写的直连域名
+			// 可能是容器网桥/NAS 内网名（如 172.17.0.1），只有本机 Emby 可达；
+			// 客户端（Windows/手机）直连会失败。客户端连得上本站反代的地址
+			// 就是 X-Original-Host（访问 Emby 用的同源地址），换上去必然可达。
+			if clientHost != "" {
+				if u, perr := url.Parse(streamURL); perr == nil && u.Host != "" && u.Host != clientHost {
+					u.Host = clientHost
+					streamURL = u.String()
+				}
+			}
 			if pc != "" {
 				prefetchPickcodeLink(db, cfg, pc, resp.Request.UserAgent())
 			}
-			// 参考 MediaWarp 的流入口接管：让客户端请求本站的 stream，
-			// 由实际播放请求的 UA 换链。DirectStream 此时返回 302，不传媒体字节。
+			// 直链已带完整路径，客户端直接打它；不再依赖 /Videos stream 中转。
 			ms["Path"] = streamURL
 			ms["DirectStreamUrl"] = streamURL
 			ms["Protocol"] = "Http"
@@ -285,7 +313,9 @@ func stationElapsed(req *http.Request) time.Duration {
 
 // playbackInfoTiming 一次 PlaybackInfo 的耗时摘要（defer 打印：改写中途返回的分支也要留一行）
 type playbackInfoTiming struct {
+	title     string // 片名（响应里的 Name）
 	item, ua  string
+	ip        string
 	status    int
 	took      time.Duration
 	sources   string
@@ -301,8 +331,13 @@ func (t *playbackInfoTiming) log() {
 	if src == "" {
 		src = "无"
 	}
-	log.Printf("[播放] ⏱ PlaybackInfo 条目 %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个，UA=%q",
-		t.item, took, t.status, src, t.rewritten, t.ua)
+	// 片名在前、item id 在后：日志是给人看的，GUID 只在核对 Emby 时才有用
+	who := t.title
+	if who == "" {
+		who = "（未知片名）"
+	}
+	log.Printf("[播放] ⏱ PlaybackInfo - %s [%s] - %s - %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个",
+		who, t.item, playClientLabel(t.ip, t.ua), hostOnly(t.ip), took, t.status, src, t.rewritten)
 }
 
 // describePlaybackSources 媒体源摘要：「iso 无轨道、mkv 视频1/音频2/字幕3」。

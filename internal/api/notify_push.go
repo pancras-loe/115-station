@@ -176,7 +176,12 @@ var (
 		return sendIyuu(cfg.Iyuu, m)
 	}}
 	webhookQueue = &pushQueue{name: "Webhook", send: func(cfg *MessageConfig, m notifyMsg) error {
-		if !cfg.Webhook.isEnabled() || !kindWanted(cfg.Webhook.Types, m.Kind) {
+		// VICETK（2026-11-30）：Emby 事件不再走通用 Webhook 渠道——它的通知目的地
+		// 是用户自接的系统（n8n / Bark / 自建服务等），Emby 事件的通知走各聊天渠道
+		// （企微/TG/飞书/QQ）。此前「没勾类型 = 全要」会把 Emby 事件也推过去，
+		// 用户接的下游不认识这种载荷。要 Emby 事件的自定义推送请在 Emby 的
+		// Webhooks 插件里再配一个 Destination 直指下游。
+		if !cfg.Webhook.isEnabled() || m.Kind == kindEmby || !kindWanted(cfg.Webhook.Types, m.Kind) {
 			return errPushOff
 		}
 		return sendWebhook(cfg.Webhook, m)

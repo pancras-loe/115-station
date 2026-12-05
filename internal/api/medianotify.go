@@ -14,11 +14,19 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+
+	xdraw "golang.org/x/image/draw"
+	_ "image/gif"
+	_ "image/png"
 	"io"
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +47,8 @@ type mediaNotifEntry struct {
 	Episodes   string  // E01-E12（全）（整理侧）
 	Notes      []string
 	PosterURL  string // 公网封面 URL（TMDB）
+	BackdropURL string // TMDB 第一张背景图（fanart）——TG 入库卡片首图用
+	Overview   string // 剧情简介（TG 入库卡片第 6 行；Emby 侧或整理侧）
 	PosterAlt  string // Emby 直链封面（内网，企微 picurl 可尝试）
 	PosterData []byte // 封面字节（Emby 下载，TG 上传用）
 	Link       string
@@ -159,6 +169,12 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 	}
 	if e.PosterURL == "" {
 		e.PosterURL = o.PosterURL
+	}
+	if e.BackdropURL == "" {
+		e.BackdropURL = o.BackdropURL
+	}
+	if e.Overview == "" {
+		e.Overview = o.Overview
 	}
 	if o.Link != "" {
 		e.Link = o.Link
@@ -298,7 +314,19 @@ func FlushMediaNotif() {
 	}
 	cfg, err := loadMessageConfig()
 	if err != nil {
-		// 配置读取失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
+		if errors.Is(err, errNoMessageConfig) {
+			// 从未配置任何通知渠道：主动选择，静默丢弃（与 NotifyMessage 同口径）。
+			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志
+			// VICETK: Emby Webhook 已生效（token 已配置且 Emby 推过事件）时，
+			// 媒体事件实际已由 webhook 通道送达——不刷「未配置」的误导消息
+			if embyWebhookLive() {
+				log.Printf("[通知] ○ %d 条媒体通知走 Emby Webhook 送达（消息渠道未配置，无需启用）", len(items))
+				return
+			}
+			log.Printf("[通知] ○ 未配置消息渠道，%d 条媒体通知不再发送（到「消息配置」启用渠道后生效）", len(items))
+			return
+		}
+		// 真正的读取/解析失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
 		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）
 		log.Printf("[通知] ✗ 消息配置读取失败，%d 条通知延迟 60 秒重试: %v", len(items), err)
 		mediaNotif.mu.Lock()
@@ -344,16 +372,17 @@ func sendMediaNotifSingle(cfg *MessageConfig, e mediaNotifEntry) {
 		}()
 	}
 	// TG：有字节直接上传（内网 Emby 图 TG 服务器拉不到），否则 URL，再退文本
+	// VICETK: 入库卡片按用户模板——首图 fanart（TMDB 第一张背景图），
+	// caption 六行富格式（HTML 模式：粗体+彩色标题）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		caption := title
-		if body != "" {
-			caption += "\n" + body
-		}
+		caption := tgIngestCaptionHTML(e)
 		switch {
+		case e.BackdropURL != "":
+			go sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
 		case len(e.PosterData) > 0:
 			go sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
 		case e.PosterURL != "":
-			go sendTelegramPhoto(cfg.TG, title, body, e.PosterURL)
+			go sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 		default:
 			go sendTelegram(cfg.TG, caption)
 		}
@@ -380,21 +409,46 @@ func sendMediaNotifBatch(cfg *MessageConfig, items []mediaNotifEntry) {
 	// TG：首图 + 汇总列表（caption 截到 3800：sendMessage/caption 上限 4096，
 	// 超限 TG 直接 400 整条丢失，此前无截断）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		list := strings.Join(lines, "\n")
-		if len(list) > 3800 {
-			// 按 rune 截断：字节截断会把多字节中文劈成非法 UTF-8，TG 整条 400
-			list = string([]rune(list)[:3800]) + "\n…（超长截断）"
-		}
-		caption := title + "\n" + list
-		first := items[0]
-		switch {
-		case len(first.PosterData) > 0:
-			go sendTelegramPhotoData(cfg.TG, caption, first.PosterData)
-		case first.PosterURL != "":
-			go sendTelegramPhoto(cfg.TG, title, list, first.PosterURL)
-		default:
-			go sendTelegram(cfg.TG, caption)
-		}
+		// VICETK：逐部发六行模版卡片（fanart+剧情，与单条同款）——一部一张。
+		// 串行 1.2s 间隔（TG 限流）；每部独立失败日志——一部卡死不拖垮整轮
+		go func() {
+			defer func() {
+				if v := recover(); v != nil {
+					log.Printf("[通知] ✗ TG 逐部通知循环异常退出: %v", v)
+				}
+			}()
+			sent, failed := 0, 0
+			for i, e := range items {
+				if i > 0 {
+					time.Sleep(1200 * time.Millisecond)
+				}
+				caption := tgIngestCaptionHTML(e)
+				var err error
+				var via string
+				switch {
+				case e.BackdropURL != "":
+					via = "fanart"
+					err = sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
+				case len(e.PosterData) > 0:
+					via = "poster-bytes"
+					err = sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
+				case e.PosterURL != "":
+					via = "poster-url"
+					err = sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
+				default:
+					via = "text"
+					err = sendTelegram(cfg.TG, caption)
+				}
+				log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
+				if err != nil {
+					failed++
+					log.Printf("[通知] ○ TG 卡片《%s》发送失败: %v", e.headline(), err)
+				} else {
+					sent++
+				}
+			}
+			log.Printf("[通知] ○ TG 逐部通知完成：成功 %d / 失败 %d（共 %d 部）", sent, failed, len(items))
+		}()
 	}
 	// 飞书 / QQ OneBot / QQ 官方：文本汇总
 	sendExtraChannels(cfg, notifyMsg{Kind: kindIngest, Title: title, Content: strings.Join(lines, "\n"), Image: items[0].PosterURL})
@@ -537,6 +591,7 @@ func sendTelegramPhotoData(cfg TGConfig, caption string, photo []byte) error {
 	w := multipart.NewWriter(&buf)
 	_ = w.WriteField("chat_id", cfg.ChatID)
 	_ = w.WriteField("caption", truncateStr(caption, 1000))
+	_ = w.WriteField("parse_mode", "HTML") // VICETK: 入库 caption 是 HTML 富格式
 	fw, err := w.CreateFormFile("photo", "poster.jpg")
 	if err == nil {
 		_, err = fw.Write(photo)
@@ -576,4 +631,163 @@ func fetchHTTPBytes(url string, timeout time.Duration) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+
+// tgIngestCaptionHTML VICETK 入库卡片 caption（TG HTML 模式，ETK 排版）：
+//
+//	🎬 <b>片名(年份)</b> ✨ 入库成功
+//	🎞️ <b>集数</b>: <code>S01E01-E03</code>（剧集才有）
+//	⏰ <b>时间</b>: <code>2026/12/05 16:57:45</code>
+//	📝 <b>剧情</b>: 200 字截断
+//
+// 排版与 emoji 对齐 ETK handler/telegram.py 的 send_media_notification（2026-12-05 参照落地）。
+// 格式用 HTML 模式（<b> 粗体 / <code> 等宽）而非 MarkdownV2——HTML 转义只 &lt;&gt;&amp; 三字符，
+// 对外部元数据（片名/剧情里的标点）远比 MarkdownV2 的 18 字符转义稳。
+func tgIngestCaptionHTML(e mediaNotifEntry) string {
+	head := e.headline()
+	icon := "🎬"
+	if e.Kind == "剧集" {
+		icon = "📺"
+	}
+	var b strings.Builder
+	// 第 1 行：图标 + 粗体标题 + 粗体入库成功（用户要求：入库成功也粗体）
+	b.WriteString(icon + " <b>" + tgEscape(head) + " ✨ 入库成功</b>\n")
+	// 集数行（剧集才有，与 ETK 🎞️ *集数* 同位）：本季集范围 / 多季范围
+	if e.Kind == "剧集" {
+		if s := e.seasonRange(); s != "" {
+			b.WriteString("🎞️ <b>集数</b>: <code>" + tgEscape(s) + "</code>\n")
+		}
+	}
+	// 时间行（ETK：⏰ *时间*）
+	b.WriteString("⏰ <b>时间</b>: <code>" + time.Now().Format("2006/01/02 15:04:05") + "</code>\n")
+	// 剧情行（ETK：📝 *剧情*，200 字）
+	ov := e.Overview
+	if ov == "" && e.orgMedia != nil {
+		ov = e.orgMedia.Overview
+	}
+	if ov != "" {
+		r := []rune(ov)
+		if len(r) > 200 {
+			r = r[:200]
+		}
+		b.WriteString("📝 <b>剧情</b>: " + tgEscape(string(r)))
+	}
+	return truncateStr(b.String(), 1000)
+}
+
+// seasonRange 季集显示：S01 / S01 E01-E60 / S01-S05（TG 卡片第 3 行）。
+// Episodes 现有形态 'E01-E12（全）'/'E01-E12（缺 E03）'→ 组合成 'S01 E01-E12'；
+// 多季（orgVideos 横跨多个季号）→ 'S01-S05'
+func (e mediaNotifEntry) seasonRange() string {
+	// 多季判定：从文件名解析季号集合（与 episodeRangeWithMissing 同款解析）
+	if len(e.orgVideos) > 0 && e.orgMedia != nil && e.orgMedia.MediaType == "tv" {
+		seasons := map[int]bool{}
+		for _, vf := range e.orgVideos {
+			p := parseVideoInDir(vf, nil, nil)
+			s := p.Season
+			if s == 0 {
+				s = 1
+			}
+			if e.orgMedia.SeasonNum > 0 {
+				s = e.orgMedia.SeasonNum
+			}
+			seasons[s] = true
+		}
+		if len(seasons) > 1 {
+			mn, mx := 1<<30, -1
+			for s := range seasons {
+				if s < mn {
+					mn = s
+				}
+				if s > mx {
+					mx = s
+				}
+			}
+			return fmt.Sprintf("S%02d-S%02d", mn, mx)
+		}
+	}
+	// 单季：季号来自 orgMedia.SeasonNum（缺省 1）
+	n := 1
+	if e.orgMedia != nil && e.orgMedia.SeasonNum > 0 {
+		n = e.orgMedia.SeasonNum
+	}
+	// 集范围（剥离（全）/（缺 …）尾巴）
+	ep := e.Episodes
+	if i := strings.Index(ep, "（"); i > 0 {
+		ep = ep[:i]
+	}
+	if ep == "" {
+		return fmt.Sprintf("S%02d", n)
+	}
+	// ETK 形态：S01E01-E12（季号与集范围连写，无空格）
+	return fmt.Sprintf("S%02d%s", n, ep)
+}
+
+// tgEscape TG HTML 转义
+func tgEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
+}
+
+// sendTelegramPhotoHTML TG 入库卡片发送：拉图→缩放 431x242（用户模版规格）→
+// 字节直传；拉取/缩放失败退 URL 直发（TG 服务器自己拉）；再退文本
+func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
+	if data, err := fetchHTTPBytes(photoURL, 12*time.Second); err == nil && len(data) > 0 {
+		if scaled := scaleToTelegramCard(data); len(scaled) > 0 {
+			return sendTelegramPhotoData(cfg, caption, scaled)
+		}
+		return sendTelegramPhotoData(cfg, caption, data)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	if proxyURL := getProxyURL(); proxyURL != "" {
+		if pu, err := parseProxyURL(proxyURL); err == nil {
+			client.Transport = &http.Transport{Proxy: pu}
+		}
+	}
+	form := url.Values{
+		"chat_id":    {cfg.ChatID},
+		"photo":      {photoURL},
+		"caption":    {truncateStr(caption, 1000)},
+		"parse_mode": {"HTML"},
+	}
+	resp, err := client.PostForm(fmt.Sprintf("https://api.telegram.org/bot%s/sendPhoto", cfg.Token), form)
+	if err != nil {
+		return sendTelegram(cfg, caption)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return sendTelegram(cfg, caption)
+	}
+	return nil
+}
+
+// scaleToTelegramCard 入库卡片首图：431x242（VICETK 用户模版规格）。
+// 原图裁中缩放（cover）保横向比例；JPEG 输出
+func scaleToTelegramCard(data []byte) []byte {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	const w, h = 431, 242
+	bounds := src.Bounds()
+	sw, sh := bounds.Dx(), bounds.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	scale := float64(w) / float64(sw)
+	if hs := float64(h) / float64(sh); hs > scale {
+		scale = hs
+	}
+	cropW := int(float64(w) / scale)
+	cropH := int(float64(h) / scale)
+	x0 := bounds.Min.X + (sw-cropW)/2
+	y0 := bounds.Min.Y + (sh-cropH)/2
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, image.Rect(x0, y0, x0+cropW, y0+cropH), xdraw.Over, nil)
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
+		return nil
+	}
+	return out.Bytes()
 }

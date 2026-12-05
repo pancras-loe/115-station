@@ -56,6 +56,7 @@ const (
 	embyLibCreate = "create" // 新建
 	embyLibAdd    = "add"    // 给 Emby 里同名的库加路径
 	embyLibSkip   = "skip"   // 不动（Why 说明）
+	embyLibRepair = "repair" // 库在：做完整性检测（路径缺补、选项固化、自检），2026-12-05
 )
 
 // 一个路径的状态
@@ -144,9 +145,18 @@ func gatherEmbyLibDirs() (dirs []embyLibDir, warnings []string) {
 	root := strings.TrimRight(strings.ReplaceAll(mediaRoot(), `\`, "/"), "/")
 	legacy := ""
 	for _, l := range loadLibraries() {
+		// VICETK: Local 空（老数据迁移：跟随网盘目录名）不再跳过——回退网盘路径末段，
+		// 让总库（如 /ESrtm）也能出现在「在 Emby 建库」候选里做全量建库
 		local := normLibLocal(l.Local)
 		if local == "" {
-			continue
+			seg := strings.Trim(strings.ReplaceAll(filepath.ToSlash(l.Path), "\\", "/"), "/")
+			if seg != "" {
+				local = seg[strings.LastIndex(seg, "/")+1:]
+			}
+			if strings.TrimSpace(local) == "" {
+				warnings = append(warnings, fmt.Sprintf("「%s」没有本地目录也没有网盘路径，跳过", l.Name))
+				continue
+			}
 		}
 		abs := root + "/" + local
 		mode := l.Scrape
@@ -157,6 +167,24 @@ func gatherEmbyLibDirs() (dirs []embyLibDir, warnings []string) {
 			mode = legacy
 		}
 		base := embyLibDir{LibName: l.Name, Scrape: mode}
+		// VICETK: Local 空 = 跟随网盘目录名的总库——网盘目录树是用户自己建的（分类与
+		// 本站规则无关），「在 Emby 建库」按【网盘真实一级子目录】出候选（目录即库，
+		// Type 按目录名猜），不按分类方案虚构路径——虚构的路径在 strm 树里不存在，
+		// Emby 建出来扫不到内容（2026-12-05 用户实测踩坑）
+		if strings.TrimSpace(l.Local) == "" {
+			subs := localSubdirs(filepath.FromSlash(abs))
+			if len(subs) == 0 {
+				warnings = append(warnings, fmt.Sprintf("「%s」的本地目录 %s 下还没有子目录：跑过全量同步再来", l.Name, abs))
+				continue
+			}
+			for _, s := range subs {
+				d := base
+				d.Key, d.Name, d.Type = fmt.Sprintf("lib:%d/%s", l.ID, s), s, guessEmbyLibType(s)
+				d.Local = abs + "/" + s
+				dirs = append(dirs, d)
+			}
+			continue
+		}
 		switch {
 		case l.SchemeID != 0:
 			if _, ok := schemeByID(l.SchemeID); !ok {
@@ -353,7 +381,9 @@ func planEmbyLibs(dirs []embyLibDir, folders []embyVirtualFolder, pathMapping st
 		}
 		switch {
 		case nNew == 0 && allPathsCovered(c.Paths):
-			c.Action, c.Why = embyLibSkip, "已经都在 Emby 里"
+			// VICETK: 库在≠完整——路径可能缺、选项可能漂、扫描可能没跑完。
+			// 改判 repair：执行层做完整性检测与修复（路径缺补/选项固化/自检/触发扫描）
+			c.Action, c.Why = embyLibRepair, "库在，做完整性检测与修复"
 		case nNew == 0:
 			c.Action, c.Why = embyLibSkip, "没有能加进 Emby 的路径（见各路径的说明）"
 		default:
@@ -635,7 +665,8 @@ func applyEmbyLib(cl embyLibClient, c embyLibCand, avail *embyAvailOpts, o embyL
 	r := embyLibResult{Key: c.Key, Name: c.Name, Action: c.Action, Paths: []string{}}
 	var paths []string
 	for _, p := range c.Paths {
-		if p.State != embyPathNew {
+		// repair：期望路径全量参与检测（已 Covered 的也要查在 Emby 侧是否真的落上）
+		if c.Action != embyLibRepair && p.State != embyPathNew {
 			continue
 		}
 		// 分类目录还没有片时本地可能还不存在：Emby 加不存在的路径会报错，先建出空目录（只在媒体根下，与写 STRM 同一个地方）
@@ -646,12 +677,51 @@ func applyEmbyLib(cl embyLibClient, c embyLibCand, avail *embyAvailOpts, o embyL
 		paths = append(paths, p.Emby)
 	}
 	r.Paths = paths
-	if len(paths) == 0 {
+	if len(paths) == 0 && c.Action != embyLibRepair {
 		r.Error = "没有能加进 Emby 的路径"
 		return r
 	}
 	opts := buildEmbyLibOptions(avail, c.Type, c.Scrape, paths, o)
 	target := c.Name
+
+	// repair：库已在——逐路径查漏补缺 → 选项固化 → 自检
+	if c.Action == embyLibRepair {
+		f, ok := findEmbyFolder(cl.cfg, c.Name)
+		if !ok {
+			// 库其实不在（映射判断有误或刚被删）：降级为新建，走下方通用分支
+			c.Action = embyLibCreate
+			r.Action = embyLibCreate
+		} else {
+			fixed := 0
+			for _, ep := range paths {
+				if folderHasLocation(f, ep) {
+					continue
+				}
+				body := map[string]any{"Name": f.Name, "Id": f.ItemID, "Path": ep, "PathInfo": map[string]any{"Path": ep}}
+				if err := cl.do(http.MethodPost, "/Library/VirtualFolders/Paths", url.Values{"refreshLibrary": {"false"}}, body); err != nil {
+					r.Warns = append(r.Warns, fmt.Sprintf("补路径 %s 失败：%v", ep, err))
+					continue
+				}
+				fixed++
+				r.Paths = append(r.Paths, ep)
+			}
+			if f.ItemID != "" {
+				if err := cl.do(http.MethodPost, "/Library/VirtualFolders/LibraryOptions", url.Values{"id": {f.ItemID}},
+					map[string]any{"Id": f.ItemID, "LibraryOptions": opts}); err != nil {
+					r.Warns = append(r.Warns, "选项固化失败："+err.Error())
+				}
+			}
+			if f2, ok2 := findEmbyFolder(cl.cfg, c.Name); ok2 {
+				for _, p := range c.Paths {
+					r.Warns = append(r.Warns, missingLocations(f2, []string{p.Emby})...)
+				}
+				r.Warns = append(r.Warns, embyLibSelfCheck(f2, c.Scrape, o)...)
+			}
+			r.OK = true
+			log.Printf("[Emby建库] ✓ 修复完成：%s（补路径 %d 个，选项已固化）", c.Name, fixed)
+			return r
+		}
+	}
 
 	switch c.Action {
 	case embyLibCreate:

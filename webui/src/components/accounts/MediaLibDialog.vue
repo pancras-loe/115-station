@@ -3,8 +3,13 @@
  * 新建 / 修改一个媒体库（MULTI-ACCOUNT-V2-PLAN.md §10.1）：
  * 名称 → 115 网盘目录（连同账号）→ 本地目录（媒体根下）→ 转存/待整理文件夹 → 分类方案 → 刮削 → 上传到 115。
  * 存一次只动这一个库，校验在后端（libapiv2.go，整组互不包含）。
+ *
+ * VICETK（2026-11-26）：「子目录自动建库」并入本窗口——勾上后保存时走
+ * /media-libs/auto-import（一级子目录批量建库、二级目录自动成分类、本地目录留空
+ * 跟随网盘目录名），原「从网盘目录自动建库」独立弹窗移除（功能重复）。
  */
 import { computed, ref, watch } from 'vue'
+import { FolderOpen } from '@lucide/vue'
 import HButton from '@/components/hero/HButton.vue'
 import HInput from '@/components/hero/HInput.vue'
 import HModal from '@/components/hero/HModal.vue'
@@ -12,6 +17,7 @@ import HSegmented from '@/components/hero/HSegmented.vue'
 import HSelect from '@/components/hero/HSelect.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import Cid115Input, { type CidValue } from '@/components/Cid115Input.vue'
+import DirPickerModal from '@/components/DirPickerModal.vue' // VICETK: 本地目录树选择（local 模式）
 import { libraryApi } from '@/api'
 import type { MediaLib, MediaLibReq, MediaLibsView } from '@/api/library'
 import type { LibScrape } from '@/api/organize'
@@ -22,6 +28,8 @@ const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{ saved: [MediaLibsView] }>()
 const { message } = useFeedback()
 
+/** VICETK: 子目录自动建库（仅新建时可用；修改老库隐藏） */
+
 const form = ref<MediaLibReq>(blank())
 const dir = ref<CidValue>({ cid: '', path: '' })
 const staging = ref<CidValue>({ cid: '', path: '' })
@@ -30,11 +38,12 @@ const dirInput = ref<InstanceType<typeof Cid115Input> | null>(null)
 const stagingInput = ref<InstanceType<typeof Cid115Input> | null>(null)
 
 function blank(): MediaLibReq {
-  return { name: '', account: 0, cid: '', path: '', local: '', staging_cid: '', staging_path: '', scheme_id: 0, depth: 1, scrape: 'manual', upload: false }
+  return { name: '', account: 0, cid: '', path: '', local: '', staging_cid: '', staging_path: '', scheme_id: 0, depth: 1, scrape: 'manual', upload: false, sync_mode: 'strm302', mount_root: '' }
 }
 
 watch(show, (v) => {
   if (!v) return
+  // VICETK: 弹窗打开时重置自动建库状态（仅新建态可用）
   const l = props.lib
   form.value = l
     ? {
@@ -49,6 +58,8 @@ watch(show, (v) => {
         depth: l.depth || 1,
         scrape: l.scrape || 'manual',
         upload: !!l.upload,
+        sync_mode: l.sync_mode || 'strm302',
+        mount_root: l.mount_root || '',
       }
     : { ...blank(), scheme_id: props.view.schemes[0]?.id ?? 0 }
   dir.value = { cid: form.value.cid, path: form.value.path || form.value.cid }
@@ -60,10 +71,12 @@ const localLocked = computed(() => !!props.lib?.local_locked)
 const accountOpts = computed(() => props.view.accounts.map((a) => ({ label: a.main ? `${a.name}（主账号）` : a.name, value: a.id })))
 /** 只有一个账号时不显示；已经是别的账号的库照常显示 */
 const showAccount = computed(() => props.view.accounts.length > 1 || form.value.account !== 0)
-const schemeOpts = computed(() => [
-  { label: '不分类（片目直接放在库目录下）', value: 0 },
-  ...props.view.schemes.map((s) => ({ label: `${s.name}（电影 ${s.movie} / 剧集 ${s.tv} 条）`, value: s.id })),
-])
+// VICETK: 二级分类选择已从表单移除（schemeOpts 不再需要），保留 form.scheme_id 的
+// 读写以兼容已有库的编辑回显——保存时沿用原值，不丢配置
+const SYNC_MODE_OPTS = [
+  { label: '网盘>Strm库（传统 302）', value: 'strm302' },
+  { label: '网盘+挂载双库', value: 'dual' },
+]
 const SCRAPE_OPTS = [
   { label: '自动刮新片', value: 'auto' },
   { label: '只手动刮', value: 'manual' },
@@ -79,14 +92,15 @@ const DEPTH_OPTS = [
   { label: '库 / 分类 / 子分类 / 片目', value: 3 },
 ]
 
-/** 选了目录、名称还空着：拿目录名当默认名称与本地目录 */
+/** 选了目录、名称还空着：拿目录名当默认名称；本地目录按 VICETK 约定留空 = 跟随网盘目录名 */
 watch(
   () => dir.value.path,
   (p) => {
     const base = (p || '').split('/').filter(Boolean).pop() || ''
     if (!base || /^\d+$/.test(base)) return
     if (!form.value.name.trim()) form.value.name = base
-    if (isNew.value && !form.value.local.trim()) form.value.local = base
+    // VICETK: 本地目录不再预填——留空即「网盘目录名直接成为本地第一层」
+    // （/ESrtm/电影 → /media/电影）。想自定义才手填。
   },
 )
 
@@ -96,6 +110,32 @@ function setAccount(v: number) {
   // 换了账号：目录都是那个账号里的，原来选的作废
   dir.value = { cid: '', path: '' }
   staging.value = { cid: '', path: '' }
+}
+
+/** VICETK: 本地目录树选择器（DirPickerModal local 模式，与选择 115 目录同款） */
+const localPickerShow = ref(false)
+/** VICETK: 挂载库目录选择器（DirPickerModal local 模式；挂载根是绝对路径，原样存） */
+const mountPickerShow = ref(false)
+const mountPickerInitial = computed(() => (form.value.mount_root || '').trim() || '/mnt')
+function onPickMountDir(v: { path: string }) {
+  const p = (v.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  if (p) form.value.mount_root = p
+}
+const localPickerInitial = computed(() => {
+  const root = (props.view.media_root || '/media').replace(/\/+$/, '')
+  const l = form.value.local.trim().replace(/^\/+|\/+$/g, '')
+  return l ? `${root}/${l}` : root
+})
+function onPickLocalDir(v: { path: string }) {
+  const root = (props.view.media_root || '/media').replace(/\/+$/, '')
+  let p = (v.path || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  // 剥掉媒体根前缀存相对路径（表单口径）；不在根下时原样存（后端 stripMediaRoot 再兜一道）
+  if (p === root) {
+    p = ''
+  } else if (p.startsWith(root + '/')) {
+    p = p.slice(root.length + 1)
+  }
+  form.value.local = p
 }
 
 const localPreview = computed(() => {
@@ -137,15 +177,12 @@ async function submit() {
     saving.value = false
   }
 }
+
 </script>
 
 <template>
   <HModal v-model:show="show" :title="isNew ? '添加媒体库' : `修改「${lib?.name}」`" width="640px" persistent>
     <div class="form">
-      <FieldRow label="名称" required tip="给人看的名字，各库不能重名。">
-        <HInput v-model="form.name" placeholder="如 电影" :input-attrs="{ 'aria-label': '媒体库名称' }" />
-      </FieldRow>
-
       <FieldRow v-if="showAccount" label="账号" tip="这个库在哪个 115 账号上。115 网盘目录和转存文件夹都是这个账号里的。">
         <HSelect
           :model-value="form.account"
@@ -156,26 +193,77 @@ async function submit() {
         />
       </FieldRow>
 
-      <FieldRow label="115 网盘目录" required tip="同步这个目录生成 STRM；本站整理的片也放进这里。和别的库不能互相包含。">
+      <FieldRow label="同步模式" required tip="网盘>Strm库：传统 302，媒体信息与播放都走网盘直连。网盘+挂载双库：播放走 Strm 302 直链，媒体信息由挂载目录快速探测（需 CD2/rclone 挂载）。">
+        <HSegmented v-model="form.sync_mode" :options="SYNC_MODE_OPTS" aria-label="同步模式" />
+      </FieldRow>
+
+      <FieldRow
+        label="115 网盘目录"
+        required
+        tip="同步这个目录生成 STRM；本站整理的片也放进这里。和别的库不能互相包含。全量/增量同步会自动按这个目录的层级在本地建目录与 strm。"
+      >
         <Cid115Input :key="`dir-${form.account}`" ref="dirInput" v-model="dir" :account="form.account || undefined" placeholder="如 /影视/电影" />
       </FieldRow>
 
       <FieldRow
-        label="本地目录"
+        v-if="form.sync_mode === 'dual'"
+        label="挂载库根目录"
         required
-        :hint="localLocked ? '本地已经有同步的内容，不能再改' : localPreview ? `STRM 生成在 ${localPreview}` : ''"
-        tip="在本地媒体根下的位置，可以多级。几个账号的库想进 Emby 的同一个库，就把它们放在同一个上级下（/media/电影/主号、/media/电影/副号，Emby 的「电影」库指向 /media/电影）。"
+        :hint="view.media_root && form.mount_root ? (form.mount_root.startsWith('/') ? '' : '建议绝对路径') : 'CD2/rclone 把网盘挂到本机的只读目录'"
+        tip="挂载目录须与网盘媒体库为同一目录树的镜像（如 CD2 挂 /CloudNAS 后填 /CloudNAS/ESrtm）。探测读挂载内同名视频文件（.strm 基名一致）。"
       >
         <div class="local-row">
-          <span class="root mono">{{ view.media_root }}/</span>
-          <HInput v-model="form.local" :disabled="localLocked" placeholder="如 电影 或 电影/主号" :input-attrs="{ 'aria-label': '本地目录' }" />
+          <HInput v-model="form.mount_root" placeholder="如 /mnt/cloudnas/115open/ESrtm" :input-attrs="{ 'aria-label': '挂载库根目录' }" />
+          <HButton variant="tertiary" class="pick-btn" aria-label="选择挂载目录" @click="mountPickerShow = true">
+            <template #icon><FolderOpen :size="14" /></template>
+            <span class="pick-label">选择目录</span>
+          </HButton>
         </div>
       </FieldRow>
 
+      <FieldRow label="名称" required tip="给人看的名字，各库不能重名。">
+        <HInput v-model="form.name" placeholder="如 电影" :input-attrs="{ 'aria-label': '媒体库名称' }" />
+      </FieldRow>
+
+      <FieldRow
+        label="本地目录"
+        :hint="localLocked
+          ? '本地已经有同步的内容，不能再改'
+          : localPreview
+            ? `STRM 生成在 ${localPreview}`
+            : `留空：网盘目录名直接成为本地目录（${view.media_root}/网盘目录名）`"
+        tip="VICETK：留空 = 映射路径下直接按网盘内的目录结构生成本地目录（如网盘 /ESrtm/电影/动作片 → 本地 /media/电影/动作片）。填了才用自定义名；点「选择目录」在本地目录树里点选。"
+      >
+        <div class="local-row">
+          <span class="root mono">{{ view.media_root }}/</span>
+          <HInput v-model="form.local" :disabled="localLocked" placeholder="留空 = 跟随网盘目录名，如 电影" :input-attrs="{ 'aria-label': '本地目录' }" />
+          <HButton v-if="!localLocked" variant="tertiary" class="pick-btn" aria-label="选择本地目录" @click="localPickerShow = true">
+            <template #icon><FolderOpen :size="14" /></template>
+            <span class="pick-label">选择目录</span>
+          </HButton>
+        </div>
+      </FieldRow>
+
+      <!-- VICETK: 本地目录树选择（与「选择 115 目录」同款 DirPickerModal，local 模式） -->
+      <DirPickerModal
+        v-model:show="localPickerShow"
+        mode="local"
+        :initial="localPickerInitial"
+        @pick="onPickLocalDir"
+      />
+
+      <!-- VICETK: 挂载库目录选择（同款 local 模式；绝对路径不经媒体根剥前缀） -->
+      <DirPickerModal
+        v-model:show="mountPickerShow"
+        mode="local"
+        :initial="mountPickerInitial"
+        @pick="onPickMountDir"
+      />
+
       <FieldRow
         label="转存/待整理文件夹"
-        tip="放进这个文件夹的内容，整理进这个库。不设 = 这个库只同步 STRM，本站不往里整理。"
-        :hint="staging.path ? '' : '不设：只同步 STRM，本站不往里整理'"
+        tip="VICETK：推荐留空走全局统一待整理目录（自动整理 → 基础配置），所有资源丢一个目录自动识别分流。单独设置则只整理这个文件夹的内容。"
+        :hint="staging.path ? '' : '留空：走全局统一待整理目录'"
       >
         <Cid115Input
           :key="`staging-${form.account}`"
@@ -186,10 +274,8 @@ async function submit() {
         />
       </FieldRow>
 
-      <FieldRow label="二级分类" tip="整理时按哪套分类方案分目录（方案在「自动整理 → 二级分类」里管）。不分类 = 片目直接放在库目录下。">
-        <HSelect v-model="form.scheme_id" :options="schemeOpts" aria-label="分类方案" />
-      </FieldRow>
-
+      <!-- VICETK: 二级分类移除 —— 分类由「从网盘目录自动建库」按目录结构自动生成，
+           或在「自动整理 → 二级分类」里管理；这里不再手动选（需求 2026-11-25）。 -->
       <FieldRow v-if="!form.scheme_id" label="片目在" tip="海报墙、刮削按这一层认「一部片」。本站整理进来的片都在第一层；只同步的库按你自己的目录结构选。">
         <HSelect v-model="form.depth" :options="DEPTH_OPTS" aria-label="片目在第几层" />
       </FieldRow>
@@ -208,7 +294,9 @@ async function submit() {
     </div>
     <template #footer>
       <HButton variant="tertiary" @click="show = false">取消</HButton>
-      <HButton variant="primary" :loading="saving" @click="submit">{{ isNew ? '添加' : '保存' }}</HButton>
+      <HButton variant="primary" :loading="saving" @click="submit">
+        {{ isNew ? '添加' : '保存' }}
+      </HButton>
     </template>
   </HModal>
 </template>
@@ -219,6 +307,7 @@ async function submit() {
   flex-direction: column;
   gap: 4px;
 }
+/* VICETK: 子目录自动建库（原独立弹窗并入） */
 .local-row {
   display: flex;
   align-items: center;
@@ -230,5 +319,18 @@ async function submit() {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 13px;
+}
+/* VICETK: 选择目录胶囊按钮（LocalPathInput 同款，手机上只留图标） */
+.local-row .pick-btn {
+  flex: none;
+}
+@media (max-width: 720px) {
+  .local-row .pick-label {
+    display: none;
+  }
+  .local-row .pick-btn {
+    width: 40px;
+    padding: 0;
+  }
 }
 </style>

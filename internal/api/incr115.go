@@ -153,6 +153,14 @@ type incrParams struct {
 	Limit     int
 }
 
+
+// harmlessIncrEvents 115 生活事件流里与媒体库无关、可静默消费的事件类型。
+// upload_image_file = 网页版图床/聊天/相册的图片上传（logo.gif、勋章这类素材图），
+// 一逛图墙就是几十条，逐条打日志是纯噪音。
+var harmlessIncrEvents = map[string]bool{
+	"upload_image_file": true,
+}
+
 // incrSummary 增量同步结果摘要
 type incrSummary struct {
 	Round            uint64 `json:"round"` // 轮次号，对应日志里的 [同步#N]
@@ -306,8 +314,11 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		Existing  string `json:"existing"`
 		Redundant string `json:"redundant"`
 	}
-	if err := json.Unmarshal([]byte(d.setting("org-basic")), &orgCfgRaw); err != nil {
-		lg.infof("○ 整理配置解析失败（使用默认值）: %v", err)
+	// 空配置（还没进过自动整理页保存）直接走默认值，别拿空串喂 Unmarshal 刷「unexpected end of JSON input」
+	if raw := d.setting("org-basic"); strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &orgCfgRaw); err != nil {
+			lg.infof("○ 整理配置解析失败（使用默认值）: %v", err)
+		}
 	}
 	var shareCfgRaw struct {
 		Folder string `json:"folder"`
@@ -463,6 +474,9 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	var deletedPaths []string
 	var panDeleted []string
 	var relocatedPaths []string
+	// relocatedRels 是 relocatedPaths 的本地相对路径版（含库名）：
+	// 整目录搬过来之后重建的 STRM 要按它排除掉，别当成新片交给自动刮削
+	var relocatedRels []string
 	// 库内改名/移动命中台账的 fid：这些文件在库里本来就有，重建出来的 STRM
 	// 只是换了个名字，Emby 随后推回来的 library.new 不是新片入库
 	renameEchoFids := map[string]bool{}
@@ -487,6 +501,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		newAbs := filepath.Join(p.LocalPath, filepath.FromSlash(newRel))
 		deletedPaths = append(deletedPaths, filepath.Join(p.LocalPath, filepath.FromSlash(oldRel)))
 		relocatedPaths = append(relocatedPaths, newAbs)
+		relocatedRels = append(relocatedRels, newRel)
 		// 目录只是换了名字/位置，里面还是原来那批片子：现在就打标记，
 		// 免得 Emby 的实时监控抢在本轮收尾之前把 library.new 推回来
 		markEmbyRenamed(newAbs)
@@ -723,6 +738,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 				if removed := h.removeSyncedItemIn(d, ev, libs, p.LocalPath, true, false); removed != "" {
 					panDeleted = append(panDeleted, removed)
 					sum.Deleted++
+				} else if removed := h.followByTitleName(d, ev, libs, p.LocalPath); removed != "" {
+					// 第四条路：按目录名定位 + 115 反向确认（incrdeldir.go）
+					panDeleted = append(panDeleted, removed)
+					sum.Deleted++
 				} else {
 					sum.Ignored++
 					// 删文件静默就行（库外的删除天天有）；删目录要说一声，
@@ -736,6 +755,32 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			}
 			sum.Structural++
 		case evMove, evMoveImage, evRename:
+			// 移动 / 改名 = 删除旧位置 > 新增新位置。
+			//
+			// 先处理「删除」那一半。新位置落在库外（搬进「冗余」「已存在」或普通目录）时
+			// 根本没有「新增」可言，只剩删除：本地旧树整棵收掉。
+			// 不做的话，把库里一部剧搬到冗余目录后，海报墙会一直显示它、
+			// 失效 STRM 检测也找不到它（台账还在、本地文件也还在），只能手删
+			if ev.FileCat == "0" && movedFrom != "" && scopeOf(ev.Cid) != "library" {
+				if oldRel, ok := localRelOf(movedFrom); ok && oldRel != "" && !libs.isRoot(oldRel) && scopeOfAbs(movedFrom) == "library" {
+					if removed, done := h.removeSyncedDir(p.LocalPath, oldRel); done {
+						if removed != "" {
+							deletedPaths = append(deletedPaths, removed)
+							sum.Moved++
+						}
+						lg.infof("○ 网盘上「%s」被移出媒体库（现在在 %s），本地旧目录已跟着收掉",
+							path.Base(oldRel), strings.TrimSuffix(d.absPath(ev.Cid)+"/"+ev.FileName, "/"))
+						sum.Structural++
+						continue
+					}
+				}
+			}
+			if ev.FileCat == "0" && movedFrom == "" && scopeOf(ev.Cid) != "library" {
+				// 旧位置认不出（路径缓存里没有这个目录），新位置又在库外：不能猜，
+				// 但要说一声，否则本地会静默留一颗幽灵
+				lg.infof("○ 网盘上的目录「%s」被移到了库外，但认不出它原来在库里的位置（路径缓存里没有这个目录），本地可能残留旧 STRM；"+
+					"全量同步的失效 STRM 检测能找出它", ev.FileName)
+			}
 			// 目录整体移动：本地目录直接搬过去 + 台账换前缀，零 115 请求。
 			// 台账按 file_id 存的是文件行，目录的 fid 不在里面，
 			// 走 removeSyncedItem 永远清不掉旧树（改造前就是这样）
@@ -805,6 +850,13 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.Structural++
 		default:
 			sum.Structural++
+			// VICETK：已知无害的事件（115 网页素材/图床/聊天图片上传等，与媒体库
+			// 无关）静默消费：连 vlog 都不打——网页版逛一下图墙就是几十条，纯噪音。
+			// 账单里用 Ignored 计数汇总；别的未知类型保留逐条日志（真有新事件类型时能看到）。
+			if harmlessIncrEvents[ev.Type] {
+				sum.Ignored++
+				continue
+			}
 			lg.vlogf("○ 未处理的事件: 类型=%s 文件=%s", ev.Type, ev.FileName)
 		}
 	}
@@ -1044,8 +1096,31 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.DirsSkipped++
 			continue
 		}
+		// 移动 / 改名 = 删除旧位置 > 新增新位置。落盘前记一份台账路径，
+		// 落盘后同一批 fid 的 rel_path 变了，旧位置就是「删除」那一半（incrmove.go）。
+		// 这一步不依赖路径缓存：目录改名、跨分类搬片、整季挪位置，
+		// 只要缓存对不上就会有旧树残留，而它们全是同一个 fid 换了路径
+		batchFids := fidsOf(videos, assets)
+		relsBefore := h.ledgerRelsOf(batchFids)
 		st := d.applyResults(videos, assets, p.LocalPath, domain, format, keepExt, skipExist, t.base)
-		newStrms = append(newStrms, st.Written...)
+		if len(relsBefore) > 0 {
+			relsAfter := h.ledgerRelsOf(batchFids)
+			staleDeleted, movedFiles, _ := h.cleanStaleAfterMove(p.LocalPath, libName, relsBefore, relsAfter)
+			if movedFiles > 0 {
+				// 内容只是换了地方：不推「网盘删除」，只让 Emby 把旧位置的条目移除
+				deletedPaths = append(deletedPaths, staleDeleted...)
+				sum.Moved += movedFiles
+				lg.infof("○ 旧位置已清理：%d 个文件搬到了新路径（同名同 fid，属于移动/改名）", movedFiles)
+			}
+		}
+		// 整目录搬过来的新位置里重建的 STRM 不是新片（台账 rel_path 已被
+		// relocateLocalDir 换过，echo 认不出来，按搬过的目录补这一刀）
+		for _, rel := range st.Written {
+			if underAnyDir(rel, relocatedRels) {
+				continue
+			}
+			newStrms = append(newStrms, rel)
+		}
 		if st.StrmCreated > 0 {
 			markEmbyFreshAdded(filepath.Join(p.LocalPath, filepath.FromSlash(path.Join(libName, t.base))))
 		}
@@ -1190,10 +1265,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 				n, sum.DirsOutside, sum.DirsGone, sum.DirsNoParent)
 		}
 		bill := fmt.Sprintf("本轮账单：事件 拉取%d/新增%d/处理%d · 直推 %d · 回退目录 %d（深%d 浅%d，访问 %d 个，列目录 %d 次）"+
-			" · 删 %d · 移改 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
+			" · 删 %d · 移改 %d · 无关 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
 			sum.EventsTotal, sum.EventsFresh, sum.EventsPending, preciseDone,
 			sum.DirsShallow+sum.DirsDeep, sum.DirsDeep, sum.DirsShallow, sum.DirsVisited, sum.ListCalls,
-			sum.Deleted, sum.Moved, sum.StrmCreated, sum.StrmExisting,
+			sum.Deleted, sum.Moved, sum.Ignored, sum.StrmCreated, sum.StrmExisting,
 			sum.AssetsDownloaded, sum.AssetsSkipped, sum.AssetsFailed, perm,
 			sum.Elapsed, outcome, sum.PendingLeft)
 		// 平平无奇的轮次（全是整理自产、或本来就无关的事件）只在详细日志里留账：

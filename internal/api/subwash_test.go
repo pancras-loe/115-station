@@ -154,6 +154,7 @@ func TestSubWashEndToEnd(t *testing.T) {
 	// 台账里是按模板改过的名字（看不出画质），原名在整理记录里
 	e1 := "媒体库/剧集/剧.2020.{tmdbid=600}/Season 01/剧 - S01E01.strm"
 	e2 := "媒体库/剧集/剧.2020.{tmdbid=600}/Season 01/剧 - S01E02.strm"
+	subTestEnsureTitleDir(t, "媒体库/剧集/剧.2020.{tmdbid=600}") // 台账聚合会剔「目录整个不在」的残影
 	model.DB.Create(&model.SyncedFile{FileID: "f1", RelPath: e1, Kind: "video"})
 	model.DB.Create(&model.SyncedFile{FileID: "f2", RelPath: e2, Kind: "video"})
 	model.DB.Create(&model.OrganizeRecord{Status: "success", TmdbID: 600, MediaType: "tv",

@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strconv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,12 +50,11 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "读取请求失败"})
 		return
 	}
-	var payload map[string]interface{}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		// Emby 通知里内容类型选成 form 时会走到这里，把开头打出来一眼就能看出来
+	payload, ok := webhookPayload(body)
+	if !ok {
 		h.noteEmbyWebhook("reject", "请求体不是 JSON（Emby 里的内容类型要选 application/json）")
-		webhookRejectLog("json", "[Emby Webhook] ✗ 来自 %s 的请求体不是 JSON（Content-Type=%q）: %v，开头: %q",
-			c.ClientIP(), c.ContentType(), err, truncateStr(string(body), 200))
+		webhookRejectLog("json", "[Emby Webhook] ✗ 来自 %s 的请求体不是 JSON（Content-Type=%q），开头: %q",
+			c.ClientIP(), c.ContentType(), truncateStr(string(body), 200))
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 JSON"})
 		return
 	}
@@ -340,6 +342,24 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if r, ok := item["CommunityRating"].(float64); ok && r > 0 {
 		entry.Rating = r
 	}
+	// VICETK: 剧情简介（TG 入库卡片剧情行）
+	if ov := str(item, "Overview"); ov != "" {
+		entry.Overview = ov
+	}
+	// VICETK（2026-12-05）：TMDB 背景图（fanart）——TG 入库卡片首图用。
+	// Emby webhook 载荷只有 ImageTags 哈希（取不到图床 URL），按 ProviderIds.Tmdb
+	// 查本站 TMDB 客户端的详情缓存拿 backdrop_path，拼 w780（与整理侧同源同规格）
+	go func() {
+		if tmdbID := embyItemTmdbIDResolved(payload, item); tmdbID > 0 {
+			if bp := tmdbBackdropOf(tmdbID, typeLabel); bp != "" {
+				entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
+			}
+		}
+	}()
+	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）
+	if e := str(item, "EpisodeNumberText"); e != "" {
+		entry.Episodes = e
+	}
 	// 洗版替换的说明挂到这部片的卡片上，不再单独推一条
 	entry.Notes = washNotesFor(entry.mergeKey())
 	// Emby 封面与播放链接
@@ -478,4 +498,103 @@ func embyIsDirItemType(t string) bool {
 		return true
 	}
 	return false
+}
+
+// webhookPayload 解析 Webhook 请求体：直接 JSON；不行再试 multipart 里 name=data 的 JSON part。
+// 返回 ok=false 时调用方按「不是 JSON」拒收。
+func webhookPayload(body []byte) (map[string]interface{}, bool) {
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err == nil {
+		return payload, true
+	}
+	if inner, ok := multipartJSONPart(body); ok {
+		var p map[string]interface{}
+		if err := json.Unmarshal(inner, &p); err == nil {
+			return p, true
+		}
+	}
+	return nil, false
+}
+
+// multipartJSONPart 从 multipart/form-data 请求体里剥出 name=data 的 JSON part。
+// Emby Webhooks 插件的 Multipart 模式把整个 JSON 塞在一个 part 里；Go 的
+// multipart.Reader 要求按 boundary 逐 part 读，这里手拆更快也更宽容
+// （boundary 行、headers 大小写、尾随 \\r\\n 都不挑）。
+func multipartJSONPart(body []byte) ([]byte, bool) {
+	i := bytes.Index(body, []byte("name=data"))
+	if i < 0 {
+		return nil, false
+	}
+	// part 的 JSON 从空行（\r\n\r\n）之后开始
+	rest := body[i:]
+	j := bytes.Index(rest, []byte("\r\n\r\n"))
+	if j < 0 {
+		return nil, false
+	}
+	rest = rest[j+4:]
+	// 到下一个 boundary（--...）为止
+	k := bytes.Index(rest, []byte("\r\n--"))
+	if k < 0 {
+		k = len(rest)
+	}
+	part := bytes.TrimSpace(rest[:k])
+	if len(part) == 0 || part[0] != '{' {
+		return nil, false
+	}
+	return part, true
+}
+
+
+// embyItemTmdbID Emby webhook 载荷 Item.ProviderIds.Tmdb（字符串数字）
+func embyItemTmdbID(item map[string]interface{}) int {
+	ids, _ := item["ProviderIds"].(map[string]interface{})
+	if ids == nil {
+		return 0
+	}
+	v, _ := ids["Tmdb"].(string)
+	n, _ := strconv.Atoi(strings.TrimSpace(v))
+	return n
+}
+
+// embyItemTmdbIDResolved webhook 载荷的 ProviderIds 常为空（Emby 只推 ImageTags）——
+// 按条目 Id 回查 Emby Items API 拿 ProviderIds.Tmdb；仍拿不到再试本地 NFO/台账。
+// cfg 不可用或查无返回 0（卡片退回 Emby 封面分支）
+func embyItemTmdbIDResolved(payload map[string]interface{}, item map[string]interface{}) int {
+	if n := embyItemTmdbID(item); n > 0 {
+		return n
+	}
+	cfg, ok := loadEmbyRefreshCfg()
+	if !ok {
+		return 0
+	}
+	itemID := ""
+	if v, ok := item["Id"].(string); ok {
+		itemID = v
+	}
+	if itemID == "" {
+		return 0
+	}
+	var page struct {
+		Items []map[string]any `json:"Items"`
+	}
+	q := url.Values{"Ids": {itemID}, "Fields": {"ProviderIds"}, "EnableUserData": {"false"}}
+	if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", q, &page); err != nil || len(page.Items) == 0 {
+		return 0
+	}
+	return embyItemTmdbID(page.Items[0])
+}
+
+// tmdbBackdropOf TMDB 详情里的 backdrop_path（带缓存——getByTmdbID 走本站 TMDB
+// 客户端与代理；失败返回空，卡片退回 Emby 封面分支）
+func tmdbBackdropOf(tmdbID int, kindLabel string) string {
+	tc, err := loadTmdbClient()
+	if err != nil {
+		return ""
+	}
+	isTV := kindLabel == "剧集"
+	m, err := tc.getByTmdbID(tmdbID, isTV)
+	if err != nil || m == nil {
+		return ""
+	}
+	return m.BackdropPath
 }

@@ -87,6 +87,18 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '影视刮削', desc: 'NFO 与海报 / 媒体信息探测 / 演职人员补全', icon: 'scrape' },
       },
       {
+        path: 'media-poster',
+        name: 'media-poster',
+        component: () => import('@/pages/MediaPosterPage.vue'),
+        meta: { title: '媒体库海报', desc: '合成带库名的封面并推送', icon: 'image' },
+      },
+      {
+        path: 'pipeline',
+        name: 'pipeline',
+        component: () => import('@/pages/PipelinePage.vue'),
+        meta: { title: '同步媒体库', desc: '整理→strm→刮削→翻译→Emby 一条龙', icon: 'refresh' },
+      },
+      {
         path: 'upload-download',
         name: 'upload-download',
         // 「监控上传」页已删（2026-10-24）：上传开关改成每个库一个，在库弹窗里；旧地址可能被收藏，带到媒体库。

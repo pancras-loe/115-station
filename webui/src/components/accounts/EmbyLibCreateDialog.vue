@@ -102,6 +102,7 @@ function toggleAll(v: boolean) {
 
 function actionText(c: EmbyLibCand) {
   if (c.action === 'add') return `加进「${c.target}」`
+  if (c.action === 'repair') return '检测修复'
   if (c.action === 'create') return '新建'
   return '不动'
 }
@@ -150,7 +151,7 @@ async function submit() {
           <p class="r-head">
             <CircleCheck v-if="r.ok" :size="14" class="ok" /><TriangleAlert v-else :size="14" class="bad-ico" />
             <b>{{ r.name }}</b>
-            <span class="muted">{{ r.ok ? (r.action === 'add' ? '已加路径' : '已建好') : r.error }}</span>
+            <span class="muted">{{ r.ok ? (r.action === 'add' ? '已加路径' : r.action === 'repair' ? '检测修复完成' : '已建好') : r.error }}</span>
           </p>
           <p v-if="r.paths.length" class="muted small"><code v-for="p in r.paths" :key="p">{{ p }}</code></p>
           <ul v-if="r.warns?.length" class="warns">
@@ -196,7 +197,7 @@ async function submit() {
                 />
                 <span v-else class="target">{{ c.target }}</span>
                 <span class="tags">
-                  <HChip :color="c.action === 'create' ? 'accent' : 'default'">{{ actionText(c) }}</HChip>
+                  <HChip :color="c.action === 'create' || c.action === 'repair' ? 'accent' : 'default'">{{ actionText(c) }}</HChip>
                   <HChip>{{ c.scrape === 'off' ? 'Emby 刮' : '本站刮' }}</HChip>
                 </span>
               </div>

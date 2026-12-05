@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -157,6 +158,10 @@ func invalidateMsgCfgCache() {
 }
 
 // loadMessageConfig 加载消息通知配置（YAML 优先/DB 回退，5 秒缓存）
+// errNoMessageConfig 用户从未配置任何消息渠道。这不是错误——很多用户只用 Emby Webhook
+// 事件、不开推送渠道，属主动选择；通知侧据此静默，不刷「尚未保存过消息配置」。
+var errNoMessageConfig = errors.New("尚未保存过消息配置")
+
 func loadMessageConfig() (*MessageConfig, error) {
 	msgCfgCache.Lock()
 	cached, cacheAt := msgCfgCache.cfg, msgCfgCache.at
@@ -168,7 +173,7 @@ func loadMessageConfig() (*MessageConfig, error) {
 	var cfg *MessageConfig
 	var err error
 	if raw == "" {
-		err = fmt.Errorf("尚未保存过消息配置：请到「消息配置」页填写并点击保存配置")
+		err = errNoMessageConfig
 	} else {
 		c := &MessageConfig{}
 		if jerr := json.Unmarshal([]byte(raw), c); jerr != nil {
@@ -238,6 +243,9 @@ func (c *TGConfig) isEnabled() bool {
 func NotifyMessage(kind notifyKind, title, content string) {
 	cfg, err := loadMessageConfig()
 	if err != nil {
+		if errors.Is(err, errNoMessageConfig) {
+			return // 未配置渠道：静默（用户主动不接收推送）
+		}
 		log.Printf("[通知] ✗ 配置不可用，消息未发送（%s）: %v", title, err)
 		return
 	}
@@ -256,7 +264,13 @@ func NotifyMessage(kind notifyKind, title, content string) {
 
 	// Telegram
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		go sendTelegram(cfg.TG, fullMsg)
+		// VICETK（2026-12-05）：删除通知的状态词「删除成功」在 TG（HTML 模式）里
+		// 转成斜体（无粗体）；其它渠道保持纯文本（企微/飞书不认 HTML 实体）
+		msg := fullMsg
+		if kind == kindDelete {
+			msg = strings.Replace(msg, "删除成功", "<i>删除成功</i>", 1)
+		}
+		go sendTelegram(cfg.TG, msg)
 	}
 
 	// 飞书 / QQ OneBot / QQ 官方机器人 / IYUU / Webhook
@@ -270,6 +284,9 @@ func NotifyMessage(kind notifyKind, title, content string) {
 func NotifyMessageRich(kind notifyKind, title, content, posterURL, linkURL string) {
 	cfg, err := loadMessageConfig()
 	if err != nil {
+		if errors.Is(err, errNoMessageConfig) {
+			return // 未配置渠道：静默
+		}
 		log.Printf("[通知] ✗ 配置不可用，富通知未发送（%s）: %v", title, err)
 		return
 	}

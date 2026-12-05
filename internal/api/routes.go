@@ -115,6 +115,17 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动同步 cron 调度器（每分钟检查 full / incr 配置）
 	StartSyncScheduler(h)
+	// VICETK: 演职人员补全被服务重启打断的自动续跑（启动后 30 秒检查一次；
+	// 标记在中断时写入 personfill.resume——手动任务不该因部署重启无声消失）
+	go func() {
+		time.Sleep(30 * time.Second)
+		if v := h.Config.GetSetting(personFillResumeSetting); strings.TrimSpace(v) == "1" {
+			_ = h.Config.SaveSetting(personFillResumeSetting, "")
+			if _, err := enqueuePersonJob(h, "web", jobPriorityManual); err == nil {
+				log.Printf("[演职人员] ○ 服务重启后自动续跑上次被打断的补全任务（从断点片目接着补）")
+			}
+		}
+	}()
 
 	// 启动转存目录守望者（下载完成后 ~1 分钟自动整理）
 	StartTransferWatcher(h)
@@ -148,6 +159,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动监控上传引擎（开着上传的库：本地新产生的 NFO / 图片回传 115，libupload.go）
 	StartMonitorUploader(h)
+	vicetkMonitorStart() // VICETK: 实时监控目录引擎（vicetkmonitor.go，配置开了才真启动）
 
 	// 认证（账号由环境变量 AUTH_USER/AUTH_PASSWORD 提供或启动时自动生成，
 	// 网页注册已移除）
@@ -221,6 +233,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/config/setting", h.SaveSetting)
 		protected.GET("/config/secret", h.RevealSecret)
 		protected.POST("/config/test-ai", h.TestAIConnection)
+		protected.POST("/config/ai/models", h.ListAIModels)
 		protected.POST("/config/test-tmdb", h.TestTMDBConnection)
 
 		// Emby 连接测试
@@ -257,6 +270,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/sync/strm-rebase", h.StrmRebase)
 		// 深度删除（本地已删、网盘还在）：上一条的镜像，删的是网盘源文件。
 		protected.GET("/sync/deep-delete/records", h.ListDeepDeleteRecords)
+		// 撤销一次「只清本地」的删除：清掉墓碑，下次全量同步会把 STRM 生成回来
+		protected.POST("/sync/deep-delete/records/:id/restore", h.RestoreDeepDelete)
 		protected.GET("/emby/webhook-status", h.EmbyWebhookStatus)
 
 		// Cron 未来运行时间预览（校验表达式是否正确）
@@ -321,6 +336,13 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/system/update", h.GetUpdateStatus)
 		protected.POST("/system/update/check", h.CheckUpdateNow)
 		protected.POST("/system/update/apply", h.ApplyUpdate) // 一键更新（selfupdate.go）
+		protected.GET("/system/log-level", func(c *gin.Context) {
+			level := "verbose"
+			if !logVerboseVal {
+				level = "simple"
+			}
+			c.JSON(http.StatusOK, gin.H{"level": level})
+		})
 		protected.POST("/system/log-level", func(c *gin.Context) {
 			var req struct {
 				Level string `json:"level"` // simple / verbose
@@ -372,6 +394,9 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/media-libs", h.ListMediaLibs)
 		protected.POST("/media-libs", h.CreateMediaLib)
 		protected.POST("/media-libs/batch", h.CreateMediaLibsBatch)
+		protected.POST("/media-libs/local-scan", h.VicetkScanLocalLibs)      // VICETK: 本地库扫描入台账（vicetklocal.go）
+		protected.GET("/vicetk/monitor", h.VicetkMonitorCfgGet)              // VICETK: 监控目录配置读（vicetkmonitor.go）
+		protected.POST("/vicetk/monitor", h.VicetkMonitorCfgSave)            // VICETK: 监控目录配置存 + 引擎重启
 		protected.PUT("/media-libs/:id", h.UpdateMediaLib)
 		protected.DELETE("/media-libs/:id", h.DeleteMediaLib)
 		protected.POST("/media-libs/notice/dismiss", h.DismissMediaLibNotice)
@@ -551,9 +576,21 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/covergen/config", h.CoverGenGetConfig)
 		protected.POST("/covergen/config", h.CoverGenSaveConfig)
 		protected.POST("/covergen/run", h.CoverGenRun)
+
+		// VICETK：同步媒体库一条龙（vicetkpipeline.go）
+		protected.GET("/pipeline/config", h.PipelineGetConfig)
+		protected.POST("/pipeline/config", h.PipelineSaveConfig)
+		protected.POST("/pipeline/run", h.PipelineRun)
+		protected.GET("/pipeline/stages", h.PipelineStageList)
+
+		// VICETK：同步媒体数据（Emby → 库内文本元数据，vicetkembymeta.go）
+		protected.POST("/embymeta/run", h.EmbyMetaRun)
+		protected.GET("/embymeta/status", h.EmbyMetaStatus)
 		protected.GET("/covergen/list", h.CoverGenList)
 		protected.POST("/covergen/clean", h.CoverGenClean)
 		protected.POST("/covergen/sample", h.CoverGenSample)
+		protected.POST("/covergen/font", h.CoverGenUploadFont)
+		protected.GET("/covergen/fonts", h.CoverGenListFonts)
 		protected.GET("/personfill/config", h.PersonFillGetConfig)
 		protected.POST("/personfill/config", h.PersonFillSaveConfig)
 		protected.POST("/personfill/run", h.PersonFillRun)
@@ -569,6 +606,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/scrape/config", h.ScrapeSaveConfig)
 		protected.GET("/scrape/emby-check", h.ScrapeEmbyCheck)
 		protected.GET("/emby/path-suggest", h.EmbyPathSuggest)
+		protected.GET("/emby/libraries-paths", h.VicetkEmbyLibrariesPaths) // VICETK: 拉取 Emby 媒体库路径（API 密钥）
+		protected.GET("/emby/local-paths", h.VicetkEmbyLocalPaths)         // VICETK: 本地目录树选择（vicetkembypath.go）
 		protected.POST("/emby/libraries/plan", h.EmbyLibPlan)
 		protected.POST("/emby/libraries/create", h.EmbyLibCreate)
 		protected.GET("/scrape/status", h.ScrapeStatus)

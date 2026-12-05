@@ -21,6 +21,7 @@ export function defaultFull(): FullSyncConfig {
     // 默认快速模式：不可用时 useStrmRuns 回落标准、后端也会自动降级
     mode: 'fast',
     detect_orphans: false,
+    force_rewrite_strm: false,
     refresh_emby: false,
     cron_enabled: false,
     cron: '0 4 * * *',

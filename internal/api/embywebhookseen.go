@@ -100,6 +100,31 @@ func (h *Handler) embyWebhookToken() string {
 	return ""
 }
 
+// embyWebhookLive Emby Webhook 通道是否实际在用（VICETK）：
+// token 已配置且 Emby 侧推送过事件（webhook-seen 的 any 时间戳>0）。
+// 通知侧据此在「消息渠道未配置」时不再刷误导性的"未配置消息渠道"——
+// 媒体事件已经走 webhook 送达了。
+func embyWebhookLive() bool {
+	if v := settingValueCompat("emby-notify"); v != "" {
+		var cfg struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal([]byte(v), &cfg)
+		if strings.TrimSpace(cfg.Token) == "" {
+			return false
+		}
+	} else {
+		return false
+	}
+	var seen struct {
+		Any int64 `json:"any"`
+	}
+	if v := settingValueCompat("emby-webhook-seen"); v != "" {
+		_ = json.Unmarshal([]byte(v), &seen)
+	}
+	return seen.Any > 0
+}
+
 // embyPlayNotifyOn 播放 / 暂停 / 停止事件要不要推通知（emby-notify 的 play_notify，默认关）。
 // 原来只要 Emby 里勾了播放事件就推，一部片拖一下进度就是好几条，不需要的用户嫌吵；
 // 和 token 存在同一个 key 里，前端保存时两项一起带上
