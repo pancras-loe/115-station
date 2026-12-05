@@ -61,6 +61,12 @@ type mediaNotifEntry struct {
 	PosterData  []byte   // 封面字节（Emby 下载，TG 上传用）
 	Link        string
 
+	// Paths 这张卡涉及的本地路径（片目目录或 strm，已归一）。
+	// 仅内存用（不带 json tag，不参与任何序列化）：卡片发出后写进
+	// 「已发送」路径台账（medianotifsent.go），长期拦截 Emby 重启后的整批重推。
+	// 收事件时只攒不记（防抖窗口内同片几十条事件），发出时统一落台账
+	Paths []string
+
 	// 整理侧的原始数据：同一部剧一轮里可能分几个条目整理（散文件一集一个、多季合集一季一个），
 	// 每个条目各排一张卡片，合并时要累加，Files / Episodes 在冲刷时按累加后的重算。
 	// 只取第一张的话，8 个散文件的分享通知成「S01E01（缺 E02-E08）· 1 个文件」（2026-10-31 现场）
@@ -290,6 +296,12 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 			e.Notes = append(e.Notes, n)
 		}
 	}
+	// 路径并集：同片两条来源（整理 / Emby）各带各的路径，台账两条都要有
+	for _, p := range o.Paths {
+		if !containsStr(e.Paths, p) {
+			e.Paths = append(e.Paths, p)
+		}
+	}
 	if o.orgMedia != nil {
 		if e.orgMedia == nil {
 			e.orgMedia = o.orgMedia
@@ -512,6 +524,15 @@ func FlushMediaNotif() {
 	// 把剧卡当成这一季的补充信息并进季卡，本身不再单独发 —— 否则一部剧
 	// 会先收一张「异人之下（2023）」再收「异人之下 第一季」
 	items = collapseSeriesCards(items)
+	// 「已发送」路径台账在**冲刷一开始**就记（发不出去也一样记）：这批卡已经
+	// 走完了全部回声检查，后面的重推（Emby 重启整批回扫，间隔远超 10 分钟窗口）
+	// 该拦的就是它们。放在 loadMessageConfig 之前还有个实际原因——未配置通知
+	// 渠道的分支会提前 return，放后面的话 webhook-live 环境下台账永远写不上
+	sentLedger := make([]string, 0, len(items))
+	for _, e := range items {
+		sentLedger = append(sentLedger, e.Paths...)
+	}
+	markSentPaths(sentLedger)
 	cfg, err := loadMessageConfig()
 	if err != nil {
 		if errors.Is(err, errNoMessageConfig) {
@@ -527,7 +548,9 @@ func FlushMediaNotif() {
 			return
 		}
 		// 真正的读取/解析失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
-		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）
+		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）。
+		// 台账刚记过这批：回灌重试的仍是同一批卡，重试成功不会重复发、
+		// 重试期间同片的新事件会被台账拦——这正是想要的行为
 		log.Printf("[通知] ✗ 消息配置读取失败，%d 条通知延迟 60 秒重试: %v", len(items), err)
 		mediaNotif.mu.Lock()
 		mediaNotif.items = append(items, mediaNotif.items...)

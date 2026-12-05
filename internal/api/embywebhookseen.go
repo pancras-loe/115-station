@@ -100,6 +100,26 @@ func (h *Handler) embyWebhookToken() string {
 	return ""
 }
 
+// embyNotifyTokenProblem 校验请求 token（webhook 与 /api/emby/mediaInfo 共用同一份判断）。
+//
+// 返回 why 非空 = 不通过，why 就是「为什么不过」的中文说明（调用方原样进日志/状态，
+// 不要自己再编一套措辞，否则同一个失败在两处日志里长得不一样）。
+// configured = 本站到底配没配 token：没配是配置问题（提示去生成），配了但对不上是调用方问题
+func (h *Handler) embyNotifyTokenProblem(c *gin.Context) (why string, configured bool) {
+	want := h.embyWebhookToken()
+	if want == "" {
+		return "本站还没生成 Webhook token", false
+	}
+	got := c.Query("token")
+	if got == want {
+		return "", true
+	}
+	if got == "" {
+		return "URL 未带 token", true
+	}
+	return "token 与消息配置里的不一致（重新生成过 token 的话，Emby 里的 URL 要一起更新）", true
+}
+
 // embyWebhookLive Emby Webhook 通道是否实际在用（VICETK）：
 // token 已配置且 Emby 侧推送过事件（webhook-seen 的 any 时间戳>0）。
 // 通知侧据此在「消息渠道未配置」时不再刷误导性的"未配置消息渠道"——

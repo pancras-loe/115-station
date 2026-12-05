@@ -22,23 +22,20 @@ import (
 // EmbyWebhook POST /api/emby/webhook —— 接收 Emby Webhooks 插件的事件推送，转发为企微/TG 通知
 // 可选鉴权：配置的 Webhook 地址带 ?token=xxx 时，请求需携带相同 token 才被接受
 func (h *Handler) EmbyWebhook(c *gin.Context) {
-	// 鉴权 token：优先专用 token 字段（界面自动生成），兼容旧版存在 webhook URL 里的 token
-	wantToken := h.embyWebhookToken()
-	// token 强制：未配置时拒绝处理（此前可空，任何人可伪造入库/播放事件，
-	// 借站长通知通道外发垃圾内容）。界面会自动生成 token
-	if wantToken == "" {
-		h.noteEmbyWebhook("reject", "本站还没生成 Webhook token")
-		log.Printf("[Emby] ✗ webhook 未配置鉴权 token，已拒绝处理（到 消息配置 生成 token 并更新 Emby 的 webhook URL）")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "webhook 未配置鉴权 token：请到 消息配置 里生成，并更新 Emby 的 webhook URL（加 &token=xxx）"})
-		return
-	}
-	if got := c.Query("token"); got != wantToken {
+	// 鉴权 token：优先专用 token 字段（界面自动生成），兼容旧版存在 webhook URL 里的 token。
+	// 判断与 /api/emby/mediaInfo 共用 embyNotifyTokenProblem（link_mediainfo.go），
+	// 两处各写一份必然一处松一处紧
+	if why, configured := h.embyNotifyTokenProblem(c); why != "" {
+		// token 强制：未配置时拒绝处理（此前可空，任何人可伪造入库/播放事件，
+		// 借站长通知通道外发垃圾内容）。界面会自动生成 token
+		if !configured {
+			h.noteEmbyWebhook("reject", "本站还没生成 Webhook token")
+			log.Printf("[Emby] ✗ webhook 未配置鉴权 token，已拒绝处理（到 消息配置 生成 token 并更新 Emby 的 webhook URL）")
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "webhook 未配置鉴权 token：请到 消息配置 里生成，并更新 Emby 的 webhook URL（加 &token=xxx）"})
+			return
+		}
 		// 此前这里不留日志，token 对不上与「Emby 根本没推」在本站看起来一模一样。
 		// 只说带没带、对不对，不打明文：日志页谁都可能截图外传
-		why := "URL 未带 token"
-		if got != "" {
-			why = "token 与消息配置里的不一致（重新生成过 token 的话，Emby 里的 URL 要一起更新）"
-		}
 		h.noteEmbyWebhook("reject", why)
 		webhookRejectLog("token", "[Emby Webhook] ✗ 拒绝来自 %s 的推送：%s", c.ClientIP(), why)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "token 无效"})
@@ -328,6 +325,31 @@ func isEmbyContainerType(t string) bool {
 	return false
 }
 
+// noteContainerSkip 容器条目跳过的节流日志：同一 (Type,Name) 每 10 分钟最多一行。
+//
+// 入库风暴里容器条目事件几十条，全打会把日志页淹掉；但完全静默（vlog 默认不打）
+// 又让「为什么《大陆TV》还在发卡」这种问题查不到现场（2026-12-06：两波聚合里
+// 大陆TV/港台TV 又出现，而日志里连它们的 Type 值都找不到）。10 分钟一行足够
+// 回答「那波事件里容器条目带的是什么 Type」——下次复现直接以日志为准，不猜
+var containerSkipLog = struct {
+	sync.Mutex
+	last map[string]time.Time
+}{last: map[string]time.Time{}}
+
+func noteContainerSkip(itemType, name, embyPath string) {
+	key := itemType + "|" + name
+	containerSkipLog.Lock()
+	if t, ok := containerSkipLog.last[key]; ok && time.Since(t) < 10*time.Minute {
+		containerSkipLog.last[key] = time.Now() // 续期：风暴期间一直保持最近一行
+		containerSkipLog.Unlock()
+		return
+	}
+	containerSkipLog.last[key] = time.Now()
+	containerSkipLog.Unlock()
+	log.Printf("[Emby Webhook] ○ 容器条目跳过入库通知（10 分钟节流）：Type=%q Name=%q Path=%s（若这个「片名」仍在发卡，把上面的 Type 加进 isEmbyContainerType）",
+		itemType, name, embyPath)
+}
+
 // queueEmbyAddedNotif Emby 入库事件 → 聚合队列（Emby 封面优先 + 播放链接）
 func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	item, _ := payload["Item"].(map[string]interface{})
@@ -339,6 +361,10 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		}
 		return ""
 	}
+	// deferredPath 这条事件的本地路径（事件没带 Path 或被回声分支拦下时为空）。
+	// 在下面的 itemPath 块里赋值、到建卡处挂到 entry.Paths —— 分两步是因为
+	// defer 闭包声明的位置在 entry 声明之前，闭包引用不到它
+	deferredPath := ""
 	// 重新整理会先删掉错误标题目录，再让 Emby 扫入正确目录。Emby 可能在几分钟后
 	// 才把旧扫描任务的 library.new 送回来；旧路径此时已经不存在，不能再算一部入库。
 	if itemPath := str(item, "Path"); itemPath != "" {
@@ -362,16 +388,33 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 			logTrace("[Emby Webhook] ○ 本站刚写过该条目的元数据（NFO/演职人员），跳过入库回声: %s", itemPath)
 			return
 		}
+		// 这部片的入库卡 7 天内已经发过了（Emby 重启扫库会对「最近添加」整批重推，
+		// 间隔远超 mergeKey 的 10 分钟窗口，2026-12-06 现场：一波片被推三遍）。
+		// 命中就拦；真新增（新片/新集）有新路径，台账里没有，自然放行
+		if embySentPathEcho(localPath) {
+			logTrace("[Emby Webhook] ○ 该片目已发送过入库通知，跳过 Emby 重推: %s", itemPath)
+			return
+		}
+		// 这条事件能走到建卡（没被上面任何分支拦下）就把路径记下来挂到 entry 上；
+		// 真正记台账在 FlushMediaNotif 发卡时统一做（不能在这记——15 秒防抖
+		// 窗口内同片几十条事件，先记会把后面合并集号的事件误拦）。
+		// entry 在下方才声明，闭包捕捉不到，直接赋值给外层暂存变量即可
+		//（后面的分支都是提前 return，走到建卡时 deferredPath 一定还是这条事件的）
+		deferredPath = localPath
 	}
 	// 剧集条目用剧集名（单集标题没有辨识度）
 	itemType := str(item, "Type")
 	// 容器类条目不是「一部片」，不能推入库卡片。Emby 会给分类目录也推 library.new
 	// （2026-12-05 现场：中文电视剧/大陆TV 这个分类目录被当成一部「电影」入库，
 	// 卡片标题就叫「大陆TV」）。真正的影片/剧集各有自己的 Movie / Series 条目，
-	// 跳过容器不会漏掉任何一条真入库
+	// 跳过容器不会漏掉任何一条真入库。
+	// 2026-12-06：04:40/04:52 两波聚合里《大陆TV（2023）》《港台TV（1992）》又出现了，
+	// 而日志里没有对应「入库事件: 大陆TV」行、Emby 里这两个目录的真实 Type=Folder
+	//（本应在列表内）。现状无法从日志确认事件到底带的是什么 Type 值 —— 跳过分支
+	// 原来用 vlog（默认不打），复现时什么都看不到。升级成常打（同一类跳过 10 分钟
+	// 节流一次，一季几十条事件不会刷屏），下次复现直接以日志为准，不猜
 	if isEmbyContainerType(itemType) {
-		vlog("[Emby Webhook] ○ 容器条目（%s %s）不是片目，跳过入库通知: %s",
-			itemType, str(item, "Name"), str(item, "Path"))
+		noteContainerSkip(itemType, str(item, "Name"), str(item, "Path"))
 		return
 	}
 	title := str(item, "SeriesName")
@@ -425,11 +468,17 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		typeLabel = "剧集"
 	}
 	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby", Season: ep.Season}
+	// 事件带本地路径且没被任何回声分支拦下：挂到卡上，发卡时进台账。
+	// deferredPath 在最上面的 itemPath 块里赋值；这里只会走到「建卡」这条线
+	if deferredPath != "" {
+		entry.Paths = append(entry.Paths, normalizeSentPath(deferredPath)...)
+	}
 	if ep.Ep > 0 && ep.Season > 0 {
 		entry.addEpisodes(ep.Ep)
 	}
 	// 这一季的卡片已经在队列里时，只补集号就走 —— 一季几十条事件，每条都去
 	// 回查 Emby、下载封面、查 TMDB 背景图是纯浪费（现场日志：42 次卡片首图下载）
+	// Paths 由上面的 defer 在 return 前统一挂（没被任何回声分支拦下才会到这里）
 	if entry.Season > 0 && mediaNotifQueued(entry.mergeKey()) {
 		QueueMediaNotif(entry)
 		return
