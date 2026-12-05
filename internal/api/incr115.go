@@ -204,6 +204,9 @@ type incrSummary struct {
 	DirsOutside  int `json:"dirs_outside"`   // 永久：目录不在媒体库内，本工具不管
 	DirsGone     int `json:"dirs_gone"`      // 永久：目录已在网盘上删除
 	DirsNoParent int `json:"dirs_no_parent"` // 永久：事件没带父目录，定位不了
+	// DirsWaiting 临时：目录事件到了、内容还没落地（115 侧复制/转存还在排队），
+	// 扫出来是个空目录。等下一轮再看，同样阻止消费（见 incrempty.go）
+	DirsWaiting int `json:"dirs_waiting"`
 
 	// ---- 本轮结局 ----
 	Interrupted bool   `json:"interrupted"`          // 被让路中断（整理等着用锁）
@@ -1103,6 +1106,31 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.DirsSkipped++
 			continue
 		}
+		// 可疑空目录：深遍历只列了它自己、一个视频/附属都没扫到。
+		// 115 的目录类事件（copy_folder / 整目录转存）常常**早于内容落地**，
+		// 这时把它当「这个目录没东西」消费掉，里面的内容就再也补不回来了
+		// （2026-12-05《异人之下》整部剧丢失）。详见 incrempty.go
+		if emptyDirSuspicious(t.deep, len(videos), len(assets), ctl.pages) {
+			waiting, waited := waitEmptyDir(d, t.cid)
+			if waiting {
+				sum.DirsWaiting++
+				lg.infof("⏳ %s 还是空的（网盘那边多半还在复制/转存，已等 %s），事件保留，下轮再看",
+					label(t), waited.Truncate(time.Second))
+				continue
+			}
+			advice := "到这个目录点「同步 STRM」补一次"
+			if eq, ok := d.(dirSyncEnqueuer); ok {
+				if e := eq.enqueueDirSync(t.cid, emptyDirName(t.base)); e != nil {
+					advice = fmt.Sprintf("自动补同步没排上（%v），请手动点「同步 STRM」", e)
+				} else {
+					advice = "已自动排一个「同步 STRM」任务兜底"
+				}
+			}
+			lg.infof("⚠ %s 等满 %s 一直是空的，按空目录处理。如果网盘上明明有内容，%s",
+				label(t), waited.Truncate(time.Second), advice)
+		} else {
+			clearEmptyWait(d, t.cid)
+		}
 		// 移动 / 改名 = 删除旧位置 > 新增新位置。落盘前记一份台账路径，
 		// 落盘后同一批 fid 的 rel_path 变了，旧位置就是「删除」那一半（incrmove.go）。
 		// 这一步不依赖路径缓存：目录改名、跨分类搬片、整季挪位置，
@@ -1176,6 +1204,9 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	switch {
 	case sum.DirsSkipped > 0:
 		sum.NotConsumed = fmt.Sprintf("%d 个网盘目录暂时读不到", sum.DirsSkipped)
+	case sum.DirsWaiting > 0:
+		// 目录事件到了、内容还没落地。等下一轮（有上限，见 incrempty.go）
+		sum.NotConsumed = fmt.Sprintf("%d 个目录内容还没同步到位（网盘复制/转存中）", sum.DirsWaiting)
 	case sum.Interrupted:
 		sum.NotConsumed = "给 " + sum.YieldedTo + " 让路，本轮没跑完"
 	default:

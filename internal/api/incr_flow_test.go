@@ -52,6 +52,10 @@ type stubIncrDeps struct {
 	// 要验证落盘效果（生成 STRM、台账换路径、旧位置清理）时才用得上；
 	// 只关心「遍历了哪个目录」的用例留空即可
 	walkFiles map[string][]remoteFile
+	// walkPages 桩里模拟「这次遍历列了几次目录」。真实遍历每列一次 pages+1，
+	// 「目录是空的」判据正是 pages==1（见 incrempty.go）。默认 0 = 桩不记账，
+	// 也就不会触发空目录等待，不影响既有用例
+	walkPages int
 	// applyHook 非空时接管落盘，直接调真 applySyncResults（否则一律返回空统计）
 	applyHook func(videos, assets []remoteFile, localPath, domain, format, dirLabel string) applyStats
 
@@ -155,6 +159,11 @@ func (s *stubIncrDeps) walkDir(cid, basePath string, videos, assets *[]remoteFil
 	s.walked = append(s.walked, walkArg{cid: cid, base: basePath, deep: deep})
 	if s.walkErr != nil {
 		return s.walkErr
+	}
+	// 真实遍历每列一次目录就记一笔；用例要验「空目录」时才让它记账
+	if ctl != nil && s.walkPages > 0 {
+		ctl.pages += s.walkPages
+		ctl.dirs += s.walkPages
 	}
 	for _, rf := range s.walkFiles[cid] {
 		// 桩里的 Path 相对库根给，这里补上库名，与真遍历一致
