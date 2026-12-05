@@ -364,6 +364,9 @@ func embyUploadPrimary(base, key, id string, data []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", http.DetectContentType(data))
+	// 裸 http.NewRequest 不走 embyRequest，UA 得自己补：否则 Go 默认 UA 会被
+	// Link 插件当成「用户手动编辑」，给条目打上已干预标记后自动刮削停摆
+	req.Header.Set("User-Agent", uaVicetkLink())
 	embyAuthHeader(req, key)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {

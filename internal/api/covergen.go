@@ -1057,6 +1057,9 @@ func (h *Handler) coverPushEmby(name, itemID string, data []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "image/png")
+	// 与 embypeople.go 的裸 NewRequest 同理：这是写 Emby 图片的路径，
+	// 不带本站 UA 会被 Link 插件当成「用户手动编辑」
+	req.Header.Set("User-Agent", uaVicetkLink())
 	embyAuthHeader(req, key)
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
