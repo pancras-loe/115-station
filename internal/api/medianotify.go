@@ -424,16 +424,22 @@ func sendMediaNotifBatch(cfg *MessageConfig, items []mediaNotifEntry) {
 				}
 				caption := tgIngestCaptionHTML(e)
 				var err error
+				var via string
 				switch {
 				case e.BackdropURL != "":
+					via = "fanart"
 					err = sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
 				case len(e.PosterData) > 0:
+					via = "poster-bytes"
 					err = sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
 				case e.PosterURL != "":
+					via = "poster-url"
 					err = sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 				default:
+					via = "text"
 					err = sendTelegram(cfg.TG, caption)
 				}
+				log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
 				if err != nil {
 					failed++
 					log.Printf("[通知] ○ TG 卡片《%s》发送失败: %v", e.headline(), err)
