@@ -103,8 +103,14 @@ func TestFullSelectionQueueAndExecution(t *testing.T) {
 
 	h.runJob(&job, mainLane)
 	job = jobStatus(t, id)
-	if job.Status != jobPartial || !strings.Contains(job.Message, "动画：媒体库已删除或目录已变更") || requests != 1 {
-		t.Fatalf("目录变更后只应扫描剧集：状态 %s，请求 %d，结果 %s", job.Status, requests, job.Message)
+	// requests == 2：一次是 collectSyncFiles 的目录遍历（walk115DirCtl），
+	// 一次是遍历成功后的目录骨架镜像（mirrorEmptyDirs，vicetkmirror.go——
+	// 全量收尾把网盘目录树含空目录镜像到本地）。两者都是对同一 cid 的
+	// /files 列目录，骨架镜像引入（2990993）后每库固定多一次。
+	// 断言仍守住核心语义：cid=31 的动画库（matches=false）一次请求都不该发，
+	// 全部请求都必须落在剧集库（cid=20）上——transport 里的校验管这个
+	if job.Status != jobPartial || !strings.Contains(job.Message, "动画：媒体库已删除或目录已变更") || requests != 2 {
+		t.Fatalf("目录变更后只应扫描剧集（遍历+骨架镜像各一次）：状态 %s，请求 %d，结果 %s", job.Status, requests, job.Message)
 	}
 	if _, err := os.Stat(filepath.Join(root, "剧集", "第一集.strm")); err != nil {
 		t.Fatal(err)

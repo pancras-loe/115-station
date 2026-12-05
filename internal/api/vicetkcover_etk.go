@@ -25,6 +25,16 @@ import (
 
 var vicetkEtkRand = rand.New(rand.NewSource(time.Now().UnixNano()))
 
+// vicetkResetEtkRand 测试用：把渲染随机源固定到指定种子。
+//
+// 幻彩叠影有三处随机：辅助卡的主色 Shuffle（决定叠影色相）、胶片颗粒的
+// 逐像素高斯噪声、柔影旋转的偏移。默认用时间种子（生成端要的是「每次都有
+// 一点变化」的原版效果）；像素断言类测试必须先调它，否则断言只能按最宽
+// 的范围写——随机主色会把左上角的均值从一个角挪到另一个角
+func vicetkResetEtkRand(seed int64) {
+	vicetkEtkRand = rand.New(rand.NewSource(seed))
+}
+
 // vicetkGrainIntensity 胶片颗粒强度（原版 0.03；预览 480p 下可调低）
 var vicetkGrainIntensity = 0.012
 
