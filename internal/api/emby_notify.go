@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -340,9 +341,17 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if r, ok := item["CommunityRating"].(float64); ok && r > 0 {
 		entry.Rating = r
 	}
-	// VICETK: 剧情简介（TG 入库卡片第 6 行用）
+	// VICETK: 剧情简介（TG 入库卡片剧情行）
 	if ov := str(item, "Overview"); ov != "" {
 		entry.Overview = ov
+	}
+	// VICETK（2026-12-05）：TMDB 背景图（fanart）——TG 入库卡片首图用。
+	// Emby webhook 载荷只有 ImageTags 哈希（取不到图床 URL），按 ProviderIds.Tmdb
+	// 查本站 TMDB 客户端的详情缓存拿 backdrop_path，拼 w780（与整理侧同源同规格）
+	if tmdbID := embyItemTmdbID(item); tmdbID > 0 {
+		if bp := tmdbBackdropOf(tmdbID, typeLabel); bp != "" {
+			entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
+		}
 	}
 	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）
 	if e := str(item, "EpisodeNumberText"); e != "" {
@@ -530,4 +539,31 @@ func multipartJSONPart(body []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return part, true
+}
+
+
+// embyItemTmdbID Emby webhook 载荷 Item.ProviderIds.Tmdb（字符串数字）
+func embyItemTmdbID(item map[string]interface{}) int {
+	ids, _ := item["ProviderIds"].(map[string]interface{})
+	if ids == nil {
+		return 0
+	}
+	v, _ := ids["Tmdb"].(string)
+	n, _ := strconv.Atoi(strings.TrimSpace(v))
+	return n
+}
+
+// tmdbBackdropOf TMDB 详情里的 backdrop_path（带缓存——getByTmdbID 走本站 TMDB
+// 客户端与代理；失败返回空，卡片退回 Emby 封面分支）
+func tmdbBackdropOf(tmdbID int, kindLabel string) string {
+	tc, err := loadTmdbClient()
+	if err != nil {
+		return ""
+	}
+	isTV := kindLabel == "剧集"
+	m, err := tc.getByTmdbID(tmdbID, isTV)
+	if err != nil || m == nil {
+		return ""
+	}
+	return m.BackdropPath
 }
