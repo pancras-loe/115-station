@@ -91,6 +91,20 @@ func (e mediaNotifEntry) mergeKey() string {
 	return "mv:" + t + "|" + e.Year
 }
 
+// looseKey 只看片名、不看年份的键（电影专用）。
+//
+// Emby 同一条目可能推两条 library.new：NFO 还没解析完时那条没有 ProductionYear，
+// 之后那条才带上年份。两条的 mergeKey 不同，只按 mergeKey 去重就会一部片两张卡
+// （2026-12-05 现场：星河战队：入侵）。剧集返回空串 —— 剧集的键本来就按季分，
+// 没有「缺字段」这个问题
+func (e mediaNotifEntry) looseKey() string {
+	t := strings.ToLower(strings.TrimSpace(e.Title))
+	if t == "" || e.Kind != "电影" {
+		return ""
+	}
+	return "mv:" + t
+}
+
 // seasonKeyPrefix 这部剧所有季卡的键前缀（判「某剧已经有季卡了」用）
 func (e mediaNotifEntry) seasonKeyPrefix() string {
 	t := strings.ToLower(strings.TrimSpace(e.Title))
@@ -393,6 +407,14 @@ func QueueMediaNotif(e mediaNotifEntry) {
 			vlog("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件: %s", e.headline())
 			return
 		}
+		// 迟到的那条没带年份（Emby 还没解析完 NFO）时键对不上，按片名再拦一次：
+		// 已发出去的那张卡已经写着这部片，再推一张就是同一部片两条消息
+		if e.Kind == "电影" && e.Year == "" {
+			if at, ok := mediaNotif.sent[e.looseKey()]; ok && now.Sub(at) <= mediaNotifSentWindow {
+				vlog("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件（卡片缺年份）: %s", e.headline())
+				return
+			}
+		}
 	}
 	// 同一部影视的第二个来源（整理 / Emby 扫描）并进已有卡片，不新开一条
 	merged := false
@@ -403,6 +425,30 @@ func QueueMediaNotif(e mediaNotifEntry) {
 				merged = true
 				break
 			}
+		}
+	}
+	// 同名电影一次带年份、一次不带，键就不一样了：Emby 在 NFO 还没解析完时先推一条
+	// 没有 ProductionYear 的 library.new，NFO 写完后（或另一个条目）再推一条带年份的，
+	// 一部片于是收两张卡（2026-12-05 现场：星河战队：入侵 连推两张，一张带（2012））。
+	// 年份缺失的一侧按「同一部」处理：并进已有卡片，缺的那一半补上
+	if !merged && e.Kind == "电影" {
+		for i := range mediaNotif.items {
+			o := mediaNotif.items[i]
+			if o.Kind != "电影" || o.Season != 0 {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(o.Title), strings.TrimSpace(e.Title)) {
+				continue
+			}
+			if o.Year != "" && e.Year != "" && o.Year != e.Year {
+				continue // 同名不同年：翻拍片，各发一张
+			}
+			if mediaNotif.items[i].Year == "" {
+				mediaNotif.items[i].Year = e.Year
+			}
+			mediaNotif.items[i].mergeFrom(e)
+			merged = true
+			break
 		}
 	}
 	if !merged {
@@ -500,6 +546,11 @@ func FlushMediaNotif() {
 	for _, e := range items {
 		if key := e.mergeKey(); key != "" {
 			mediaNotif.sent[key] = now
+		}
+		// 电影再记一条不含年份的键：之后迟到的那条 library.new 常缺 ProductionYear
+		// （见 looseKey），只按 mergeKey 记的话它会再推一张卡
+		if lk := e.looseKey(); lk != "" && e.Year != "" {
+			mediaNotif.sent[lk] = now
 		}
 	}
 	mediaNotif.mu.Unlock()

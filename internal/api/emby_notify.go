@@ -312,6 +312,21 @@ func embyEventCategory(event string) (category, title string) {
 	return "", ""
 }
 
+// isEmbyContainerType 这个 Emby 条目类型是不是「装东西的容器」而不是媒体本身。
+//
+// 分类目录（大陆TV / 动漫电影）、合集盒（BoxSet）、相册、播放列表、类型页、
+// 工作室页、人物页都会出现在 webhook 里，但它们都不是一部片。此前只判了
+// Episode/Series/Season 走剧集口径、其余一律当电影，于是分类目录变成一部
+// 叫「大陆TV」的电影被推送出去（2026-12-05 现场）
+func isEmbyContainerType(t string) bool {
+	switch t {
+	case "Folder", "CollectionFolder", "BoxSet", "PhotoAlbum", "Photo",
+		"Playlist", "Genre", "Studio", "Person", "MusicAlbum", "MusicArtist", "Book":
+		return true
+	}
+	return false
+}
+
 // queueEmbyAddedNotif Emby 入库事件 → 聚合队列（Emby 封面优先 + 播放链接）
 func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	item, _ := payload["Item"].(map[string]interface{})
@@ -347,6 +362,15 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	}
 	// 剧集条目用剧集名（单集标题没有辨识度）
 	itemType := str(item, "Type")
+	// 容器类条目不是「一部片」，不能推入库卡片。Emby 会给分类目录也推 library.new
+	// （2026-12-05 现场：中文电视剧/大陆TV 这个分类目录被当成一部「电影」入库，
+	// 卡片标题就叫「大陆TV」）。真正的影片/剧集各有自己的 Movie / Series 条目，
+	// 跳过容器不会漏掉任何一条真入库
+	if isEmbyContainerType(itemType) {
+		vlog("[Emby Webhook] ○ 容器条目（%s %s）不是片目，跳过入库通知: %s",
+			itemType, str(item, "Name"), str(item, "Path"))
+		return
+	}
 	title := str(item, "SeriesName")
 	// VICETK（2026-12-05）：Emby 的 webhook 插件常把 Episode 的 SeriesName 裁掉，
 	// 于是标题退成单集名（「楚岚意外觉醒体内婴儿」），每集一张卡。缺字段时从
