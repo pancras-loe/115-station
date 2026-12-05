@@ -153,7 +153,6 @@ type incrParams struct {
 	Limit     int
 }
 
-
 // harmlessIncrEvents 115 生活事件流里与媒体库无关、可静默消费的事件类型。
 // upload_image_file = 网页版图床/聊天/相册的图片上传（logo.gif、勋章这类素材图），
 // 一逛图墙就是几十条，逐条打日志是纯噪音。
@@ -765,7 +764,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 				if oldRel, ok := localRelOf(movedFrom); ok && oldRel != "" && !libs.isRoot(oldRel) && scopeOfAbs(movedFrom) == "library" {
 					if removed, done := h.removeSyncedDir(p.LocalPath, oldRel); done {
 						if removed != "" {
-							deletedPaths = append(deletedPaths, removed)
+							// 移出媒体库 = 库里少了这部片（用户在网盘上把它挪去 云下载/冗余）。
+							// 按「网盘删除」通知：此前记在 deletedPaths（改名回声那一类），
+							// 用户把整部片挪走，TG 上一句都没有（2026-12-05 现场：入侵华尔街）
+							panDeleted = append(panDeleted, removed)
 							sum.Moved++
 						}
 						lg.infof("○ 网盘上「%s」被移出媒体库（现在在 %s），本地旧目录已跟着收掉",

@@ -3946,6 +3946,9 @@ func notifyMediaStoredFull(media *TmdbMedia, category string, videoFiles []remot
 	entry := mediaNotifEntry{
 		Title: media.Title, Year: media.Year, Kind: typeLabel, Source: "organize",
 		Category: category, Quality: qualityLabel(mainVideoName), Rating: media.VoteAverage,
+		// 主演行：TMDB 详情里的演员（按 TMDB 顺序，卡片只取前 3 位）；
+		// 类型行整理侧没有（GenreIDs 只有数字），Emby 那条合进来时会用中文 Genres 补
+		Actors: append([]string(nil), media.Cast...),
 		// 文件数与集数在冲刷时按同一部的所有条目合起来算（finalizeOrg）
 		orgMedia: media, orgVideos: append([]remoteFile(nil), videoFiles...),
 		orgCount: movedCount, orgBytes: movedBytes,

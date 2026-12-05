@@ -187,7 +187,7 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			res.Stages[idx].Note = note
 			res.Stages[idx].Elapsed = time.Since(t0).Round(time.Second).String()
 			setJobProgress(fmt.Sprintf("%s：%s", name, truncateStr(note, 60)), progressKeep, progressKeep, "")
-			log.Printf("[一条龙] %s %s：%s（%s）", stageMark(st), name, note, res.Stages[idx].Elapsed)
+			log.Printf("[同步媒体库] %s %s：%s（%s）", stageMark(st), name, note, res.Stages[idx].Elapsed)
 		}
 	}
 	stop := func() bool {
@@ -196,7 +196,7 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		}
 		// 最大运行时长：超了就算超时停止（当前阶段照常跑完收尾，之后不再进新阶段）
 		if cfg.MaxRunMinutes > 0 && time.Since(began) > time.Duration(cfg.MaxRunMinutes)*time.Minute {
-			log.Printf("[一条龙] ⚠ 达到最大运行时长 %d 分钟，跳过后续阶段", cfg.MaxRunMinutes)
+			log.Printf("[同步媒体库] ⚠ 达到最大运行时长 %d 分钟，跳过后续阶段", cfg.MaxRunMinutes)
 			return true
 		}
 		select {
@@ -423,6 +423,6 @@ func (h *Handler) runScheduledPipeline() {
 		Kind: jobKindPipeline, Title: "定时同步媒体库", DedupeKey: "pipeline",
 		Source: "cron", Priority: jobPriorityBackground,
 	}); err != nil {
-		log.Printf("[一条龙] ✗ 定时任务入队失败: %v", err)
+		log.Printf("[同步媒体库] ✗ 定时任务入队失败: %v", err)
 	}
 }

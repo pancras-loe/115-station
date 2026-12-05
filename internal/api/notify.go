@@ -277,6 +277,42 @@ func NotifyMessage(kind notifyKind, title, content string) {
 	sendExtraChannels(cfg, notifyMsg{Kind: kind, Title: title, Content: content})
 }
 
+// NotifyMessageHTML 富文本卡片通知：TG 用调用方给的 HTML caption（首图可选），
+// 其它渠道（企微 / 飞书 / QQ / IYUU / Webhook）仍收 title + content 纯文本。
+//
+// caption 必须由调用方自己 tgEscape —— 这里不能再整体转义一次，否则 <b>/<i> 会被
+// 打成字面量（sendTelegram 走的就是整体转义那条路，卡片不能用它）。
+func NotifyMessageHTML(kind notifyKind, title, content, htmlCaption, photoURL string) {
+	cfg, err := loadMessageConfig()
+	if err != nil {
+		if errors.Is(err, errNoMessageConfig) {
+			return
+		}
+		log.Printf("[通知] ✗ 配置不可用，卡片未发送（%s）: %v", title, err)
+		return
+	}
+	if cfg.Wecom.isEnabled() && cfg.Wecom.CorpID != "" && cfg.Wecom.Secret != "" {
+		msg := title
+		if content != "" {
+			msg = title + "\n" + content
+		}
+		go sendWecom(cfg.Wecom, msg)
+	}
+	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
+		tg, caption, photo := cfg.TG, htmlCaption, photoURL
+		go func() {
+			// 有图就发图（拉图→431x242 裁切→字节上传）；图坏了/拉不到退回文字卡片
+			if photo != "" {
+				if err := sendTelegramPhotoHTML(tg, caption, photo); err == nil {
+					return
+				}
+			}
+			_ = sendTelegramHTML(tg, caption)
+		}()
+	}
+	sendExtraChannels(cfg, notifyMsg{Kind: kind, Title: title, Content: content, Image: photoURL})
+}
+
 // NotifyMessageRich 富媒体通知：带封面图与链接。
 // Telegram 直接发图片（sendPhoto）；企业微信应用消息发 news 图文卡片（picurl 外链封面）。
 // posterURL 为空时自动退回纯文本通知。

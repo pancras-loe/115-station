@@ -48,7 +48,8 @@ async function save() {
 async function run() {
   running.value = true
   try {
-    // 一条龙入队后由任务队列后台执行；这里立即跳任务中心看进度
+    // 一条龙入队后由任务队列后台执行（此前这里只弹了提示、根本没发请求）
+    await pluginsApi.runPipeline()
     message.success('同步媒体库已开始（任务中心看各阶段进度）')
   } catch (e) {
     toastError(e, '触发失败')

@@ -8,9 +8,9 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strconv"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -163,7 +163,8 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 		h.shareStrmOnEmbyDelete(h.mapFromEmbyPath(itemPath))
 
 		// 通知与深删结果合成一条（embydelnotify.go）：
-		//   - 目录条目（Folder）是 Emby 在收拾空目录，不推；
+		//   - 目录条目（Folder）是 Emby 在收拾空目录，不推 —— 例外：认领到网盘删除时要推
+		//     （网盘上整部片被删，Emby 推回来的就是 Folder，见下面的分支）；
 		//   - 本站自己删的（洗版让位、增量同步清 strm、深度删除）是我们动作的回声，不推；
 		//   - 装了神医助手时 deep.delete 与 library.deleted 两条都发（实测，不是替换），
 		//     按条目 id 聚成一份。两条到达只差几毫秒且顺序不保证，不能假设谁先谁后。
@@ -173,6 +174,15 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 		var panPaths []string
 		if notifiable {
 			panPaths = takeEmbyPanDeleted(itemPath, embyIsDirItemType(itemType))
+		} else if !deepEvent {
+			// 目录条目平时不推（Emby 收拾空目录）。但网盘上整部片 / 整季被删时，
+			// 增量同步清掉本地目录、Emby 推回来的正是这条 Folder 事件（ProviderIds 为空，
+			// 只有目录名里的 {tmdb=}）——认领到网盘删除就必须推，否则用户一条
+			// 「删了」都收不到（2026-12-05 现场：入侵华尔街）
+			if ps := takeEmbyPanDeleted(itemPath, true); len(ps) > 0 {
+				notifiable, panPaths = true, ps
+				label = "" // Folder 分不出电影 / 剧集，交给 Tmdb 详情补
+			}
 		}
 		switch {
 		case !notifiable:
@@ -188,11 +198,18 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 			content = embyDeleteContent(payload, itemName, event)
 			log.Printf("[Emby Webhook] %s %s", title, content)
 		}
+		// 卡片素材（TG 用）：片名/Tmdb 从条目名标签取，类型/剧情/横版图在 flush 时按 Tmdb 补
+		var card *deleteCard
+		if title != "" {
+			if card = deleteCardOf(itemName, itemType, itemPath, payload); card != nil && len(panPaths) > 0 {
+				card.Note = panDeleteNoteText
+			}
+		}
 		key := getNested([]string{"Item"}, []string{"Id"})
 		if key == "" {
 			key = itemPath
 		}
-		trackEmbyDelete(key, title, content, func() deepDelOutcome {
+		trackEmbyDeleteCard(key, title, content, card, func() deepDelOutcome {
 			out := h.deepDelOnEmbyDelete(payload, deepEvent)
 			if !h.loadDeepDelCfg().notify() {
 				return deepDelOutcome{} // 用户关了深删通知：消息里不带深删结果
@@ -346,16 +363,27 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if ov := str(item, "Overview"); ov != "" {
 		entry.Overview = ov
 	}
-	// VICETK（2026-12-05）：TMDB 背景图（fanart）——TG 入库卡片首图用。
-	// Emby webhook 载荷只有 ImageTags 哈希（取不到图床 URL），按 ProviderIds.Tmdb
-	// 查本站 TMDB 客户端的详情缓存拿 backdrop_path，拼 w780（与整理侧同源同规格）
-	go func() {
-		if tmdbID := embyItemTmdbIDResolved(payload, item); tmdbID > 0 {
-			if bp := tmdbBackdropOf(tmdbID, typeLabel); bp != "" {
-				entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
-			}
+	// VICETK（2026-12-05）：TMDB 背景图（fanart）+ 主演 / 类型 —— TG 卡片用。
+	// Emby webhook 载荷只有 ImageTags（ProviderIds / Genres / People 常为空），
+	// 按条目 Id 回查一次 Emby 拿全；再按 Tmdb 查本站 TMDB 客户端要 backdrop_path，
+	// 拼 w780（与整理侧同源同规格）。
+	// ⚠ 必须同步取：此前写在 goroutine 里改 entry，而 QueueMediaNotif(entry) 是值拷贝，
+	// 拷贝早就发生了 —— 卡片永远落回 PosterData（竖版海报），这就是「图片还是竖的」根因
+	extra := embyItemExtras(item)
+	if extra.Tmdb > 0 {
+		if bp := tmdbBackdropOf(extra.Tmdb, typeLabel); bp != "" {
+			entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + bp
 		}
-	}()
+	}
+	if len(extra.Genres) > 0 {
+		entry.Genres = extra.Genres
+	}
+	if len(extra.Actors) > 0 {
+		entry.Actors = extra.Actors
+	}
+	if entry.Overview == "" && extra.Overview != "" {
+		entry.Overview = extra.Overview
+	}
 	// VICETK: 集数区间（Episode 类型→S01E07 形态解析出 S01 与 E 范围）
 	if e := str(item, "EpisodeNumberText"); e != "" {
 		entry.Episodes = e
@@ -544,7 +572,6 @@ func multipartJSONPart(body []byte) ([]byte, bool) {
 	return part, true
 }
 
-
 // embyItemTmdbID Emby webhook 载荷 Item.ProviderIds.Tmdb（字符串数字）
 func embyItemTmdbID(item map[string]interface{}) int {
 	ids, _ := item["ProviderIds"].(map[string]interface{})
@@ -556,32 +583,103 @@ func embyItemTmdbID(item map[string]interface{}) int {
 	return n
 }
 
-// embyItemTmdbIDResolved webhook 载荷的 ProviderIds 常为空（Emby 只推 ImageTags）——
-// 按条目 Id 回查 Emby Items API 拿 ProviderIds.Tmdb；仍拿不到再试本地 NFO/台账。
-// cfg 不可用或查无返回 0（卡片退回 Emby 封面分支）
-func embyItemTmdbIDResolved(payload map[string]interface{}, item map[string]interface{}) int {
-	if n := embyItemTmdbID(item); n > 0 {
-		return n
+// embyItemExtra 入库卡片要、但 webhook 载荷里常缺的几项（Emby 只推 ImageTags）
+type embyItemExtra struct {
+	Tmdb     int
+	Genres   []string
+	Actors   []string
+	Overview string
+}
+
+// embyItemExtras 补齐卡片的 Tmdb / 类型 / 主演 / 剧情：
+//  1. 载荷里带的直接用（ProviderIds.Tmdb、Genres、People、Overview）
+//  2. 缺任何一项就按条目 Id 回查一次 Emby（Fields 一次取全，省得逐项发请求）
+//
+// 拿不到 Tmdb 时返回 0（卡片退回 Emby 封面分支，不再发请求）
+func embyItemExtras(item map[string]interface{}) embyItemExtra {
+	out := embyItemExtra{
+		Tmdb:   embyItemTmdbID(item),
+		Genres: jsonStringList(item["Genres"]),
+		Actors: embyActorsOf(item),
+	}
+	if ov, _ := item["Overview"].(string); ov != "" {
+		out.Overview = ov
+	}
+	if out.Tmdb > 0 && len(out.Genres) > 0 && len(out.Actors) > 0 && out.Overview != "" {
+		return out
 	}
 	cfg, ok := loadEmbyRefreshCfg()
 	if !ok {
-		return 0
+		return out
 	}
-	itemID := ""
-	if v, ok := item["Id"].(string); ok {
-		itemID = v
-	}
+	itemID, _ := item["Id"].(string)
 	if itemID == "" {
-		return 0
+		return out
 	}
 	var page struct {
 		Items []map[string]any `json:"Items"`
 	}
-	q := url.Values{"Ids": {itemID}, "Fields": {"ProviderIds"}, "EnableUserData": {"false"}}
-	if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", q, &page); err != nil || len(page.Items) == 0 {
-		return 0
+	q := url.Values{
+		"Ids":            {itemID},
+		"Fields":         {"ProviderIds,Genres,People,Overview"},
+		"EnableUserData": {"false"},
 	}
-	return embyItemTmdbID(page.Items[0])
+	if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", q, &page); err != nil || len(page.Items) == 0 {
+		return out
+	}
+	full := page.Items[0]
+	if out.Tmdb == 0 {
+		out.Tmdb = embyItemTmdbID(full)
+	}
+	if len(out.Genres) == 0 {
+		out.Genres = jsonStringList(full["Genres"])
+	}
+	if len(out.Actors) == 0 {
+		out.Actors = embyActorsOf(full)
+	}
+	if out.Overview == "" {
+		if ov, _ := full["Overview"].(string); ov != "" {
+			out.Overview = ov
+		}
+	}
+	return out
+}
+
+// jsonStringList JSON 里的字符串数组（Emby 的 Genres）
+func jsonStringList(v interface{}) []string {
+	arr, _ := v.([]interface{})
+	out := make([]string, 0, len(arr))
+	for _, x := range arr {
+		if s, ok := x.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
+}
+
+// embyActorsOf 条目里的演员（People 的 Actor / GuestStar，按出现顺序）
+func embyActorsOf(item map[string]interface{}) []string {
+	arr, _ := item["People"].([]interface{})
+	out := make([]string, 0, 6)
+	for _, x := range arr {
+		p, _ := x.(map[string]interface{})
+		if p == nil {
+			continue
+		}
+		t, _ := p["Type"].(string)
+		if t != "Actor" && t != "GuestStar" {
+			continue
+		}
+		name, _ := p["Name"].(string)
+		if strings.TrimSpace(name) == "" || containsStr(out, name) {
+			continue
+		}
+		out = append(out, strings.TrimSpace(name))
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
 }
 
 // tmdbBackdropOf TMDB 详情里的 backdrop_path（带缓存——getByTmdbID 走本站 TMDB

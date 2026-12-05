@@ -124,14 +124,18 @@ async function runChainTasks() {
   }
 }
 
+/**
+ * 增量同步：只跑 STRM 增量（拉 115 生活事件，补外部变更 / 清理网盘上已删的本地 STRM）。
+ * 整条链（增量→刮削→翻译→入库→媒体库海报）在「维护任务 → 执行任务」，
+ * 两者不能混用：此前这个按钮偷偷调的是 /pipeline/run，点了增量同步、
+ * 日志里却打出「同步媒体库」九个阶段，对不上账（2026-12-05 现场）。
+ */
 const chainRunning = ref(false)
 async function runChain() {
   chainRunning.value = true
   try {
-    // pipeline 任务本身编排了完整链路（strm 禁用时自动跳过网盘侧）；
-    // 这里直接触发它——阶段日志会如实显示每一步
-    await pluginsApi.runPipeline()
-    message.success('增量同步已入队：增量 strm → 刮削/翻译/入库 → 同步媒体数据 → 媒体库封面')
+    await syncApi.runIncremental({} as Parameters<typeof syncApi.runIncremental>[0])
+    message.success('增量同步已入队：只处理 115 端外部变更（新增/删除/改名/移动）')
   } catch (e) {
     toastError(e, '触发失败')
   } finally {
@@ -189,19 +193,6 @@ async function runOrganize() {
     toastError(e, '触发失败')
   } finally {
     orgRunning.value = false
-  }
-}
-
-const incrRunning = ref(false)
-async function runIncr() {
-  incrRunning.value = true
-  try {
-    await syncApi.runIncremental({} as Parameters<typeof syncApi.runIncremental>[0])
-    message.success('扫描监控目录（增量同步）已入队')
-  } catch (e) {
-    toastError(e, '触发失败')
-  } finally {
-    incrRunning.value = false
   }
 }
 
@@ -301,7 +292,7 @@ async function runTranslate() {
         <div class="chain-actions">
           <HButton class="manual-btn" :loading="cfgSaving" :disabled="cfgVisible" @click="saveChainCfg">配置</HButton>
           <HButton class="manual-btn chain-run" :loading="chainRunning2" :disabled="busy && !chainRunning2" @click="runChainTasks">
-            执行任务
+            同步媒体库
           </HButton>
         </div>
       </div>
@@ -314,10 +305,12 @@ async function runTranslate() {
     >
       <div class="btn-grid">
         <div class="task-btn">
-          <HButton class="manual-btn" :loading="chainRunning" :disabled="busy && !chainRunning" @click="runChain">
+          <HButton class="manual-btn" :loading="chainRunning" :disabled="strmDisabled || (busy && !chainRunning)" @click="runChain">
             增量同步
           </HButton>
-          <p class="hint">增量生成 strm → 新 strm 刮削 / 翻译 / 入库 → 同步媒体数据 → 生成媒体库封面</p>
+          <p class="hint">
+            {{ strmDisabled ? 'Strm 管理模块已禁用，网盘侧增量跳过' : '增量同步：补 115 端外部变更（手机上传/离线下载/网页端删改）' }}
+          </p>
         </div>
         <div class="task-btn">
           <HButton class="manual-btn" :loading="metaSyncRunning" :disabled="busy && !metaSyncRunning" @click="runMediaSync">
@@ -338,14 +331,6 @@ async function runTranslate() {
             自动整理
           </HButton>
           <p class="hint">识别 → 搬移 → 写 strm（只处理网盘待整理目录里的新内容）</p>
-        </div>
-        <div class="task-btn">
-          <HButton class="manual-btn" :loading="incrRunning" :disabled="strmDisabled || (busy && !incrRunning)" @click="runIncr">
-            扫描监控目录
-          </HButton>
-          <p class="hint">
-            {{ strmDisabled ? 'Strm 管理模块已禁用（只监控本地目录）' : '增量同步：补 115 端外部变更（手机上传/离线下载/网页端删改）' }}
-          </p>
         </div>
         <div class="task-btn">
           <HButton class="manual-btn" :loading="metaRunning" :disabled="busy && !metaRunning" @click="runMeta">

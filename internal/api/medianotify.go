@@ -36,22 +36,24 @@ import (
 // 字段是结构化的而不是拼好的文本：两级来源各填各的那几项，
 // 合并时按字段取舍，渲染统一在 lines() 里做
 type mediaNotifEntry struct {
-	Title      string
-	Year       string
-	Kind       string  // 电影 / 剧集
-	Source     string  // organize / emby；已发送后的延迟 webhook 去重用
-	Category   string  // 二级分类（整理侧）
-	Rating     float64 // 评分（Emby 侧）
-	Quality    string  // 画质：2160P HDR BLURAY（整理侧）
-	Files      string  // 1 个文件 · 27.4 GB（整理侧）
-	Episodes   string  // E01-E12（全）（整理侧）
-	Notes      []string
-	PosterURL  string // 公网封面 URL（TMDB）
-	BackdropURL string // TMDB 第一张背景图（fanart）——TG 入库卡片首图用
-	Overview   string // 剧情简介（TG 入库卡片第 6 行；Emby 侧或整理侧）
-	PosterAlt  string // Emby 直链封面（内网，企微 picurl 可尝试）
-	PosterData []byte // 封面字节（Emby 下载，TG 上传用）
-	Link       string
+	Title       string
+	Year        string
+	Kind        string  // 电影 / 剧集
+	Source      string  // organize / emby；已发送后的延迟 webhook 去重用
+	Category    string  // 二级分类（整理侧）
+	Rating      float64 // 评分（Emby 侧）
+	Quality     string  // 画质：2160P HDR BLURAY（整理侧）
+	Files       string  // 1 个文件 · 27.4 GB（整理侧）
+	Episodes    string  // E01-E12（全）（整理侧）
+	Notes       []string
+	PosterURL   string   // 公网封面 URL（TMDB）
+	BackdropURL string   // TMDB 第一张背景图（fanart）——TG 入库卡片首图用
+	Overview    string   // 剧情简介（TG 入库卡片「剧情」行；Emby 侧或整理侧）
+	Actors      []string // 主演（Emby People 的 Actor / 整理侧 TMDB Cast）——「主演」行
+	Genres      []string // 类型（Emby Genres，刮削后是中文）——「类型」行
+	PosterAlt   string   // Emby 直链封面（内网，企微 picurl 可尝试）
+	PosterData  []byte   // 封面字节（Emby 下载，TG 上传用）
+	Link        string
 
 	// 整理侧的原始数据：同一部剧一轮里可能分几个条目整理（散文件一集一个、多季合集一季一个），
 	// 每个条目各排一张卡片，合并时要累加，Files / Episodes 在冲刷时按累加后的重算。
@@ -175,6 +177,12 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 	}
 	if e.Overview == "" {
 		e.Overview = o.Overview
+	}
+	if len(e.Actors) == 0 {
+		e.Actors = o.Actors
+	}
+	if len(e.Genres) == 0 {
+		e.Genres = o.Genres
 	}
 	if o.Link != "" {
 		e.Link = o.Link
@@ -376,16 +384,21 @@ func sendMediaNotifSingle(cfg *MessageConfig, e mediaNotifEntry) {
 	// caption 六行富格式（HTML 模式：粗体+彩色标题）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
 		caption := tgIngestCaptionHTML(e)
+		via := "text"
 		switch {
 		case e.BackdropURL != "":
+			via = "fanart"
 			go sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
 		case len(e.PosterData) > 0:
+			via = "poster-bytes"
 			go sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
 		case e.PosterURL != "":
+			via = "poster-url"
 			go sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 		default:
 			go sendTelegram(cfg.TG, caption)
 		}
+		log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
 	}
 	// 飞书 / QQ OneBot / QQ 官方：文本推送（标题+详情）
 	sendExtraChannels(cfg, notifyMsg{Kind: kindIngest, Title: title, Content: body, Image: e.PosterURL, Link: e.Link})
@@ -633,7 +646,6 @@ func fetchHTTPBytes(url string, timeout time.Duration) ([]byte, error) {
 	return data, nil
 }
 
-
 // tgIngestCaptionHTML VICETK 入库卡片 caption（TG HTML 模式，ETK 排版）：
 //
 //	🎬 <b>片名(年份)</b> ✨ 入库成功
@@ -661,6 +673,14 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 	}
 	// 时间行（ETK：⏰ *时间*）
 	b.WriteString("⏰ <b>时间</b>: <code>" + time.Now().Format("2006/01/02 15:04:05") + "</code>\n")
+	// 主演行（用户 2026-12-05 要求：片名/入库状态/时间/主演/类型/剧情 六段）
+	if s := e.actorLine(); s != "" {
+		b.WriteString("🌟 <b>主演</b>: " + tgEscape(s) + "\n")
+	}
+	// 类型行
+	if s := e.genreLine(); s != "" {
+		b.WriteString("🏷 <b>类型</b>: " + tgEscape(s) + "\n")
+	}
 	// 剧情行（ETK：📝 *剧情*，200 字）
 	ov := e.Overview
 	if ov == "" && e.orgMedia != nil {
@@ -674,6 +694,37 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 		b.WriteString("📝 <b>剧情</b>: " + tgEscape(string(r)))
 	}
 	return truncateStr(b.String(), 1000)
+}
+
+// actorLine 「主演」行：取前 3 位，斜杠分隔（ETK 卡片里主演位就是这个密度）
+func (e mediaNotifEntry) actorLine() string {
+	names := e.Actors
+	if len(names) == 0 && e.orgMedia != nil {
+		names = e.orgMedia.Cast
+	}
+	out := make([]string, 0, 3)
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" || containsStr(out, n) {
+			continue
+		}
+		out = append(out, n)
+		if len(out) == 3 {
+			break
+		}
+	}
+	return strings.Join(out, " / ")
+}
+
+// genreLine 「类型」行：Emby Genres（刮削后中文）；整理侧没有类型时退回二级分类
+func (e mediaNotifEntry) genreLine() string {
+	if len(e.Genres) > 0 {
+		return strings.Join(e.Genres, " / ")
+	}
+	if e.Category != "" && e.Category != e.Kind {
+		return e.Category
+	}
+	return ""
 }
 
 // seasonRange 季集显示：S01 / S01 E01-E60 / S01-S05（TG 卡片第 3 行）。
@@ -730,11 +781,41 @@ func tgEscape(s string) string {
 	return r.Replace(s)
 }
 
+// sendTelegramHTML TG 卡片纯文本模式：caption 已是 HTML 片段（内部已 tgEscape），
+// 不能再套一层转义（sendTelegram 会整体转义，标签会被打成字面量）
+func sendTelegramHTML(cfg TGConfig, caption string) error {
+	client := &http.Client{Timeout: 20 * time.Second}
+	if proxyURL := getProxyURL(); proxyURL != "" {
+		if pu, err := parseProxyURL(proxyURL); err == nil {
+			client.Transport = &http.Transport{Proxy: pu}
+		}
+	}
+	form := url.Values{
+		"chat_id":                  {cfg.ChatID},
+		"text":                     {truncateStr(caption, 3900)},
+		"parse_mode":               {"HTML"},
+		"disable_web_page_preview": {"true"},
+	}
+	resp, err := client.PostForm(fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", cfg.Token), form)
+	if err != nil {
+		log.Printf("Telegram 发送卡片失败: %v", err)
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		log.Printf("Telegram 发送卡片失败: HTTP %d: %s", resp.StatusCode, truncateStr(string(body), 200))
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // sendTelegramPhotoHTML TG 入库卡片发送：拉图→缩放 431x242（用户模版规格）→
 // 字节直传；拉取/缩放失败退 URL 直发（TG 服务器自己拉）；再退文本
 func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
 	if data, err := fetchHTTPBytes(photoURL, 12*time.Second); err == nil && len(data) > 0 {
 		if scaled := scaleToTelegramCard(data); len(scaled) > 0 {
+			log.Printf("[通知] ○ 卡片首图 %s → 431x242 裁切（%d KB）", truncateStr(photoURL, 120), len(scaled)/1024)
 			return sendTelegramPhotoData(cfg, caption, scaled)
 		}
 		return sendTelegramPhotoData(cfg, caption, data)

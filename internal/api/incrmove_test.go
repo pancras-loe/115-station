@@ -59,9 +59,11 @@ func TestIncrMoveDirOutOfLibraryDeletesLocal(t *testing.T) {
 	if sum.Moved == 0 {
 		t.Fatalf("账单里该记一笔移改：%+v", sum)
 	}
-	// 内容只是换了地方，不是网盘删除：不该推「网盘已删」通知
-	if len(d.panDeleted) != 0 {
-		t.Fatalf("移出不等于网盘删除，不该推网盘删除通知: %v", d.panDeleted)
+	// 整部剧被挪出媒体库 = 库里少了这部片：要推「网盘删除/移出媒体库」通知。
+	// （2026-12-05 用户口径：把片子挪去 云下载 后 TG 一条都没有，回来问「删库怎么没通知」。
+	//  库内改名/移动仍是回声，只有「移出库」这一半算删除）
+	if len(d.panDeleted) == 0 {
+		t.Fatalf("移出媒体库应推网盘删除通知（库里少了这部片）: %+v", d.panDeleted)
 	}
 }
 

@@ -46,3 +46,36 @@ func TestTgIngestCaptionHTML(t *testing.T) {
 		t.Fatalf("多季默认行: %q", s3)
 	}
 }
+
+// TestTgIngestCaptionActorsGenres 用户 2026-12-05 要求：片名 / 入库状态 / 时间 / 主演 / 类型 / 剧情
+func TestTgIngestCaptionActorsGenres(t *testing.T) {
+	e := mediaNotifEntry{
+		Title: "国际机场", Year: "1970", Kind: "电影",
+		Actors:   []string{"伯顿·兰开斯特", "达娜·温特", "迪恩·马丁", "第四位不该出现"},
+		Genres:   []string{"剧情", "惊悚", "动作"},
+		Overview: "机场危机",
+	}
+	s := tgIngestCaptionHTML(e)
+	if !strings.Contains(s, "🌟 <b>主演</b>: 伯顿·兰开斯特 / 达娜·温特 / 迪恩·马丁") {
+		t.Fatalf("主演行: %q", s)
+	}
+	if strings.Contains(s, "第四位不该出现") {
+		t.Fatalf("主演应只取前 3 位: %q", s)
+	}
+	if !strings.Contains(s, "🏷 <b>类型</b>: 剧情 / 惊悚 / 动作") {
+		t.Fatalf("类型行: %q", s)
+	}
+	// 顺序：时间 → 主演 → 类型 → 剧情
+	iTime := strings.Index(s, "⏰ <b>时间</b>")
+	iAct := strings.Index(s, "🌟 <b>主演</b>")
+	iGen := strings.Index(s, "🏷 <b>类型</b>")
+	iOv := strings.Index(s, "📝 <b>剧情</b>")
+	if !(iTime < iAct && iAct < iGen && iGen < iOv) {
+		t.Fatalf("行序不对（时间→主演→类型→剧情）: %q", s)
+	}
+	// 类型缺失时退回二级分类
+	e2 := mediaNotifEntry{Title: "X", Kind: "电影", Category: "动作-惊险"}
+	if s2 := tgIngestCaptionHTML(e2); !strings.Contains(s2, "🏷 <b>类型</b>: 动作-惊险") {
+		t.Fatalf("分类兜底: %q", s2)
+	}
+}

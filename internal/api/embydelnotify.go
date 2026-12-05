@@ -40,6 +40,7 @@ var embyDelSend = func(title, content string) {
 type embyDelNotice struct {
 	title   string // 空 = 不推这次删除本身（本站自产的回声），只在深删被拦下 / 失败时单报
 	content string
+	card    *deleteCard // 非空 = TG 走图片卡片（入库卡片同版式），其余渠道仍发 title+content
 	pending int
 	sent    bool
 	out     deepDelOutcome
@@ -92,6 +93,9 @@ func panDeleteTitle(label string) string {
 // panDeleteNoticeMax 网盘删除通知里最多列几项
 const panDeleteNoticeMax = 5
 
+// panDeleteNoteText 网盘删除通知 / 卡片里的那句说明
+const panDeleteNoteText = "115 网盘上已删除或移出媒体库，增量同步已清理本地 STRM"
+
 // panDeleteNotice 网盘删除的通知标题与正文。paths 是这条事件认领的网盘删除路径（takeEmbyPanDeleted）：
 // 就是条目自己时照条目类型写；是剧集 / 季下面的几集时（Emby 只推了一条 Series 事件），
 // 标题按「单集」写、正文列出删了哪几集 —— 写成「网盘删除 · 剧集」会被读成整部剧没了
@@ -110,7 +114,7 @@ func panDeleteNotice(label, content, itemPath string, paths []string) (string, s
 		names = append(names, strings.TrimSuffix(base, filepath.Ext(base)))
 	}
 	if len(names) == 0 {
-		return panDeleteTitle(label), content + "\n115 网盘上已删除，增量同步已清理本地 STRM"
+		return panDeleteTitle(label), content + "\n" + panDeleteNoteText
 	}
 	if files {
 		label = "单集"
@@ -123,7 +127,7 @@ func panDeleteNotice(label, content, itemPath string, paths []string) (string, s
 		}
 		lines = append(lines, "- "+n)
 	}
-	lines = append(lines, "115 网盘上已删除，增量同步已清理本地 STRM")
+	lines = append(lines, panDeleteNoteText)
 	return panDeleteTitle(label), strings.Join(lines, "\n")
 }
 
@@ -146,6 +150,12 @@ func embyDeleteContent(payload map[string]interface{}, itemName, event string) s
 // title 为空表示这次删除本身不推通知。key 为空（拿不到条目 id 与路径）时单独成一份，
 // 宁可重复通知，也不要把两次真实删除吃掉一次
 func trackEmbyDelete(key, title, content string, run func() deepDelOutcome) {
+	trackEmbyDeleteCard(key, title, content, nil, run)
+}
+
+// trackEmbyDeleteCard 同上，但带卡片素材：TG 收到的是图片 + HTML 排版，
+// 其它渠道还是纯文本 title+content（卡片只影响 TG）
+func trackEmbyDeleteCard(key, title, content string, card *deleteCard, run func() deepDelOutcome) {
 	embyDelMu.Lock()
 	now := time.Now()
 	for k, n := range embyDelNotices {
@@ -155,12 +165,15 @@ func trackEmbyDelete(key, title, content string, run func() deepDelOutcome) {
 	}
 	n := embyDelNotices[key]
 	if n == nil || (n.sent && now.Sub(n.at) > embyDelWindow) {
-		n = &embyDelNotice{title: title, content: content, at: now}
+		n = &embyDelNotice{title: title, content: content, card: card, at: now}
 		if key != "" {
 			embyDelNotices[key] = n
 		}
 	} else if n.title == "" && title != "" {
-		n.title, n.content = title, content
+		n.title, n.content, n.card = title, content, card
+	} else if n.card == nil && card != nil {
+		// 先到的那条没素材（自产回声），后到的带条目信息就补上
+		n.card = card
 	}
 	late := n.sent
 	n.pending++
@@ -196,7 +209,7 @@ func flushEmbyDelete(n *embyDelNotice) {
 		return
 	}
 	n.sent, n.at = true, time.Now()
-	title, content, out := n.title, n.content, n.out
+	title, content, out, card := n.title, n.content, n.out, n.card
 	embyDelMu.Unlock()
 
 	lines := deepDelOutcomeLines(out)
@@ -206,12 +219,19 @@ func flushEmbyDelete(n *embyDelNotice) {
 			return
 		}
 		title = "🗑️ 深度删除"
+		card = nil // 没有片名可上卡片，退回纯文本
 	}
 	if len(lines) > 0 {
 		if content != "" {
 			content += "\n"
 		}
 		content += strings.Join(lines, "\n")
+	}
+	if card != nil {
+		c := *card
+		c.Extras = append(c.Extras, lines...)
+		go notifyDeleteCard(c, title, content)
+		return
 	}
 	embyDelSend(title, content)
 }
