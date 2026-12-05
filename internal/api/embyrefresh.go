@@ -1095,6 +1095,22 @@ func embyPathUnder(embyPath string, locations []string) bool {
 	return false
 }
 
+// embyLibNameOf 这条 Emby 视角的路径属于哪个媒体库。
+// 返回 (库名, 能不能判定)：库列表为空 / 路径为空时判不了（known=false），
+// 能判定但一个库都不命中时返回 ("", true) —— 调用方要区分「库外」和「问不到」，
+// 混起来会把库内改名误判成移出媒体库（进而删掉本地 STRM）
+func embyLibNameOf(embyPath string, libs []embyMediaFolder) (string, bool) {
+	if len(libs) == 0 || embyPath == "" {
+		return "", false
+	}
+	for _, lib := range libs {
+		if embyPathUnder(embyPath, lib.Locations) {
+			return lib.Name, true
+		}
+	}
+	return "", true
+}
+
 // embyLocationsUnder 媒体库的目录是否在 ancestor 【下面】（反向包含）。
 // 只算严格在下面的：相等那种情况由 embyPathUnder 的正向判断先接走了
 func embyLocationsUnder(locations []string, ancestor string) bool {

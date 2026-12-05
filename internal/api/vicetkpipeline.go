@@ -301,6 +301,9 @@ func execPipelineJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 				fin("未配置 115 媒体库目录，跳过", "skipped")
 				return
 			}
+			// 封面由本流水线的 ⑧ 阶段统一画（同一批 ChangedPaths），
+			// 别让增量轮再补一次（incrcover.go）
+			p.NoCoverTail = true
 			sum, err := h.executeIncrementalSync(p)
 			markIncrRun()
 			if err != nil {

@@ -151,6 +151,10 @@ type incrParams struct {
 	ImageExt  []string
 	DataExt   []string
 	Limit     int
+	// NoCoverTail 别在轮末补一次「媒体库封面 / 角标数字」的定向重画。
+	// 「同步媒体库」流水线用得上：它的 ⑧ 阶段本来就干这个，且拿得到整轮汇总的
+	// ChangedPaths，两边都画等于同一个库一轮画两遍（incrcover.go）
+	NoCoverTail bool
 }
 
 // harmlessIncrEvents 115 生活事件流里与媒体库无关、可静默消费的事件类型。
@@ -475,6 +479,50 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	// localRelOf 网盘绝对路径 → 本地相对路径（含库名前缀）；不在任何库内返回 false
 	localRelOf := libs.localRelOf
 
+	// ---- 「移出媒体库」判定用的 Emby 媒体库目录（2026-12-05）----
+	//
+	// 网盘上的「媒体库」有两套口径：incrLibSet 是**同步根**（VICETK 只挂一个 /ESrtm，
+	// 动漫电影 / 中文电视剧 是它下面的一级分类），Emby 里的媒体库才是后者。
+	// 按同步根判，「动漫电影/某片 → 根目录」永远算「库内改名」：本地 STRM 跟着搬到根目录、
+	// Emby 条目当改名清掉、TG 一句删除都没有，封面也不重画（2026-12-05 现场：星河战队：入侵）。
+	// 所以这里问 Emby 要媒体库目录：旧位置在某个库里、新位置一个都不在 = 移出媒体库。
+	// Emby 没配 / 一个库都取不到时返回 ok=false，调用方回退到同步根口径（老行为）
+	var (
+		embyLibFolders []embyMediaFolder
+		embyLibLoaded  bool
+	)
+	embyLibOf := func(localAbs string) (string, bool) {
+		cfg, ok := loadEmbyRefreshCfg()
+		if !ok || !cfg.enabled() {
+			return "", false
+		}
+		if !embyLibLoaded {
+			embyLibLoaded = true
+			embyLibFolders = embyMediaFolders(cfg) // 一轮最多一次，且只有目录搬家时才会走到
+		}
+		if len(embyLibFolders) == 0 {
+			return "", false // 取不到库列表：判不了，别乱判
+		}
+		return embyLibNameOf(embyPathOf(cfg, localAbs), embyLibFolders)
+	}
+	// movedOutOfLibrary 目录从 oldPanAbs 搬到 newPanAbs 后，是不是搬出了所有 Emby 媒体库
+	movedOutOfLibrary := func(oldPanAbs, newPanAbs string) bool {
+		if oldPanAbs == "" || newPanAbs == "" {
+			return false
+		}
+		oldRel, ok1 := localRelOf(oldPanAbs)
+		newRel, ok2 := localRelOf(newPanAbs)
+		if !ok1 || !ok2 || oldRel == "" || newRel == "" || libs.isRoot(oldRel) {
+			return false
+		}
+		oldLib, oldOK := embyLibOf(filepath.Join(p.LocalPath, filepath.FromSlash(oldRel)))
+		newLib, newOK := embyLibOf(filepath.Join(p.LocalPath, filepath.FromSlash(newRel)))
+		if !oldOK || !newOK {
+			return false // 判不了，交给调用方按同步根口径兜底
+		}
+		return oldLib != "" && newLib == ""
+	}
+
 	// 删除与移动旧路径单独收集，避免新增目录或同步根覆盖实际清理范围。
 	// 网盘上真删掉的（panDeleted）与改名 / 移动清掉的旧位置（deletedPaths）分开：
 	// 前者要让用户收到删除通知，后者只是同一份内容换了地方
@@ -764,17 +812,24 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		case evMove, evMoveImage, evRename:
 			// 移动 / 改名 = 删除旧位置 > 新增新位置。
 			//
-			// 先处理「删除」那一半。新位置落在库外（搬进「冗余」「已存在」或普通目录）时
-			// 根本没有「新增」可言，只剩删除：本地旧树整棵收掉。
+			// 先处理「删除」那一半。新位置落在库外（搬进「冗余」「已存在」、普通目录，
+			// 或者干脆搬到同步根这种所有媒体库之外的地方）时根本没有「新增」可言，
+			// 只剩删除：本地旧树整棵收掉。
 			// 不做的话，把库里一部剧搬到冗余目录后，海报墙会一直显示它、
 			// 失效 STRM 检测也找不到它（台账还在、本地文件也还在），只能手删
-			if ev.FileCat == "0" && movedFrom != "" && scopeOf(ev.Cid) != "library" {
+			//
+			// 新位置是不是「库外」有两套口径（见上面 movedOutOfLibrary）：
+			// 同步根之外（老口径）+ 所有 Emby 媒体库之外（VICETK 单根部署下才算得准）
+			newPanAbs := strings.TrimSuffix(d.absPath(ev.Cid), "/") + "/" + ev.FileName
+			outOfLib := ev.FileCat == "0" && movedFrom != "" &&
+				(scopeOf(ev.Cid) != "library" || movedOutOfLibrary(movedFrom, newPanAbs))
+			if outOfLib {
 				if oldRel, ok := localRelOf(movedFrom); ok && oldRel != "" && !libs.isRoot(oldRel) && scopeOfAbs(movedFrom) == "library" {
 					if removed, done := h.removeSyncedDir(p.LocalPath, oldRel); done {
 						if removed != "" {
-							// 移出媒体库 = 库里少了这部片（用户在网盘上把它挪去 云下载/冗余）。
+							// 移出媒体库 = 库里少了这部片（用户在网盘上把它挪去 云下载/冗余/根目录）。
 							// 按「网盘删除」通知：此前记在 deletedPaths（改名回声那一类），
-							// 用户把整部片挪走，TG 上一句都没有（2026-12-05 现场：入侵华尔街）
+							// 用户把整部片挪走，TG 上一句都没有（2026-12-05 现场：入侵华尔街、星河战队：入侵）
 							panDeleted = append(panDeleted, removed)
 							sum.Moved++
 						}
@@ -1292,6 +1347,13 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	changed = append(changed, deletedPaths...)
 	changed = append(changed, panDeleted...)
 	sum.ChangedPaths = dedupeStrings(changed)
+
+	// 封面 / 角标数字跟着变：只重画本轮命中的媒体库（incrcover.go）。
+	// 定时增量会把事件先吃掉，流水线的 ② 阶段就只剩空转、⑧ 永远报「无变动」，
+	// 所以这一步必须由增量轮自己做；流水线跑的时候让路给它的 ⑧（p.NoCoverTail）
+	if acct == acctMain && !p.NoCoverTail {
+		h.noteIncrCoverChanged(sum.ChangedPaths)
+	}
 
 	sum.Elapsed = time.Since(incrStart).Truncate(time.Second).String()
 
