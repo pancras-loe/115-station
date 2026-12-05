@@ -12,6 +12,14 @@ export interface SyncExtConfig {
   data_ext: string[]
   /** 全量同步模式；增量同步忽略此字段 */
   mode?: FullSyncMode
+  /**
+   * 这次同步结束**不**通知 Emby 刷新。
+   *
+   * 媒体库页的「同步建库」用它：按钮的语义是「按网盘目录在本地 strm 目录内建目录 + 写 STRM」，
+   * Emby 媒体库由用户在 Emby 后台自己加。不带（或 false）= 照 setting 的 refresh_emby 走，
+   * 定时全量同步不带这个字段，行为不变
+   */
+  skip_emby?: boolean
 }
 
 /** setting「full」的持久化结构（与后端 fullSyncCfg 同构） */

@@ -51,6 +51,12 @@ const (
 	embyLibMixed  = "mixed"
 )
 
+// vicetkNfoSaverName 本站插件 Emby.Plugin.Link 注册的元数据保存器名字。
+// 注意中间有个空格（Emby.Plugin.Link/VicetkNfoSaver.cs 的 `public string Name => "VICETK NFO";`），
+// 跟 Emby 自带那个 `Nfo` 是两个东西：自带的会按 Emby 自己的口径把本站写好的 NFO 整份重写掉，
+// 所以本站刮削的库只开这一个。字面量只在这里出现一次，其余地方都用这个常量
+const vicetkNfoSaverName = "VICETK NFO"
+
 // 一个候选怎么处理
 const (
 	embyLibCreate = "create" // 新建
@@ -497,8 +503,16 @@ var embyFallbackTypes = map[string][]string{
 	embyLibMixed:  {"Movie", "Series", "Season", "Episode", "Person"},
 }
 
-// buildEmbyLibOptions 纯函数：新库的 LibraryOptions
+// buildEmbyLibOptions 纯函数：新库的 LibraryOptions（不带提示的旧入口，留给只关心选项的调用方 / 老测试）
 func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []string, o embyLibOptsReq) map[string]any {
+	opts, _ := buildEmbyLibOptionsEx(avail, typ, scrape, paths, o)
+	return opts
+}
+
+// buildEmbyLibOptionsEx 纯函数：新库的 LibraryOptions + 要告诉用户的提醒。
+// 提醒只影响「建完怎么说」，不影响选项本身怎么填
+func buildEmbyLibOptionsEx(avail *embyAvailOpts, typ, scrape string, paths []string, o embyLibOptsReq) (map[string]any, []string) {
+	var warns []string
 	opts := map[string]any{}
 	if avail != nil {
 		for k, v := range avail.DefaultLibraryOptions {
@@ -521,20 +535,37 @@ func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []strin
 	opts["PreferredMetadataLanguage"] = "zh-CN"
 	opts["PreferredImageLanguage"] = "zh-CN"
 	opts["MetadataCountryCode"] = "CN"
-	saveNfo := off && o.SaveNfo
-	opts["SaveLocalMetadata"] = saveNfo
+	// ---- 元数据保存器 ----
+	// 本站刮削（2026-12 需求）：默认只开 VICETK NFO，并且要让 Emby 真的写本地 NFO（SaveLocalMetadata）。
+	// 为什么不是 Emby 自带的 Nfo：它按自己的口径写，把本站写好的 NFO 整份重写一遍。
+	// 交给 Emby 刮：保持旧行为——用户勾了「让 Emby 写 NFO」才开自带的 Nfo。
+	saveLocal := false
 	savers := []string{}
-	if saveNfo {
-		if avail != nil {
-			for _, s := range avail.MetadataSavers {
-				if strings.EqualFold(s.Name, "Nfo") {
-					savers = append(savers, s.Name)
+	if off {
+		if o.SaveNfo {
+			saveLocal = true
+			if avail != nil {
+				if name := embySaverName(avail.MetadataSavers, "Nfo"); name != "" {
+					savers = append(savers, name)
 				}
+			} else {
+				savers = append(savers, "Nfo")
 			}
-		} else {
-			savers = append(savers, "Nfo")
 		}
+	} else if avail == nil {
+		// 读不到 AvailableOptions：没法校验插件在不在，只能照写本地常量（插件是本站配套的，正常都装了）
+		savers = append(savers, vicetkNfoSaverName)
+		saveLocal = true
+	} else if name := embySaverName(avail.MetadataSavers, vicetkNfoSaverName); name != "" {
+		// 找到了：用 Emby 自己的写法（大小写 / 前后空格以 Emby 为准，跟下面 off 分支同一个道理）
+		savers = append(savers, name)
+		saveLocal = true
+	} else {
+		// 读到了但清单里没有，说明插件没装 / 没启用——硬写进去 Emby 会存成个空保存器，反倒不写 NFO 了
+		warns = append(warns, "Emby 里没找到 "+vicetkNfoSaverName+" 保存器（插件没装或没启用）：这个库先没开元数据保存器，"+
+			"装好 Emby.Plugin.Link 后到媒体库的元数据设置里勾一次，或用刮削页的「批量改成只开 VICETK NFO」")
 	}
+	opts["SaveLocalMetadata"] = saveLocal
 	opts["MetadataSavers"] = savers
 	// 一定要读本站写的 NFO（交给 Emby 刮的库也读：用户自己放的 NFO 优先）
 	var disabled []string
@@ -600,7 +631,18 @@ func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []strin
 		}
 	}
 	opts["TypeOptions"] = types
-	return opts
+	return opts, warns
+}
+
+// embySaverName 在 Emby 给的保存器清单里按名字（忽略大小写）找出实际的写法；没有返回空串。
+// 拿 Emby 自己的写法而不是本地字面量：大小写 / 前后空格在插件不同版本里不一定一致
+func embySaverName(list []embyOptInfo, want string) string {
+	for _, s := range list {
+		if strings.EqualFold(strings.TrimSpace(s.Name), strings.TrimSpace(want)) {
+			return s.Name
+		}
+	}
+	return ""
 }
 
 // ---- 调 Emby ----
@@ -681,7 +723,11 @@ func applyEmbyLib(cl embyLibClient, c embyLibCand, avail *embyAvailOpts, o embyL
 		r.Error = "没有能加进 Emby 的路径"
 		return r
 	}
-	opts := buildEmbyLibOptions(avail, c.Type, c.Scrape, paths, o)
+	opts, optWarns := buildEmbyLibOptionsEx(avail, c.Type, c.Scrape, paths, o)
+	// add 只给 Emby 里已有的库加路径、不动它的选项：保存器的提醒跟它无关，别往上堆
+	if c.Action != embyLibAdd {
+		r.Warns = append(r.Warns, optWarns...)
+	}
 	target := c.Name
 
 	// repair：库已在——逐路径查漏补缺 → 选项固化 → 自检

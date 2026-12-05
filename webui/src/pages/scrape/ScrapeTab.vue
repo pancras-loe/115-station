@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ChevronRight, HardDrive, Info, TriangleAlert, Upload } from '@lucide/vue'
 import HAlert from '@/components/hero/HAlert.vue'
+import HButton from '@/components/hero/HButton.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import HSelect from '@/components/hero/HSelect.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
@@ -13,6 +14,7 @@ import { useFullSetting } from '@/pages/strm/fullSetting'
 import SaveBar from './SaveBar.vue'
 import { useScrapeConfig } from './scrapeConfig'
 import { useScrapeProvider } from '@/composables/scrapeProvider'
+import { toastError, useFeedback } from '@/composables/useFeedback'
 
 /**
  * 影视刮削配置。2026-10-04 从「自动整理」里拎出来成了独立页面的第一个页签；
@@ -38,6 +40,24 @@ const MAKE_SKIP = [
   { label: '生成', value: true },
   { label: '跳过', value: false },
 ]
+
+// 批量把 Emby 里已有媒体库的元数据保存器改成只开 VICETK NFO（2026-12 需求：新建库默认只开它，
+// 老库一次改过来）。只动保存器两项，其余选项原样回写；已经是目标状态的库跳过，可以安心连点
+const { message } = useFeedback()
+const fixingSavers = ref(false)
+async function fixSavers() {
+  if (fixingSavers.value) return
+  fixingSavers.value = true
+  try {
+    const r = await libraryApi.embyLibFixMetadataSavers()
+    if (r.failed.length) message.warning(r.message)
+    else message.success(r.message)
+  } catch (e) {
+    toastError(e, '批量改元数据保存器失败')
+  } finally {
+    fixingSavers.value = false
+  }
+}
 
 onMounted(() => {
   load()
@@ -184,6 +204,19 @@ onMounted(() => {
       </SectionCard>
     </div>
 
+    <!-- 元数据保存器（2026-12 需求）：新建库默认只开 VICETK NFO（后端 buildEmbyLibOptionsEx 定的），
+         已经建好的库用这个按钮一次改过来。放在 grid 外面：不管刮削方式选哪种都点得到 -->
+    <div class="saver-fix">
+      <div class="saver-fix-body">
+        <div class="saver-fix-title">Emby 元数据保存器</div>
+        <p class="saver-fix-tip">
+          新建媒体库默认只勾 <b>VICETK NFO</b>（本站插件的写入器），不再勾 Emby 自带的 <b>Nfo</b>——后者按 Emby 自己的口径把本站写好的 NFO 整份重写。
+          已经建好的库点右边按钮一次改过来：只动保存器这两项，其它选项原样保留；已经是目标状态的库会跳过。
+        </p>
+      </div>
+      <HButton size="sm" variant="secondary" :loading="fixingSavers" @click="fixSavers">批量改成只开 VICETK NFO</HButton>
+    </div>
+
     <SaveBar
       v-if="!embyScrapes"
       :dirty="dirty"
@@ -278,6 +311,32 @@ onMounted(() => {
   font-size: 13px;
   color: var(--accent);
   text-decoration: none;
+}
+
+/* ---- 元数据保存器：一句话说明 + 一个批量按钮 ---- */
+.saver-fix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-secondary);
+}
+.saver-fix-body {
+  flex: 1;
+  min-width: 220px;
+}
+.saver-fix-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.saver-fix-tip {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--muted);
 }
 
 .note {

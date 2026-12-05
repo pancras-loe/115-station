@@ -165,6 +165,8 @@ type fullParams struct {
 	Libraries []fullLibraryRef
 	// AcctOnly 只同步附加账号的库（acctlibs.go 的定时补同步、新加库后的首次同步）：不碰主号的库，也不标主号的事件窗口
 	AcctOnly bool
+	// SkipEmby 这次不通知 Emby 刷新（媒体库页的「同步建库」：只按网盘目录建本地目录 + 写 STRM，Emby 里手动加库）
+	SkipEmby bool
 }
 
 // fullSummary 全量同步结果摘要
@@ -201,6 +203,8 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 		DataExt    []string        `json:"data_ext"`
 		Mode       string          `json:"mode"` // fast(界面默认) / normal
 		LibraryIDs json.RawMessage `json:"library_ids"`
+		// SkipEmby 不通知 Emby 刷新（媒体库页的「同步建库」用；cron 与全量同步页不带这个字段，行为不变）
+		SkipEmby bool `json:"skip_emby"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "全量同步参数错误"})
@@ -237,7 +241,7 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 		Source: "web", Priority: jobPriorityManual, Params: jobParams{Sync: &syncJobParams{
 			Cid: req.Cid, LocalPath: req.LocalPath,
 			VideoExt: req.VideoExt, ImageExt: req.ImageExt, DataExt: req.DataExt, Mode: req.Mode,
-			Libraries: libraries,
+			Libraries: libraries, SkipEmby: req.SkipEmby,
 		}}})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -439,14 +443,18 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 
 	totalNew := st.StrmCreated + st.AssetsDownloaded
 	if totalNew > 0 {
-		// 全部库的后台任务仍按媒体库根刷新；手动选库时用实际落盘的库目录。
-		if h.fullRefreshEmbyEnabled() {
+		// 三个分支：手动建库（skip_emby）什么都不碰；开关开着才通知；开关关着只留一条日志说明为什么没通知
+		switch embyNotifyMode(p.SkipEmby, h.fullRefreshEmbyEnabled()) {
+		case embyNotifySkipManual:
+			log.Printf("[同步] ○ 手动建库：不通知 Emby 刷新（Emby 媒体库请在 Emby 后台手动添加）")
+		case embyNotifyOn:
+			// 全部库的后台任务仍按媒体库根刷新；手动选库时用实际落盘的库目录。
 			if scoped {
 				notifyEmbyPaths(refreshPaths, embyRefreshAdded)
 			} else {
 				h.notifyEmbyRefresh(p.LocalPath)
 			}
-		} else {
+		default:
 			log.Printf("[同步] ○ 未通知 Emby 刷新：「全量后刷新 Emby」开关没开（整库扫描很贵，默认关；" +
 				"需要就到 Strm 管理 → 全量同步 打开）")
 		}
@@ -988,6 +996,26 @@ func (h *Handler) fullRefreshEmbyEnabled() bool {
 		RefreshEmby bool `json:"refresh_emby"`
 	}
 	return json.Unmarshal([]byte(h.getSettingValue("full")), &cfg) == nil && cfg.RefreshEmby
+}
+
+// 全量同步收尾对 Emby 的三种态度
+const (
+	embyNotifySkipManual = "skip" // 手动建库（skip_emby）：这次完全不碰 Emby
+	embyNotifyOn         = "on"   // 开关开着：通知刷新
+	embyNotifyOff        = "off"  // 开关没开：只留一条日志
+)
+
+// embyNotifyMode 纯函数：全量同步收尾要不要通知 Emby 刷新。
+// skip_emby 优先于开关——「同步建库」这个按钮的语义就是只在本地建目录 + 写 STRM，
+// 用户在 Emby 后台手动加库，所以哪怕 setting 里 refresh_emby 开着也不能去刷
+func embyNotifyMode(skipEmby, enabled bool) string {
+	if skipEmby {
+		return embyNotifySkipManual
+	}
+	if enabled {
+		return embyNotifyOn
+	}
+	return embyNotifyOff
 }
 
 // fullSyncEventCursor 取开跑前的主号事件边界，整库扫描完成后才保存。

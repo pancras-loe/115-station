@@ -458,3 +458,20 @@ export const embyLibPlan = (overrides: EmbyLibOverride[] = []) => http.post<Emby
 export const embyLibCreate = (req: EmbyLibCreateReq) =>
   // 几十个库、每个三四个请求：不用默认的 60 秒超时
   http.post<{ results: EmbyLibResult[]; ok: number; failed: number; message: string }>('/emby/libraries/create', req, { timeoutMs: 600_000 })
+
+/** 批量改元数据保存器的结果（后端 embymetadatafix.go） */
+export interface EmbySaverFixResult {
+  /** 改成了几个 */
+  ok: number
+  failed: { name: string; error: string }[]
+  /** 没动的库：已经是对的、合集之类没有保存器的、Emby 没给选项的 */
+  skipped: { name: string; reason: string }[]
+  message: string
+}
+
+/**
+ * 把 Emby 里现有媒体库的元数据保存器统一改成只开 VICETK NFO。
+ * 只动保存器两项，其余选项原样回写；已经是目标状态的库跳过，重复点也安全
+ */
+export const embyLibFixMetadataSavers = () =>
+  http.post<EmbySaverFixResult>('/emby/libraries/fix-metadata-savers', {}, { timeoutMs: 120_000 })

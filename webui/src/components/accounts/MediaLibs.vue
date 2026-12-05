@@ -34,7 +34,6 @@ import HButton from '@/components/hero/HButton.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
-import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
 import { libraryApi } from '@/api'
 import { runFull as runFullSyncApi } from '@/api/sync'
 import { useSetting } from '@/composables/useSetting'
@@ -51,9 +50,10 @@ const { message, dialog } = useFeedback()
 const editing = ref<MediaLib | null>(null)
 const dialogShow = ref(false)
 const batchShow = ref(false)
-const embyShow = ref(false)
 
-/** VICETK: 单库「同步建库」——按该库网盘目录在本地 strm 目录内全量建目录与 strm */
+/** VICETK: 单库「同步建库」——按该库网盘目录在本地 strm 目录内全量建目录与 strm。
+ *  2026-12 起彻底不碰 Emby（skip_emby）：Emby 媒体库由用户自己在 Emby 后台手动添加，
+ *  这里只做「本地按网盘目录建目录 + 写 STRM」这一件事 */
 const syncing = ref<Set<number>>(new Set())
 const fullSetting = useSetting<ReturnType<typeof defaultFull>>('full', defaultFull())
 const queue = useQueueStore()
@@ -69,6 +69,8 @@ async function syncLib(l: MediaLib) {
       image_ext: s.image_ext,
       data_ext: s.data_ext,
       mode: 'fast',
+      // 不通知 Emby 刷新：这个按钮的语义只是「本地按网盘目录建目录 + 写 STRM」
+      skip_emby: true,
     })
     message.success(`「${l.name}」同步建库已提交`)
     void queue.submitted(d.job_id)
@@ -81,18 +83,6 @@ async function syncLib(l: MediaLib) {
 
 function apply(v: MediaLibsView) {
   emit('update', v)
-}
-
-/** 有几个库没全进 Emby（按钮上的小数字） */
-const embyGaps = computed(() => props.view?.libs.filter((l) => l.emby && !l.emby.covered).length ?? 0)
-
-/** Emby 里建了库：重读一次，库卡片上的覆盖情况跟着变 */
-async function reloadView() {
-  try {
-    apply(await libraryApi.getMediaLibs())
-  } catch {
-    // 读不到就等下次打开页面
-  }
 }
 
 function openNew() {
@@ -210,7 +200,8 @@ function embyBrief(l: MediaLib): { text: string; warn: boolean; tip: string } | 
     return { text: `${e.missing.length} 个目录没进 Emby`, warn: true, tip: e.missing.join('\n') }
   if (e.partial) return { text: 'Emby 覆盖了部分目录', warn: false, tip: '' }
   if (e.unmapped) return { text: '路径映射换算不出', warn: true, tip: '设置 → Emby → 路径映射' }
-  return { text: 'Emby 里还没有', warn: true, tip: e.suggest ? `在 Emby 里添加 ${e.suggest}` : '' }
+  // 中性提示：Emby 媒体库由用户自己在 Emby 后台添加（本站不再代建库，页面顶上也没有按钮了）
+  return { text: 'Emby 里还没有', warn: true, tip: e.suggest ? `在 Emby 后台添加 ${e.suggest}` : '' }
 }
 function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
   const s = l.last_sync
@@ -225,9 +216,8 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <template #extra>
       <div v-if="view?.libs.length" class="extra">
         <HSegmented v-model="viewMode" :options="VIEWS" size="sm" aria-label="显示方式" />
-        <HButton v-if="view.emby_configured && !view.emby_error" size="sm" variant="secondary" @click="embyShow = true">
-          <Tv :size="14" />在 Emby 建库<span v-if="embyGaps" class="gap-dot">{{ embyGaps }}</span>
-        </HButton>
+        <!-- 不再提供「在 Emby 建库」：Emby 媒体库由用户在 Emby 后台自己加（2026-12 需求），这里只留一句说明 -->
+        <span v-if="view.emby_configured && !view.emby_error" class="tip">Emby 媒体库请在 Emby 后台手动添加</span>
         <HButton size="sm" variant="secondary" @click="batchShow = true"><FolderPlus :size="14" />批量添加</HButton>
         <HButton size="sm" variant="primary" @click="openNew"><Plus :size="14" />添加媒体库</HButton>
       </div>
@@ -370,7 +360,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
                 <span v-else-if="l.emby.partial">Emby 覆盖了这个库下面的部分目录</span>
                 <span v-else-if="l.emby.unmapped" class="warn"><TriangleAlert :size="13" />路径映射换算不出这个库在 Emby 里的路径（设置 → Emby → 路径映射）</span>
                 <span v-else class="warn">
-                  <TriangleAlert :size="13" />Emby 里还没有这个目录<template v-if="l.emby.suggest">：在 Emby 里添加 <code>{{ l.emby.suggest }}</code></template>
+                  <TriangleAlert :size="13" />Emby 里还没有这个目录<template v-if="l.emby.suggest">：在 Emby 后台添加 <code>{{ l.emby.suggest }}</code></template>
                 </span>
               </dd>
             </template>
@@ -391,7 +381,6 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <MediaLibDialog v-if="view" v-model:show="dialogShow" :view="view" :lib="editing" @saved="apply" />
 
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
-    <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
     <!-- VICETK: 网盘目录自动建库 -->
   </SectionCard>
 </template>
@@ -461,15 +450,10 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
   align-items: center;
   gap: 8px;
 }
-.gap-dot {
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--warning);
-  color: var(--warning-foreground);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
+/* 原来「在 Emby 建库」按钮的位置：一句 muted 说明，不占按钮的视觉重量 */
+.tip {
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 /* 列表：一个库一张横扁小卡片，第一行名字 / 映射 / 操作，第二行一串小字信息 */

@@ -608,6 +608,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/emby/local-paths", h.VicetkEmbyLocalPaths)         // VICETK: 本地目录树选择（vicetkembypath.go）
 		protected.POST("/emby/libraries/plan", h.EmbyLibPlan)
 		protected.POST("/emby/libraries/create", h.EmbyLibCreate)
+		// 已有媒体库的元数据保存器批量改成只开 VICETK NFO（embymetadatafix.go）
+		protected.POST("/emby/libraries/fix-metadata-savers", h.EmbyLibFixMetadataSavers)
 		protected.GET("/scrape/status", h.ScrapeStatus)
 
 		// 影视转存 · 木咖（不太灵系影视库，搜索匿名/资源需 VIP token）

@@ -109,6 +109,16 @@ func execOrganizeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	return out, nil
 }
 
+// fullParamsFromJob 队列参数 → 执行参数。单独拎出来是为了能单测字段有没有漏传
+// （skip_emby 这类新字段最容易在中间这一层被吃掉）
+func fullParamsFromJob(p *syncJobParams) fullParams {
+	return fullParams{
+		Cid: p.Cid, LocalPath: p.LocalPath,
+		VideoExt: p.VideoExt, ImageExt: p.ImageExt, DataExt: p.DataExt, Mode: p.Mode, AcctOnly: p.AcctOnly,
+		Libraries: p.Libraries, SkipEmby: p.SkipEmby,
+	}
+}
+
 func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	p := decodeJobParams(job).Sync
 	if p == nil || (p.Cid == "" && !p.AcctOnly && p.Libraries == nil) {
@@ -118,11 +128,7 @@ func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		return jobOutcome{Idle: true}, nil // 排队期间附加账号的库都被移除了
 	}
 	setJobProgress("全量同步", progressKeep, progressKeep, "")
-	sum, err := h.executeFullSync(fullParams{
-		Cid: p.Cid, LocalPath: p.LocalPath,
-		VideoExt: p.VideoExt, ImageExt: p.ImageExt, DataExt: p.DataExt, Mode: p.Mode, AcctOnly: p.AcctOnly,
-		Libraries: p.Libraries,
-	})
+	sum, err := h.executeFullSync(fullParamsFromJob(p))
 	if err != nil {
 		return jobOutcome{}, err
 	}
