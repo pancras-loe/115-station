@@ -548,6 +548,38 @@ type EmbyMeta struct {
 	SyncedAt   time.Time `json:"synced_at" gorm:"index"`
 }
 
+// EmbyPlayEvent Link 2.0 事件通道（api/link_events.go）：Emby 行为事件一行一条。
+// 播放 5 类（start/pause/halfway/stop）+ 评分（item.rate）落这里，
+// 「最近播放 / 继续观看 / 评分同步」的数据底座（link2 设计 §7.1 P2）。
+//
+// ⚠️ 有意不落 SyncEvent：那是 115 生活事件的游标驱动表（EventID 单调递增参与
+// fullSync 游标推进、pending 流水线按 115 事件名分发），混入 Emby 行为事件会被
+// 增量流水线当垃圾消费并污染事件边界。独立表让「谁消费什么」干净分开。
+// 去重（halfway 一次播放一条）在插件侧（T03 relay 的 R18 限流 + 同 session 去重）做；
+// 本表以 (item_guid, event, occurred_at) 唯一键兜插件重试补发的重放
+type EmbyPlayEvent struct {
+	ID                 uint      `json:"id" gorm:"primaryKey"`
+	Event              string    `json:"event" gorm:"size:40;uniqueIndex:idx_emby_play_dedup,priority:1"` // playback.start/pause/halfway/stop / item.rate
+	ItemGUID           string    `json:"item_guid" gorm:"size:64;uniqueIndex:idx_emby_play_dedup,priority:2"` // Emby 对外 id（Guid N 格式 32 hex）
+	OccurredAt         time.Time `json:"occurred_at" gorm:"uniqueIndex:idx_emby_play_dedup,priority:3"`
+	ItemID             string    `json:"item_id" gorm:"size:32;index"` // Emby 内部 id（long 的字符串形态），做条目关联键
+	ItemType           string    `json:"item_type" gorm:"size:20"`
+	ItemName           string    `json:"item_name" gorm:"size:500"`
+	ItemPath           string    `json:"item_path" gorm:"size:1024"`
+	SeriesID           string    `json:"series_id" gorm:"size:64"`
+	SeasonNumber       *int      `json:"season_number"`
+	EpisodeNumber      *int      `json:"episode_number"`
+	RunTimeTicks       *int64    `json:"run_time_ticks"`
+	UserName           string    `json:"user_name" gorm:"size:200"`
+	DeviceName         string    `json:"device_name" gorm:"size:200"`
+	ClientName         string    `json:"client_name" gorm:"size:200"`
+	PlayMethod         string    `json:"play_method" gorm:"size:40"`
+	PositionTicks      *int64    `json:"position_ticks"`
+	PlayedToCompletion *bool     `json:"played_to_completion"`
+	Rating             *float64  `json:"rating"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
 // MetaFillMark 媒体信息补全（影视刮削页，api/metafill.go）对片目补刮的记账（按台账片目 key）。
 // 补刮过、缺的还是那几样（TMDB 上就是没有背景图、目录名认不出条目 …）的片目，不记账的话每次定时都要白刮一遍。
 // Lack 记当时缺什么（「背景图,3 集 NFO」）：缺的东西变了（新加了几集）就不算同一回事，照常补
@@ -937,6 +969,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&VicetkDoubanCast{},
 		&MetaFillMark{},
 		&EmbyMeta{},
+		&EmbyPlayEvent{},
 		&ScrapeArtGap{},
 		&Subscription{},
 		&SubAttempt{},

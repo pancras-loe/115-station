@@ -185,6 +185,11 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	r.GET("/emby/mediaInfo", h.EmbyMediaInfo)
 	r.GET("/emby/mediaInfo/stats", h.EmbyMediaInfoStats) // 只读诊断：mode 分布与耗时
 
+	// Link 2.0 事件通道（T03）：插件 EmbyEventRelay 直推 9 类行为事件。
+	// 与 webhook（通知链）/link-service /api/link/events（台账流）三个入口并存互不覆盖。
+	// 鉴权 X-Link-Token 头（契约 §4；与 mediaInfo 的 query 形态各归各）
+	r.POST("/emby/events", h.EmbyEvents)
+
 	// 以下接口需要认证
 	protected := r.Group("/")
 	protected.Use(h.AuthMiddleware())
