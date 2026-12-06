@@ -586,36 +586,38 @@ func buildEmbyLibOptionsEx(avail *embyAvailOpts, typ, scrape string, paths []str
 	}
 	opts["PathInfos"] = pis
 
-	enabledOf := func(list []embyOptInfo, person bool) (on, order []string) {
-		on, order = []string{}, []string{}
-		for _, f := range list {
-			order = append(order, f.Name)
-		}
-		if person || !off {
-			return on, order
-		}
-		for _, f := range list {
-			if f.DefaultEnabled {
-				on = append(on, f.Name)
+	// P5 Link 2.0 delta：影视库四类型（Movie/Series/Season/Episode）的 fetcher 启用集
+	// 按 embyTypeDesired 白名单写（与 apply-defaults 的 mergeEmbyTypeOptions 同口径），
+	// 不再沿用旧逻辑「本站刮的库写空 []」。写空会让 Emby 后续 FullRefresh 毫秒级空转
+	// （不跑任何 fetcher），刮削后补写的 NFO 再也读不进演员等信息（真机缺陷1根因）。
+	// Person / BoxSet 等非影视类型保持旧行为：不开下载器，order 全量。
+	enabledWhitelist := func(list []embyOptInfo, wants []string) []string {
+		on := []string{}
+		for _, want := range wants {
+			if got := embyOptName(list, want); got != "" {
+				on = append(on, got)
 			}
 		}
-		if len(on) == 0 {
-			for _, f := range list {
-				if strings.EqualFold(f.Name, "TheMovieDb") {
-					on = append(on, f.Name)
-				}
-			}
-		}
-		return on, order
+		return on
 	}
 	var types []map[string]any
 	if avail != nil && len(avail.TypeOptions) > 0 {
 		for _, t := range avail.TypeOptions {
-			person := t.Type == "Person"
-			meta, metaOrder := enabledOf(t.MetadataFetchers, person)
-			img, imgOrder := enabledOf(t.ImageFetchers, person)
-			to := map[string]any{"Type": t.Type, "MetadataFetchers": meta, "MetadataFetcherOrder": metaOrder,
-				"ImageFetchers": img, "ImageFetcherOrder": imgOrder}
+			to := map[string]any{"Type": t.Type}
+			if embyTypeSet[t.Type] {
+				metaW, imgW := embyTypeDesired(t.Type)
+				meta := enabledWhitelist(t.MetadataFetchers, metaW)
+				img := enabledWhitelist(t.ImageFetchers, imgW)
+				to["MetadataFetchers"] = meta
+				to["MetadataFetcherOrder"] = embyOrderFetchers(meta, nil, t.MetadataFetchers)
+				to["ImageFetchers"] = img
+				to["ImageFetcherOrder"] = embyOrderFetchers(img, nil, t.ImageFetchers)
+			} else {
+				to["MetadataFetchers"] = []string{}
+				to["MetadataFetcherOrder"] = embyOrderFetchers(nil, nil, t.MetadataFetchers)
+				to["ImageFetchers"] = []string{}
+				to["ImageFetcherOrder"] = embyOrderFetchers(nil, nil, t.ImageFetchers)
+			}
 			if len(t.DefaultImageOptions) > 0 && string(t.DefaultImageOptions) != "null" {
 				to["ImageOptions"] = t.DefaultImageOptions
 			}
@@ -623,11 +625,17 @@ func buildEmbyLibOptionsEx(avail *embyAvailOpts, typ, scrape string, paths []str
 		}
 	} else {
 		for _, t := range embyFallbackTypes[typ] {
-			on := []string{}
-			if off && t != "Person" {
-				on = []string{"TheMovieDb"}
+			meta, img := []string{}, []string{}
+			if embyTypeSet[t] {
+				meta, img = embyTypeDesired(t)
 			}
-			types = append(types, map[string]any{"Type": t, "MetadataFetchers": on, "ImageFetchers": on})
+			types = append(types, map[string]any{
+				"Type":                 t,
+				"MetadataFetchers":     meta,
+				"MetadataFetcherOrder": meta,
+				"ImageFetchers":        img,
+				"ImageFetcherOrder":    img,
+			})
 		}
 	}
 	opts["TypeOptions"] = types

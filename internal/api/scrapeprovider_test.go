@@ -129,11 +129,12 @@ func TestCheckEmbyLib(t *testing.T) {
 	}
 	c := checkEmbyLib(lib)
 	// 2026-11-30：图像获取器不再计入 StationIssues（开着是 Emby 正常工作方式）；
-	// 剩元数据下载器取舍说明 + 人物提示两条
-	if !c.Known || !c.NfoReader || len(c.EmbyIssues) != 0 || len(c.StationIssues) != 2 {
-		t.Fatalf("开着下载器：Emby 刮削没问题、本站刮削提示两条（含人物）：%+v", c)
+	// P5 Link 2.0 delta：TheMovieDb 属本站刮削库白名单，不再提示「重复拉取」——
+	// 只剩人物提示一条
+	if !c.Known || !c.NfoReader || len(c.EmbyIssues) != 0 || len(c.StationIssues) != 1 {
+		t.Fatalf("开着下载器：Emby 刮削没问题、本站刮削只剩人物提示一条：%+v", c)
 	}
-	if !strings.Contains(c.StationIssues[1], "人物启用了 TheMovieDb 元数据下载器") {
+	if !strings.Contains(c.StationIssues[0], "人物启用了 TheMovieDb 元数据下载器") {
 		t.Fatalf("人物下载器的提示不对：%v", c.StationIssues)
 	}
 	// 人物的下载器不混进片目的下载器列表

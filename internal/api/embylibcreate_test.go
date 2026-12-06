@@ -149,8 +149,11 @@ func TestBuildEmbyLibOptions(t *testing.T) {
 	if d := st["DisabledLocalMetadataReaders"].([]string); len(d) != 1 || d[0] != "Other" {
 		t.Fatalf("Nfo 读取器要开：%v", d)
 	}
-	if m := typeOpt(st, "Movie"); len(m["MetadataFetchers"].([]string)) != 0 || len(m["ImageFetchers"].([]string)) != 0 {
-		t.Fatalf("本站刮的库不开下载器：%v", m)
+	// P5 修复：本站刮的库也要开白名单 fetcher（avail 里没有 VICETK NFO / VICETK Images，
+	// 所以只落下 TheMovieDb；完整白名单见 TestBuildEmbyLibOptionsVicetkFetchers）
+	if m := typeOpt(st, "Movie"); strings.Join(m["MetadataFetchers"].([]string), ",") != "TheMovieDb" ||
+		strings.Join(m["ImageFetchers"].([]string), ",") != "TheMovieDb" {
+		t.Fatalf("本站刮的库要开白名单 fetcher（缺插件时只剩 TheMovieDb）：%v", m)
 	}
 	off := buildEmbyLibOptions(testAvail(), embyLibMovies, embyScrapeOff, []string{"/mnt/a"}, embyLibOptsReq{Realtime: true, SaveNfo: true})
 	if m := typeOpt(off, "Movie"); strings.Join(m["MetadataFetchers"].([]string), ",") != "TheMovieDb" || m["ImageOptions"] == nil {
@@ -165,6 +168,53 @@ func TestBuildEmbyLibOptions(t *testing.T) {
 	fb := buildEmbyLibOptions(nil, embyLibTV, embyScrapeStation, []string{"/mnt/a"}, embyLibOptsReq{})
 	if typeOpt(fb, "Series") == nil || typeOpt(fb, "Episode") == nil {
 		t.Fatalf("读不到可选项时按内置类型填：%v", fb["TypeOptions"])
+	}
+}
+
+// testAvailWithVicetk 装了 Emby.Plugin.Link 的真机口径：fetcher 清单里含 VICETK NFO / VICETK Images
+func testAvailWithVicetk() *embyAvailOpts {
+	var a embyAvailOpts
+	_ = json.Unmarshal([]byte(`{
+	  "MetadataSavers":[{"Name":"VICETK NFO"},{"Name":"Nfo"}],
+	  "TypeOptions":[
+	    {"Type":"Movie","MetadataFetchers":[{"Name":"VICETK NFO"},{"Name":"TheMovieDb","DefaultEnabled":true},{"Name":"TheTVDB","DefaultEnabled":true}],
+	     "ImageFetchers":[{"Name":"VICETK Images"},{"Name":"TheMovieDb","DefaultEnabled":true},{"Name":"Image Capture","DefaultEnabled":true}],
+	     "DefaultImageOptions":[{"Type":"Backdrop","Limit":1}]},
+	    {"Type":"Person","MetadataFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}],"ImageFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}]}
+	  ],
+	  "DefaultLibraryOptions":{}
+	}`), &a)
+	return &a
+}
+
+// 真机缺陷1根因：本站刮的库 TypeOptions.MetadataFetchers/ImageFetchers 必须落上白名单
+// ['VICETK NFO','TheMovieDb'] / ['VICETK Images','TheMovieDb']，不能写空
+func TestBuildEmbyLibOptionsVicetkFetchers(t *testing.T) {
+	st := buildEmbyLibOptions(testAvailWithVicetk(), embyLibMovies, embyScrapeStation, []string{"/mnt/a"}, embyLibOptsReq{})
+	m := typeOpt(st, "Movie")
+	if got := strings.Join(m["MetadataFetchers"].([]string), ","); got != "VICETK NFO,TheMovieDb" {
+		t.Fatalf("元数据下载器白名单要落上 VICETK NFO,TheMovieDb，实际 %q", got)
+	}
+	if got := strings.Join(m["ImageFetchers"].([]string), ","); got != "VICETK Images,TheMovieDb" {
+		t.Fatalf("图像获取器白名单要落上 VICETK Images,TheMovieDb，实际 %q", got)
+	}
+	// order：白名单启用项在前，其余补在尾部（不含 Image Capture 之外的默认开启项干扰）
+	mo := strings.Join(m["MetadataFetcherOrder"].([]string), ",")
+	if !strings.HasPrefix(mo, "VICETK NFO,TheMovieDb") {
+		t.Fatalf("元数据下载器顺序要以白名单开头：%q", mo)
+	}
+	io2 := strings.Join(m["ImageFetcherOrder"].([]string), ",")
+	if !strings.HasPrefix(io2, "VICETK Images,TheMovieDb") {
+		t.Fatalf("图像获取器顺序要以白名单开头：%q", io2)
+	}
+	// Person 类型保持不开下载器
+	if p := typeOpt(st, "Person"); len(p["MetadataFetchers"].([]string)) != 0 {
+		t.Fatalf("人物不开 TMDB：%v", p)
+	}
+	// 交给 Emby 刮的库也读 VICETK NFO（本地 NFO 优先），同样落白名单
+	off := buildEmbyLibOptions(testAvailWithVicetk(), embyLibMovies, embyScrapeOff, []string{"/mnt/a"}, embyLibOptsReq{})
+	if got := strings.Join(typeOpt(off, "Movie")["MetadataFetchers"].([]string), ","); got != "VICETK NFO,TheMovieDb" {
+		t.Fatalf("交给 Emby 刮的库也要落白名单，实际 %q", got)
 	}
 }
 
