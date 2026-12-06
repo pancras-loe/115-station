@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -44,17 +45,22 @@ var coverSmileyBytes []byte
 //go:embed assets/zcoolxiaowei-regular.ttf
 var coverXiaoWeiBytes []byte
 
+//go:embed assets/wdch.ttf
+var coverWDBytes []byte
+
 type coverFont uint8
 
 const (
 	coverWenKai coverFont = iota
 	coverSmiley
 	coverXiaoWei
+	// coverWD ETK 数字角标字体（WDCH 黑体，zh_font.ttf）——徽章/缎带数字专用
+	coverWD
 )
 
 var (
-	coverFontOnce [3]sync.Once
-	coverFontObj  [3]*opentype.Font
+	coverFontOnce [4]sync.Once
+	coverFontObj  [4]*opentype.Font
 	coverRunMu    sync.Mutex
 	coverLastRun  string
 )
@@ -75,6 +81,14 @@ type coverGenCfg struct {
 	ColorRatio  float64 `json:"color_ratio"`
 	UsePrimary  bool    `json:"use_primary"`
 	Advanced    string  `json:"advanced,omitempty"`
+	// VICETK（2026-11-26，ETK 媒体库封面并入）：数字角标 + 勾选忽略库
+	ShowCount   bool     `json:"show_item_count"`
+	BadgeStyle  string   `json:"badge_style"`       // badge 徽章 / ribbon 缎带
+	BadgeSize   float64  `json:"badge_size_ratio"`  // 0.08–0.20
+	ExcludeLibs []string `json:"exclude_libraries"` // 勾选的忽略媒体库
+	// VICETK：上传字体文件名（空 = 默认内嵌字体）
+	TitleFont string `json:"title_font"` // 分类名称（标题）字体
+	BadgeFont string `json:"badge_font"` // 角标数字字体
 }
 
 func defaultCoverGenCfg() coverGenCfg {
@@ -85,9 +99,10 @@ func normalizeCoverGenCfg(c coverGenCfg) coverGenCfg {
 	if c.Cron == "" {
 		c.Cron = "0 0 * * *"
 	}
-	if !map[string]bool{"editorial_a": true, "editorial_b": true, "editorial_c": true, "editorial_d": true, "editorial_e": true, "editorial_f": true, "editorial_g": true, "editorial_h": true, "editorial_i": true}[c.Style] {
+	if !map[string]bool{"editorial_a": true, "editorial_b": true, "editorial_c": true, "editorial_d": true, "editorial_e": true, "editorial_f": true, "editorial_g": true, "editorial_h": true, "editorial_i": true, "vicetk_kaleido": true}[c.Style] {
 		c.Style = "editorial_c"
 	}
+	vicetkNormalizeCountCfg(&c) // VICETK: 数字角标 / 忽略库字段规整（老配置迁移）
 	if !map[string]bool{"added": true, "release": true, "title": true, "rating": true}[c.Strategy] {
 		c.Strategy = "added"
 	}
@@ -129,6 +144,12 @@ type coverLib struct {
 	Name, ItemID string
 	Items        []model.MediaLibrary
 	PosterIDs    []string
+	// ItemCount 库内条目总数（角标「显示媒体数量」用；Emby 库取 TotalRecordCount，
+	// 本地台账库取 len(Items)）
+	ItemCount int
+	// Locations 媒体库对应的磁盘路径（Emby 库），用来判断「本轮变动落在哪个库」
+	Locations      []string
+	CollectionType string // movies / tvshows / boxsets …
 }
 
 func coverLines(s string) map[string]bool {
@@ -142,7 +163,17 @@ func coverLines(s string) map[string]bool {
 }
 
 func coverAllowed(name string, cfg coverGenCfg) bool {
-	include, exclude := coverLines(cfg.Include), coverLines(cfg.Blacklist)
+	include := coverLines(cfg.Include)
+	// VICETK: 勾选的忽略库（ETK exclude_libraries）优先；Blacklist 多行文本兼容保留
+	exclude := map[string]bool{}
+	for _, v := range cfg.ExcludeLibs {
+		if v = strings.TrimSpace(v); v != "" {
+			exclude[v] = true
+		}
+	}
+	for v := range coverLines(cfg.Blacklist) {
+		exclude[v] = true
+	}
 	return !exclude[name] && (len(include) == 0 || include[name])
 }
 
@@ -181,7 +212,10 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("获取 Emby 媒体库失败：HTTP %d", resp.StatusCode)
 	}
-	var folders []struct{ Name, ItemID, CollectionType string }
+	var folders []struct {
+		Name, ItemID, CollectionType string
+		Locations                    []string
+	}
 	if json.NewDecoder(resp.Body).Decode(&folders) != nil {
 		return nil, fmt.Errorf("Emby 媒体库响应无法解析")
 	}
@@ -205,7 +239,8 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 			return nil, fmt.Errorf("获取媒体库《%s》项目失败", f.Name)
 		}
 		var payload struct {
-			Items []struct {
+			TotalRecordCount int `json:"TotalRecordCount"`
+			Items            []struct {
 				ID string `json:"Id"`
 			} `json:"Items"`
 		}
@@ -214,11 +249,20 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 		if r.StatusCode != http.StatusOK || decodeErr != nil {
 			return nil, fmt.Errorf("获取媒体库《%s》项目失败：HTTP %d", f.Name, r.StatusCode)
 		}
-		lib := coverLib{Name: f.Name, ItemID: f.ItemID}
+		lib := coverLib{
+			Name: f.Name, ItemID: f.ItemID, ItemCount: payload.TotalRecordCount,
+			Locations: f.Locations, CollectionType: f.CollectionType,
+		}
 		for _, item := range payload.Items {
 			if item.ID != "" {
 				lib.PosterIDs = append(lib.PosterIDs, item.ID)
 			}
+		}
+		// 空库兜底：库内无条目（如合集库常只有库封面、没有 BoxSet 条目）时，
+		// 用库本身的封面图（Primary）兜底。coverPosters 对幻彩叠影取 backdrop
+		// 失败会回退 primary（即库封面）；普通样式直接取库封面。
+		if len(lib.PosterIDs) == 0 {
+			lib.PosterIDs = append(lib.PosterIDs, f.ItemID)
 		}
 		libs = append(libs, lib)
 	}
@@ -236,6 +280,22 @@ func (h *Handler) coverEmbyPoster(id string) image.Image {
 		return nil
 	}
 	im, _, _ := image.Decode(io.LimitReader(r.Body, 12<<20))
+	return im
+}
+
+// coverEmbyBackdrop 取 Emby 条目的背景图（Backdrop，横版壁纸）。
+// 幻彩叠影（ETK 单图1）原版用 backdrop 而非海报（single_use_primary 默认 false）。
+func (h *Handler) coverEmbyBackdrop(id string) image.Image {
+	base, key, _ := h.embyServerInfo()
+	r, err := embyRequest(http.MethodGet, base, key, "/Items/"+url.PathEscape(id)+"/Images/Backdrop/0", url.Values{"MaxWidth": {"1920"}}, nil)
+	if err != nil {
+		return nil
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		return nil
+	}
+	im, _, _ := image.Decode(io.LimitReader(r.Body, 16<<20))
 	return im
 }
 
@@ -331,7 +391,76 @@ func coverCrop(dst draw.Image, src image.Image, rect image.Rectangle) {
 	draw.Draw(dst, rect, scaled, image.Pt(max(0, (dw-rect.Dx())/2), max(0, (dh-rect.Dy())/2)), draw.Src)
 }
 
+// ---- 上传字体（VICETK：分类名称/角标数字可指定上传的字体文件）----
+
+var (
+	coverCustomTitleFont string
+	coverCustomBadgeFont string
+	coverFileFontMu      sync.Mutex
+	coverFileFontCache   = map[string]*opentype.Font{}
+)
+
+// coverFontDir 上传字体目录（dataDir/fonts）。
+func coverFontDir() string {
+	if notifyConfigSource != nil {
+		return filepath.Join(notifyConfigSource.DataDir, "fonts")
+	}
+	return ""
+}
+
+// coverSetCustomFonts 按配置设置上传字体路径（文件名 → 绝对路径，文件不存在则回落默认）。
+func coverSetCustomFonts(cfg coverGenCfg) {
+	dir := coverFontDir()
+	coverCustomTitleFont = ""
+	coverCustomBadgeFont = ""
+	if cfg.TitleFont != "" && dir != "" {
+		p := filepath.Join(dir, filepath.Base(cfg.TitleFont))
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			coverCustomTitleFont = p
+		}
+	}
+	if cfg.BadgeFont != "" && dir != "" {
+		p := filepath.Join(dir, filepath.Base(cfg.BadgeFont))
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			coverCustomBadgeFont = p
+		}
+	}
+}
+
+// coverFaceFromFile 从字体文件加载 face（按路径缓存解析结果）。
+func coverFaceFromFile(path string, size float64) font.Face {
+	coverFileFontMu.Lock()
+	obj := coverFileFontCache[path]
+	if obj == nil {
+		if data, err := os.ReadFile(path); err == nil {
+			obj, _ = opentype.Parse(data)
+		}
+		coverFileFontCache[path] = obj
+	}
+	coverFileFontMu.Unlock()
+	if obj == nil {
+		return nil
+	}
+	face, _ := opentype.NewFace(obj, &opentype.FaceOptions{Size: size, DPI: 72})
+	return face
+}
+
 func coverFaceFor(size float64, family coverFont) font.Face {
+	// 上传字体优先：标题（coverWenKai）/角标（coverWD）可指定用户上传的字体文件
+	switch family {
+	case coverWenKai:
+		if coverCustomTitleFont != "" {
+			if f := coverFaceFromFile(coverCustomTitleFont, size); f != nil {
+				return f
+			}
+		}
+	case coverWD:
+		if coverCustomBadgeFont != "" {
+			if f := coverFaceFromFile(coverCustomBadgeFont, size); f != nil {
+				return f
+			}
+		}
+	}
 	coverFontOnce[family].Do(func() {
 		var data []byte
 		switch family {
@@ -341,6 +470,8 @@ func coverFaceFor(size float64, family coverFont) font.Face {
 			data = coverSmileyBytes
 		case coverXiaoWei:
 			data = coverXiaoWeiBytes
+		case coverWD:
+			data = coverWDBytes
 		}
 		coverFontObj[family], _ = opentype.Parse(data)
 	})
@@ -849,9 +980,9 @@ func coverBackground(cfg coverGenCfg, name string, posters []image.Image) color.
 	return color.RGBA{uint8(float64(base.R)*r + 20*(1-r)), uint8(float64(base.G)*r + 25*(1-r)), uint8(float64(base.B)*r + 32*(1-r)), 255}
 }
 
-func coverRender(cfg coverGenCfg, name string, posters []image.Image) ([]byte, error) {
+func coverRender(cfg coverGenCfg, name string, posters []image.Image, itemCount int) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, coverCompose(cfg, name, posters)); err != nil {
+	if err := png.Encode(&buf, coverCompose(cfg, name, posters, itemCount)); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -859,7 +990,8 @@ func coverRender(cfg coverGenCfg, name string, posters []image.Image) ([]byte, e
 
 // 半透明色一律用 color.NRGBA：color.RGBA 是预乘 alpha，写成 {255,255,255,205}
 // 这种「白色 80%」是非法值，合成出来文字带彩边、叠色发黑、沉浸背景的遮罩把海报整个盖死。
-func coverCompose(cfg coverGenCfg, name string, posters []image.Image) *image.RGBA {
+func coverCompose(cfg coverGenCfg, name string, posters []image.Image, coverItemCount int) *image.RGBA {
+	coverSetCustomFonts(cfg) // 上传字体（标题/角标）按配置生效
 	w, h := coverResolution(cfg.Resolution)
 	zh, en := coverTitle(name, cfg.Titles)
 	bg := coverBackground(cfg, name, posters)
@@ -870,6 +1002,8 @@ func coverCompose(cfg coverGenCfg, name string, posters []image.Image) *image.RG
 		coverDesignA(img, zh, en, posters, bg)
 	case "editorial_b":
 		coverDesignB(img, zh, en, posters)
+	case "vicetk_kaleido": // VICETK: 幻彩叠影（ETK 单图1）
+		coverDesignKaleidoETK(img, zh, en, posters)
 	case "editorial_d":
 		coverDesignD(img, zh, en, posters)
 	case "editorial_e":
@@ -885,13 +1019,18 @@ func coverCompose(cfg coverGenCfg, name string, posters []image.Image) *image.RG
 	default:
 		coverDesignC(img, zh, en, posters, cfg.Blur)
 	}
+	// VICETK: 数字角标（ETK show_item_count）——开开关才画，底色取封面主色
+	if cfg.ShowCount && coverItemCount >= 0 {
+		base, has := vicetkCoverBase(img, posters)
+		vicetkDrawCount(img, coverItemCount, cfg.BadgeStyle, cfg.BadgeSize, base, has)
+	}
 	return img
 }
 
 func (h *Handler) coverRenderWith(style, name string, posters []image.Image) ([]byte, error) {
 	cfg := defaultCoverGenCfg()
 	cfg.Style = style
-	return coverRender(normalizeCoverGenCfg(cfg), name, posters)
+	return coverRender(normalizeCoverGenCfg(cfg), name, posters, -1)
 }
 
 func coverOutDir(dataDir string) string { return filepath.Join(dataDir, "library-covers") }
@@ -918,6 +1057,9 @@ func (h *Handler) coverPushEmby(name, itemID string, data []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "image/png")
+	// 与 embypeople.go 的裸 NewRequest 同理：这是写 Emby 图片的路径，
+	// 不带本站 UA 会被 Link 插件当成「用户手动编辑」
+	req.Header.Set("User-Agent", uaVicetkLink())
 	embyAuthHeader(req, key)
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
@@ -942,11 +1084,22 @@ func (h *Handler) coverLibraries(cfg coverGenCfg) ([]coverLib, error) {
 
 func (h *Handler) coverPosters(cfg coverGenCfg, lib coverLib) []image.Image {
 	imgs := []image.Image{}
+	// 幻彩叠影（ETK 单图1）原版用背景图（Backdrop）而非海报——卡片是背景图中心裁方
+	useBackdrop := cfg.Style == "vicetk_kaleido"
 	for _, id := range lib.PosterIDs {
 		if len(imgs) >= cfg.PosterCount {
 			break
 		}
-		if im := h.coverEmbyPoster(id); im != nil {
+		var im image.Image
+		if useBackdrop {
+			im = h.coverEmbyBackdrop(id)
+			if im == nil {
+				im = h.coverEmbyPoster(id) // 无背景图时退回海报
+			}
+		} else {
+			im = h.coverEmbyPoster(id)
+		}
+		if im != nil {
 			imgs = append(imgs, im)
 		}
 	}
@@ -962,6 +1115,72 @@ func (h *Handler) coverPosters(cfg coverGenCfg, lib coverLib) []image.Image {
 }
 
 func (h *Handler) runCoverGen() (int, []string, []string, error) {
+	return h.runCoverGenScoped(nil)
+}
+
+// locationsTouched 本轮变动的路径是否落在这些库根之下（路径或库根互为前缀都算：
+// 变动可能是库里某个深目录，也可能整库目录就是变动点）。
+// 库根为空（合集这类不按目录挂的库）由调用方单独放行
+func locationsTouched(locations, changed []string) bool {
+	for _, loc := range locations {
+		loc = strings.TrimRight(strings.ReplaceAll(loc, "\\", "/"), "/")
+		if loc == "" {
+			continue
+		}
+		for _, p := range changed {
+			p = strings.TrimRight(strings.ReplaceAll(p, "\\", "/"), "/")
+			if p == "" {
+				continue
+			}
+			if p == loc || strings.HasPrefix(p, loc+"/") || strings.HasPrefix(loc, p+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// coverLibTouched 本轮变动的路径是否落在该库下（Emby 库里一个 location 就是库根）。
+// 合集的 Locations 是空的——它不是按目录挂的，由调用方单独放行
+func coverLibTouched(lib coverLib, changed []string) bool {
+	return locationsTouched(lib.Locations, changed)
+}
+
+// filterCoverLibs 按「本轮变动路径」收窄要刷新的媒体库。
+//
+// 用户口径（2026-12-05）：增量模式下媒体库海报只推送与增量匹配的媒体库与合集，
+// 没变动的库整张重画一遍既慢又没意义（六个库各取 8 张图 + 渲染 + 推 Emby）。
+// changed 为空 = 手动/定时全量，全部照画。
+// 合集库（boxsets）没有 Locations，但任何一部片增删都会改变合集内容，
+// 所以本轮只要有命中库就一并刷新它。
+func filterCoverLibs(libs []coverLib, changed []string) (picked []coverLib, touchedBoxsets bool) {
+	if len(changed) == 0 {
+		return libs, false
+	}
+	for _, lib := range libs {
+		if coverLibTouched(lib, changed) {
+			picked = append(picked, lib)
+			continue
+		}
+		if lib.CollectionType == "boxsets" {
+			touchedBoxsets = true
+			picked = append(picked, lib)
+		}
+	}
+	return picked, touchedBoxsets
+}
+
+// coverLibNames 「电影、中文电视剧」这样的库名列表（日志/摘要用）
+func coverLibNames(libs []coverLib) string {
+	names := make([]string, 0, len(libs))
+	for _, lib := range libs {
+		names = append(names, lib.Name)
+	}
+	return strings.Join(names, "、")
+}
+
+// runCoverGenScoped 生成媒体库海报。changed 非空 = 只处理这些变动路径命中的库（+合集）
+func (h *Handler) runCoverGenScoped(changed []string) (int, []string, []string, error) {
 	if !coverRunMu.TryLock() {
 		return 0, nil, nil, fmt.Errorf("媒体库海报正在生成，请稍候")
 	}
@@ -974,6 +1193,18 @@ func (h *Handler) runCoverGen() (int, []string, []string, error) {
 	if len(libs) == 0 {
 		return 0, nil, nil, fmt.Errorf("没有可用媒体库，请检查包含/排除设置与 Emby 配置")
 	}
+	if len(changed) > 0 {
+		picked, _ := filterCoverLibs(libs, changed)
+		if len(picked) == 0 {
+			// 有变动却一个库都对不上：多半是「Emby 路径映射」没配（本站写的是容器内
+			// /media/ESrtm/…，Emby 看到的是 /mnt/share1/ESrtm/…）。此时收窄等于「不刷」，
+			// 比全刷更糟 —— Emby 里根本看不到新片，所以回退全量并把原因写清楚
+			log.Printf("[媒体库海报] ⚠ 本轮变动路径不在任何媒体库内，回退为全量重绘（检查「Emby 路径映射」）")
+		} else {
+			log.Printf("[媒体库海报] ○ 增量范围：%d/%d 个媒体库（%s）", len(picked), len(libs), coverLibNames(picked))
+			libs = picked
+		}
+	}
 	outDir := coverOutDir(h.Config.DataDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return 0, nil, nil, fmt.Errorf("创建海报目录失败：%w", err)
@@ -985,7 +1216,11 @@ func (h *Handler) runCoverGen() (int, []string, []string, error) {
 			skipped = append(skipped, lib.Name+"：没有可用海报")
 			continue
 		}
-		data, err := coverRender(cfg, lib.Name, imgs)
+		count := lib.ItemCount
+		if count <= 0 {
+			count = len(lib.Items)
+		}
+		data, err := coverRender(cfg, lib.Name, imgs, count)
 		if err != nil {
 			skipped = append(skipped, lib.Name+"：渲染失败")
 			continue
@@ -1093,6 +1328,57 @@ func (h *Handler) CoverGenList(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"data": out})
 }
+
+// CoverGenUploadFont 上传字体文件（.ttf/.otf）到 dataDir/fonts，供标题/角标数字使用。
+func (h *Handler) CoverGenUploadFont(c *gin.Context) {
+	file, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择字体文件"})
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	if ext != ".ttf" && ext != ".otf" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "仅支持 .ttf / .otf 字体文件"})
+		return
+	}
+	dir := filepath.Join(h.Config.DataDir, "fonts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建字体目录失败"})
+		return
+	}
+	name := filepath.Base(file.Filename) // 防路径穿越
+	dst := filepath.Join(dir, name)
+	if err := c.SaveUploadedFile(file, dst); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存字体失败"})
+		return
+	}
+	coverFileFontMu.Lock()
+	delete(coverFileFontCache, dst) // 换字体后重载
+	coverFileFontMu.Unlock()
+	c.JSON(http.StatusOK, gin.H{"name": name})
+}
+
+// CoverGenListFonts 列出已上传的字体文件。
+func (h *Handler) CoverGenListFonts(c *gin.Context) {
+	dir := filepath.Join(h.Config.DataDir, "fonts")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"fonts": []string{}})
+		return
+	}
+	fonts := []string{}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext == ".ttf" || ext == ".otf" {
+			fonts = append(fonts, e.Name())
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"fonts": fonts})
+}
+
 func (h *Handler) CoverGenClean(c *gin.Context) {
 	dir := filepath.Clean(coverOutDir(h.Config.DataDir))
 	entries, err := os.ReadDir(dir)
@@ -1133,7 +1419,7 @@ func (h *Handler) CoverGenPreview(c *gin.Context) {
 //   - 「用真实海报预览」取某个库的真实海报，按弹窗里尚未保存的配置渲染。
 // 两者都用 JPEG 且锁 480p/720p：预览是给眼睛看构图和配色的，没必要传几 MB 的 1080p PNG。
 
-var coverSampleStyles = []string{"editorial_a", "editorial_b", "editorial_c", "editorial_d", "editorial_e", "editorial_f", "editorial_g", "editorial_h", "editorial_i"}
+var coverSampleStyles = []string{"editorial_a", "vicetk_kaleido", "editorial_b", "editorial_c", "editorial_d", "editorial_e", "editorial_f", "editorial_g", "editorial_h", "editorial_i"}
 
 // coverDemoPosters 合成占位海报：竖向双色渐变 + 下方一条浅色「标题带」，
 // 颜色取自 coverPalette，保证几种样式里海报之间能分得开。
@@ -1180,10 +1466,16 @@ var (
 	coverPosterCache = map[string]coverPosterEntry{}
 )
 
+// coverSampleCache 示意海报缩略图缓存（含幻彩叠影的 Python 渲染，打开页面最慢的一项）。
+// key = 库名 + 除 Style 外的配置序列化；演示图固定、分辨率固定 480p，命中即秒回。
+var coverSampleCache sync.Map // string → map[string]string
+
 const coverPosterTTL = 5 * time.Minute
 
 func (h *Handler) coverPreviewPosters(cfg coverGenCfg, lib coverLib) []image.Image {
-	key := fmt.Sprintf("%s|%s|%d", lib.Name, cfg.Strategy, cfg.PosterCount)
+	// key 必须含 Style：幻彩叠影取背景图（Backdrop），其他样式取海报（Primary），
+	// 缓存不区分 Style 会导致幻彩叠影命中海报缓存（此前「还是海报」的根因）
+	key := fmt.Sprintf("%s|%s|%d|%s", lib.Name, cfg.Strategy, cfg.PosterCount, cfg.Style)
 	coverPosterMu.Lock()
 	for k, e := range coverPosterCache {
 		if time.Since(e.at) > coverPosterTTL {
@@ -1202,6 +1494,32 @@ func (h *Handler) coverPreviewPosters(cfg coverGenCfg, lib coverLib) []image.Ima
 		coverPosterMu.Unlock()
 	}
 	return imgs
+}
+
+// coverDemoBackdrops 合成占位背景图（横版 16:9，模拟 Emby Backdrop）。
+// 幻彩叠影（ETK 单图1）卡片是背景图中心裁方，示意海报要用横版图才符合真实效果。
+func coverDemoBackdrops(n int) []image.Image {
+	out := make([]image.Image, 0, n)
+	for i := 0; i < n; i++ {
+		top := coverPalette[i%len(coverPalette)]
+		bot := coverPalette[(i+2)%len(coverPalette)]
+		img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+		for y := 0; y < 180; y++ {
+			for x := 0; x < 320; x++ {
+				// 对角线渐变，模拟背景图的明暗层次
+				t := float64(x+y) / 499
+				c := color.RGBA{
+					uint8(float64(top.R)*(1-t) + float64(bot.R)*t*.7),
+					uint8(float64(top.G)*(1-t) + float64(bot.G)*t*.7),
+					uint8(float64(top.B)*(1-t) + float64(bot.B)*t*.7),
+					255,
+				}
+				img.SetRGBA(x, y, c)
+			}
+		}
+		out = append(out, img)
+	}
+	return out
 }
 
 // CoverGenSample 渲染预览。body 是弹窗里当前（可能未保存）的配置：
@@ -1225,17 +1543,32 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 		if name == "" {
 			name = "电影"
 		}
+		// 缓存 key：库名 + 配置（Style 排除，缩略图渲染全部样式与当前选中无关）
+		keyCfg := cfg
+		keyCfg.Style = ""
+		kb, _ := json.Marshal(keyCfg)
+		cacheKey := name + "|" + string(kb)
+		if v, ok := coverSampleCache.Load(cacheKey); ok {
+			c.JSON(http.StatusOK, gin.H{"samples": v})
+			return
+		}
 		posters := coverDemoPosters(6)
 		samples := gin.H{}
 		for _, style := range coverSampleStyles {
 			cfg.Style = style
-			u, err := coverJPEGDataURL(coverCompose(cfg, name, posters))
+			// 幻彩叠影用横版占位背景图（ETK 单图1 卡片是背景图中心裁方）
+			p := posters
+			if style == "vicetk_kaleido" {
+				p = coverDemoBackdrops(6)
+			}
+			u, err := coverJPEGDataURL(coverCompose(cfg, name, p, -1))
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "渲染失败"})
 				return
 			}
 			samples[style] = u
 		}
+		coverSampleCache.Store(cacheKey, samples)
 		c.JSON(http.StatusOK, gin.H{"samples": samples})
 		return
 	}
@@ -1245,19 +1578,31 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if len(libs) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "没有可用媒体库，请检查包含/排除设置与 Emby 配置"})
-		return
-	}
 	names := make([]string, 0, len(libs))
-	lib := libs[0]
-	for _, l := range libs {
-		names = append(names, l.Name)
-		if l.Name == req.Library {
-			lib = l
+	// VICETK：请求了特定库先取它；取不到海报的库（空库/纯文件夹库如「电视节目」）
+	// 跳过顺延到下一个有海报的——不然一个空库把整个预览打挂，「忽略的媒体库」
+	// 勾选框也拿不到列表。全都没有才报错（库名照样回，前端勾选框要它）。
+	var lib *coverLib
+	for i := range libs {
+		names = append(names, libs[i].Name)
+		if lib == nil && (req.Library == "" || libs[i].Name == req.Library) &&
+			len(h.coverPreviewPosters(cfg, libs[i])) > 0 {
+			lib = &libs[i]
 		}
 	}
-	imgs := h.coverPreviewPosters(cfg, lib)
+	if lib == nil {
+		for i := range libs {
+			if len(h.coverPreviewPosters(cfg, libs[i])) > 0 {
+				lib = &libs[i]
+				break
+			}
+		}
+	}
+	if lib == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "所有媒体库都没有可用海报（空库或条目无海报）", "libraries": names})
+		return
+	}
+	imgs := h.coverPreviewPosters(cfg, *lib)
 	if len(imgs) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "媒体库《" + lib.Name + "》没有可用海报", "libraries": names})
 		return
@@ -1265,7 +1610,8 @@ func (h *Handler) CoverGenSample(c *gin.Context) {
 	if cfg.Resolution == "1080p" {
 		cfg.Resolution = "720p"
 	}
-	u, err := coverJPEGDataURL(coverCompose(cfg, lib.Name, imgs))
+	// 实时预览也画角标（此前 -1 不画，用户看不到数字角标效果）
+	u, err := coverJPEGDataURL(coverCompose(cfg, lib.Name, imgs, lib.ItemCount))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "渲染失败"})
 		return

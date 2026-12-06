@@ -1,0 +1,53 @@
+# =====================================================================
+# VICETK 部署 compose 模板 —— 多 Strm 库 / 本地媒体库 / 挂载库路径映射
+# =====================================================================
+# 用法：复制为 docker-compose.vicetk.yml，按注释改好宿主机路径与账号，
+#       docker compose up -d
+#
+# 路径约定（与 Emby / Link 插件三端一致）：
+#   strm 库 / 本地媒体库：宿主机路径 ↔ /media/<库名>（strm 落盘或 direct 读）
+#   挂载库（双库模式）：CD2/rclone 挂载根 ↔ /mnt/cloudnas/<库名>:ro（探测源）
+#   挂载根在 VICETK「媒体库 → 编辑 → 同步模式=网盘+挂载双库」里对应填写
+#   （如 MountRoot=/mnt/cloudnas/115open/ESrtm）
+
+services:
+  vicetk:
+    # 预构建镜像（或 build: . 自己构建）
+    image: 115-station-vicetk:latest
+    container_name: vicetk
+    restart: unless-stopped
+    stop_grace_period: 20s   # SIGTERM 后需要几秒收尾，别直接杀
+    ports:
+      - "6060:6060"   # 管理后台
+      - "6086:6086"   # 302 直链代理（含 /emby 反代）
+    volumes:
+      # ---- 基础目录（必配）----
+      - ./config:/config
+      - ./data:/data
+      - ./logs:/logs
+      - ./media:/media          # 媒体根（MEDIA_ROOT）：各库 strm 落盘在 /media/<库名>
+
+      # ---- Strm 库 / 本地媒体库（按库逐个加一行，改冒号左侧宿主机路径）----
+      # 库「电影」：strm 落盘
+      - /opt/115-station/media/电影:/media/电影              # [strm] 电影
+      # 库「中文电视剧」：strm 落盘
+      - /opt/115-station/media/中文电视剧:/media/中文电视剧   # [strm] 中文电视剧
+      # 本地媒体库示例：视频文件就在宿主机/内网存储，direct 读
+      # - /mnt/nas/电影原盘:/media/电影原盘                   # [本地] 电影原盘
+
+      # ---- 挂载库（双库模式探测源；CD2/rclone 已把网盘挂到宿主机）----
+      # 库「电影」开了双库模式：挂载根下同名目录，只读，媒体信息快速探测用
+      - /mnt/cloudnas/115open/ESrtm/电影:/mnt/cloudnas/115open/ESrtm/电影:ro        # [挂载] 电影
+      - /mnt/cloudnas/115open/ESrtm/中文电视剧:/mnt/cloudnas/115open/ESrtm/中文电视剧:ro   # [挂载] 中文电视剧
+      # 或者整根一起挂（多库共用，少写几行）：
+      # - /mnt/cloudnas:/mnt/cloudnas:ro
+
+    environment:
+      - TZ=Asia/Shanghai
+      - MEDIA_ROOT=/media       # 媒体根（容器内固定约定，勿改）
+      - AUTH_USER=admin
+      - AUTH_PASSWORD=change-me  # ★ 改成强密码
+      # 容器内拉 TMDB/AI 需要代理时取消注释：
+      # - HTTP_PROXY=http://192.168.1.1:7893
+      # - HTTPS_PROXY=http://192.168.1.1:7893
+      # - NO_PROXY=localhost,127.0.0.1

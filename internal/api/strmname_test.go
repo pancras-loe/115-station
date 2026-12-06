@@ -52,7 +52,7 @@ func TestApplySyncResultsSameStemInBatch(t *testing.T) {
 		{Fid: "a", Name: "X.mkv", Path: "库/片", PickCode: "pa"},
 		{Fid: "b", Name: "X.mp4", Path: "库/片", PickCode: "pb"},
 	}
-	applySyncResults(model.DB, nil, vs, nil, root, "http://x", "pick_code", false, false, "")
+	applySyncResults(model.DB, nil, vs, nil, root, "http://x", "pick_code", false, false, "", tombstoneSet{})
 	for fid, want := range map[string]string{"a": "库/片/X.strm", "b": "库/片/X.mp4.strm"} {
 		var sf model.SyncedFile
 		if err := model.DB.Where("file_id = ?", fid).First(&sf).Error; err != nil || sf.RelPath != want {

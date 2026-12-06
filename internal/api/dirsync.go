@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -275,70 +274,39 @@ func (h *Handler) applyDirSync(ops *pan115Ops, localRoot, libLocal, prefix strin
 	}
 
 	// 2. 照常落盘：已经搬到位的内容一致，算「已存在」
+	//
+	// 这里**不**按删除墓碑跳过：手动点「同步 STRM」就是明确要这个目录的东西在，
+	// 之前的删除意图到此为止，顺手把这块的墓碑清掉（否则下一次全量同步又给它跳过）
 	domain, format, keepExt, skipExist := h.getStrmConfig()
-	r.st = applySyncResults(h.DB, ops, videos, assets, localRoot, domain, format, keepExt, skipExist, "")
+	if n := clearTombstonesUnder(h.DB, prefix); n > 0 {
+		log.Printf("[同步] ○ 手动同步「%s」：顺带清掉 %d 条删除记录（这块之前删过）", prefix, n)
+	}
+	r.st = applySyncResults(h.DB, ops, videos, assets, localRoot, domain, format, keepExt, skipExist, "", tombstoneSet{})
 
-	// 3. 还在旧位置的单个文件：新位置写好了（台账已换成新路径），旧的删掉
+	// 3. 还在旧位置的单个文件：新位置写好了（台账已换成新路径），旧的删掉。
+	// 「移动 / 改名 = 删除旧 > 新增新」里删除那一半，与增量同步共用（incrmove.go）
 	after := h.ledgerRelsOf(fids)
-	// 台账里原来就有的 fid 不是新片（改名搬过来、或换了直链配置重写的），同步后自动刮削不收
-	echo := map[string]bool{}
-	type staleDir struct{ dir, stop string }
-	var staleDirs []staleDir
-	for _, fid := range fids {
-		old, had := before[fid]
-		now, ok := after[fid]
-		if had && ok {
-			echo[now] = true
-		}
-		if !had || !ok || old == now {
-			continue
-		}
-		if h.ledgerRelTaken(old) {
-			continue // 旧路径已被别的文件占着（同基名换写法等），不删
-		}
-		abs := filepath.Join(localRoot, filepath.FromSlash(old))
-		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
-			log.Printf("[同步] ○ 清理旧位置失败 %s: %v", old, err)
-			continue
-		}
-		dropStrmCompanions(localRoot, old)
-		r.movedFiles++
-		r.deleted = append(r.deleted, abs)
-		markEmbyRenamed(filepath.Join(localRoot, filepath.FromSlash(now)))
-		// 往上收到改了名的那一级为止（「剧/A/Season 1」→「剧/B/Season 1」收到「剧/A」）；只是文件改名就只看它所在的目录
-		oldDir := path.Dir(old)
-		stop, _ := renameRootOf(oldDir, path.Dir(now))
-		if stop == "" {
-			stop = oldDir
-		}
-		staleDirs = append(staleDirs, staleDir{oldDir, stop})
-	}
-	libAbs := filepath.Join(localRoot, filepath.FromSlash(libLocal))
-	done := map[string]bool{}
-	for _, sd := range staleDirs {
-		// 只收这次搬空的旧目录：purgeStaleTitleDir 只在没有 STRM、台账里也没有行时才删元数据
-		if done[sd.dir] || !strings.HasPrefix(sd.stop, libLocal+"/") {
-			continue
-		}
-		done[sd.dir] = true
-		for d := sd.dir; ; d = path.Dir(d) {
-			purgeStaleTitleDir(localRoot, d)
-			if d == sd.stop || !strings.HasPrefix(d, sd.stop+"/") {
-				break
-			}
-		}
-		removeEmptyParents(filepath.Join(localRoot, filepath.FromSlash(sd.dir)), libAbs)
-	}
+	removedPaths, movedFiles, echo := h.cleanStaleAfterMove(localRoot, libLocal, before, after)
+	r.deleted = append(r.deleted, removedPaths...)
+	r.movedFiles += movedFiles
 	if r.movedFiles > 0 {
 		r.refresh = append(r.refresh, filepath.Join(localRoot, filepath.FromSlash(prefix)))
 	}
 	if r.st.StrmCreated+r.st.AssetsDownloaded > 0 {
 		r.refresh = append(r.refresh, filepath.Join(localRoot, filepath.FromSlash(prefix)))
 	}
+	// 这次整目录搬过来的新位置：里面的 STRM 是同一批文件换了地方重建的，
+	// 不是新片。台账 rel_path 已被 relocateLocalDir 换成新路径，
+	// before/after 一致，cleanStaleAfterMove 的 echo 认不出来，这里补一刀
+	movedTo := make([]string, 0, len(r.moved))
+	for _, m := range r.moved {
+		movedTo = append(movedTo, m.to)
+	}
 	for _, rel := range r.st.Written {
-		if !echo[rel] {
-			r.newStrms = append(r.newStrms, rel)
+		if echo[rel] || underAnyDir(rel, movedTo) {
+			continue
 		}
+		r.newStrms = append(r.newStrms, rel)
 	}
 
 	// 4. 台账里在这个目录下、这次没见到的：同全量，打开检测才标失效，删除由用户确认

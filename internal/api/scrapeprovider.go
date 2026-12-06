@@ -170,16 +170,17 @@ func checkEmbyLib(lib embyVirtualFolder) embyLibCheck {
 	}
 	if out.Known {
 		if len(out.MetaFetchers) == 0 {
-			out.EmbyIssues = append(out.EmbyIssues, "没有启用元数据下载器（TheMovieDb 等），Emby 不会去刮削")
+			out.EmbyIssues = append(out.EmbyIssues, "没有启用元数据下载器（TheMovieDb 等）：Emby 不再联网刮削，手动「重新识别」也取不到新信息，只能读本站 NFO")
 		}
 		if len(out.ImageFetchers) == 0 {
-			out.EmbyIssues = append(out.EmbyIssues, "没有启用图像获取器，Emby 不会下载海报")
+			out.EmbyIssues = append(out.EmbyIssues, "没有启用图像获取器：Emby 无法从 TMDB 取图——手动更换海报/背景/Logo 也没有来源")
 		}
+		// VICETK（2026-11-30 认知修正）：下载器开着是 Emby 的正常工作方式，
+		// 不是问题——它保留了手动改图、重新识别的能力。只在配置了「本站自动
+		// 刮削」时才中性提示一下可能重复刮，让用户自行取舍；不作为问题报。
 		if len(out.MetaFetchers) > 0 {
-			out.StationIssues = append(out.StationIssues, "启用了元数据下载器（"+strings.Join(out.MetaFetchers, "、")+"），Emby 会自己再刮一遍")
-		}
-		if len(out.ImageFetchers) > 0 {
-			out.StationIssues = append(out.StationIssues, "启用了图像获取器（"+strings.Join(out.ImageFetchers, "、")+"），Emby 会自己再下一遍图")
+			out.StationIssues = append(out.StationIssues, "Emby 启用了元数据下载器（"+strings.Join(out.MetaFetchers, "、")+
+				"）：与本站自动刮削可能重复拉取。开着可保留手动改图/重新识别能力，关掉则以本站 NFO 为准——按需取舍")
 		}
 	}
 	if !out.NfoReader {

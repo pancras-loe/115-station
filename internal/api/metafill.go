@@ -302,12 +302,19 @@ func (h *Handler) metaFillProbe(job *model.TaskJob, cfg metaFillCfg, root string
 	ledger := scanLedgerTitlesCached()
 	seen := map[string]bool{}
 	var cands []metaFillProbeItem
-	lack, held := 0, 0
+	lack, held, dualQueued := 0, 0, 0
 	_, err := walkLocalEmby(ecfg, root, ledger, func(key string, it embyExtractItem) {
 		if it.ID == "" || seen[it.ID] || !it.needsProbe(ecfg.PathMapping) {
 			return
 		}
 		seen[it.ID] = true
+		// VICETK: 双库模式的条目改走挂载直探（经 link-service 转发 Link 插件，
+		// ffprobe 挂载内真实文件，~1s/条 vs PlaybackInfo 直链 3~5s），逐条有日志
+		if rel := embyPathToLedgerRel(it.Path); rel != "" && dualLibOfRel(rel) != nil {
+			QueueDualProbe(it.Path, it.label())
+			dualQueued++
+			return
+		}
 		lack++
 		m, found := marks[it.ID]
 		if ok, _ := embyExtractAllowedBy(m, found, now, false); !ok {
@@ -326,6 +333,9 @@ func (h *Handler) metaFillProbe(job *model.TaskJob, cfg metaFillCfg, root string
 	}
 	res.ProbeLack, res.ProbeHeld = lack, held
 	head := fmt.Sprintf("Emby 里缺媒体信息 %d 个视频", lack)
+	if dualQueued > 0 {
+		head += fmt.Sprintf("（其中 %d 个走挂载库直探）", dualQueued)
+	}
 	if held > 0 {
 		head += fmt.Sprintf("（%d 个自动探测次数已用完、24 小时内请求过或已忽略，不再自动探）", held)
 	}

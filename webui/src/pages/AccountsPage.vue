@@ -15,6 +15,7 @@ import AccountHero from '@/components/accounts/AccountHero.vue'
 import StagingLegacyAlert from '@/components/accounts/StagingLegacyAlert.vue'
 import CatMoveAlert from '@/components/organize/CatMoveAlert.vue'
 import MediaLibs from '@/components/accounts/MediaLibs.vue'
+import MonitorTab from '@/components/accounts/MonitorTab.vue' // VICETK: 监控目录页签
 import QrLoginModal from '@/components/QrLoginModal.vue'
 import ExtraAccounts from '@/components/accounts/ExtraAccounts.vue'
 import { libraryApi, storageApi } from '@/api'
@@ -36,6 +37,7 @@ const tab = useTabQuery('account')
 const TAB_ITEMS = computed(() => [
   { value: 'account', label: '115 账号' },
   { value: 'library', label: '媒体库', dot: libUnset.value },
+  { value: 'monitor', label: '监控目录' }, // VICETK: 实时监控（MonitorTab.vue）
 ])
 
 /**
@@ -216,7 +218,7 @@ onMounted(() => {
     <HTabs v-model="tab" :items="TAB_ITEMS" />
 
     <Transition name="tab" mode="out-in">
-      <div v-if="tab !== 'library'" key="account" class="pane">
+      <div v-if="tab === 'account'" key="account" class="pane">
         <AccountHero
           :account="account"
           :loading="accountLoading"
@@ -292,7 +294,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-else key="library" class="pane">
+      <div v-else-if="tab === 'library'" key="library" class="pane">
         <HAlert v-if="accountUnbound" status="accent" title="115 账号还没绑定">
           选择 115 目录要先登录账号。
           <template #actions>
@@ -316,6 +318,10 @@ onMounted(() => {
         <CatMoveAlert />
 
         <MediaLibs :view="libView" :loading="libLoading" @update="onLibsUpdate" />
+      </div>
+      <div v-else-if="tab === 'monitor'" key="monitor" class="pane">
+        <!-- VICETK: 实时监控目录（对齐 ETK 监控功能区，VICETK 风格） -->
+        <MonitorTab />
       </div>
     </Transition>
 

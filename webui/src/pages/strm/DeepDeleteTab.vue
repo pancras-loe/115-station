@@ -18,7 +18,7 @@ import TabSummary, { type SummaryItem } from '@/components/strm/TabSummary.vue'
 import { syncApi } from '@/api'
 import type { DeepDeletePage, DeepDeleteRecord, DeepDeleteStatus, EmbyWebhookStatus } from '@/api/sync'
 import type { DeepDelSetting } from './deepDelSetting'
-import { toastError } from '@/composables/useFeedback'
+import { toastError, useFeedback } from '@/composables/useFeedback'
 import { fullTime, relTime } from '@/utils/time'
 import { num } from '@/utils/format'
 import { useMediaServer } from '@/composables/mediaServer'
@@ -104,6 +104,33 @@ watch(page, async () => {
 
 const records = computed(() => resp.value?.data ?? [])
 
+// ---- 恢复：只清本地的删除留了墓碑，清掉牌子后重扫就能把片带回来 ----
+const fb = useFeedback()
+const restoringId = ref<number | null>(null)
+async function restore(r: DeepDeleteRecord) {
+  const ok = await fb.dialog.confirm({
+    title: `恢复「${r.title || '这条记录'}」？`,
+    content:
+      `这次删除只清掉了本地 ${r.video_cnt} 个视频与 ${r.asset_cnt} 个附属文件，115 网盘上的原始视频还在。\n` +
+      `恢复会放开 ${r.tomb_cnt ?? 0} 条删除记录，之后对这条记录所在的库跑一次全量同步，STRM 会重新生成、片重新入库。`,
+    actions: [
+      { label: '取消', value: false, variant: 'tertiary' },
+      { label: '恢复', value: true, variant: 'primary' },
+    ],
+  })
+  if (!ok) return
+  restoringId.value = r.id
+  try {
+    const res = await syncApi.deepDeleteRestore(r.id)
+    fb.message.success(res.message)
+    await load()
+  } catch (e) {
+    toastError(e, '恢复失败')
+  } finally {
+    restoringId.value = null
+  }
+}
+
 // 历史预演记录仅作回显，新版本不再提供预演操作。
 const STATUS: Record<string, { text: string; color: 'success' | 'warning' | 'danger' | 'default' }> = {
   done: { text: '已删', color: 'success' },
@@ -137,7 +164,9 @@ const summary = computed<SummaryItem[]>(() => {
       sub: on
         ? hookState.value?.tone === 'warn'
           ? hookState.value.title
-          : 'Emby 里删片后联动删网盘源文件'
+          : cfg.value.pan_source
+            ? 'Emby 里删片后连 115 源文件一起删'
+            : 'Emby 里删片后只清本地，网盘源文件保留'
         : '整理记录上的深度删除不受这个开关影响',
     },
   ]
@@ -147,7 +176,7 @@ const summary = computed<SummaryItem[]>(() => {
       key: 'done',
       label: '近 30 天删除',
       value: `${num(s.done)} 次`,
-      sub: s.done ? `网盘视频 ${num(s.videos)} 个${s.pan_dirs ? ` · 空目录 ${num(s.pan_dirs)} 个` : ''}` : '没有删过',
+      sub: s.done ? `视频 ${num(s.videos)} 个${s.pan_dirs ? ` · 网盘空目录 ${num(s.pan_dirs)} 个` : ''}` : '没有删过',
     },
     {
       key: 'rejected',
@@ -182,22 +211,28 @@ function posterOf(r: DeepDeleteRecord) {
 const rulesOpen = ref(false)
 /**
  * 原来是一整段密密麻麻的提示框，关键的「什么时候会删、什么时候不删」被淹在里面。
- * 拆成条目：哪些会触发、哪些不会、删之前核验什么 —— 行为本身没变（见 AGENTS.md §6.10）
+ * 拆成条目：哪些会触发、删的是哪一层、哪些不会、删之前核验什么 —— 行为本身没变（见 AGENTS.md §6.10）
  */
-const RULES = {
+const RULES = computed(() => ({
   trigger: [
     '需要先在 Emby 配好 webhook，接收原生 library.deleted 与神医助手 deep.delete',
     '只处理电影、单集、季、剧集事件，且只动本次事件对应、本地已消失的文件',
-    '删除进入 115 回收站，可以还原',
   ],
-  skip: ['移除媒体库、普通文件夹事件不会触发', '直接在磁盘上删 STRM 不会触发（不再定时扫描）'],
+  effect: cfg.value.pan_source
+    ? '连网盘源文件一起删：115 上的原始视频进回收站，能在回收站还原'
+    : '只清本地：网盘原始视频一个不动，STRM 与台账删掉，记录上可以点「恢复」找回来',
+  skip: [
+    '移除媒体库、普通文件夹事件不会触发',
+    '直接在磁盘上删 STRM 不会触发（不再定时扫描）',
+    ...(cfg.value.pan_source ? [] : ['「恢复」只对只清本地的记录有效：连着网盘删掉的源文件已经进回收站，本站恢复不回来']),
+  ],
   guard: [
     '执行前实时查询 Emby 当前的媒体库，确认本地文件确实缺失',
     'Emby 查询失败、媒体库已移除、目录不可访问时一律拦下',
-    '剧 / 季目录缺少台账布局证据时拦下',
+    '找不到「是这部剧」的直接证据（tmdb 标签、tvshow.nfo、季目录、集号）时拦下',
     '同步、整理任务运行时会等它结束再执行',
   ],
-}
+}))
 </script>
 
 <template>
@@ -244,6 +279,17 @@ const RULES = {
               <button v-if="r.rel_paths?.length" type="button" class="link" @click="togglePaths(r.id)">
                 {{ openPaths.has(r.id) ? '收起' : `删了哪些（${r.rel_paths.length}）` }}
               </button>
+              <!-- 只清本地的删除留了墓碑：给个恢复入口，否则误删了只能去重建 -->
+              <HButton
+                v-if="r.restorable"
+                size="sm"
+                variant="ghost"
+                :loading="restoringId === r.id"
+                :disabled="restoringId !== null && restoringId !== r.id"
+                @click="restore(r)"
+              >
+                恢复
+              </HButton>
             </div>
           </li>
         </ul>
@@ -257,13 +303,25 @@ const RULES = {
       </SectionCard>
 
       <div class="side">
-        <SectionCard title="事件联动" hint="Emby 里删片后，联动删除对应的网盘源文件">
+        <SectionCard title="事件联动" hint="Emby 里删片后，联动清掉对应的本地文件；默认不动网盘">
           <FieldRow label="启用事件联动" tip="开启后接收原生 library.deleted 和神医助手 deep.delete。整理记录的深度删除按钮独立可用，不受这个开关影响。">
             <HSwitch v-model="cfg.enabled" :disabled="!!ms.blocked('deep_delete') && !cfg.enabled" aria-label="启用事件联动" />
           </FieldRow>
           <HAlert v-if="ms.blocked('deep_delete')" status="warning" class="warn">
             {{ ms.name.value }} 下不可用：{{ ms.blocked('deep_delete') }}。开关开着也不会删任何东西；整理记录里的深度删除照常可用。
           </HAlert>
+          <FieldRow
+            label="连网盘源文件一起删"
+            tip="关着（默认）：只删本地 STRM 与台账，115 上的原始视频不动，删除记录上可以点「恢复」找回来。打开：先删 115 源文件（进回收站），再清本地。整理记录上手动点「深度删除」不受这个开关影响，始终连网盘一起删。"
+          >
+            <HSwitch v-model="cfg.pan_source" aria-label="连网盘源文件一起删" />
+          </FieldRow>
+          <!-- 这个开关是「不可逆」的那一个：打开前把后果直接摆在开关下面，不藏在 tip 里 -->
+          <HAlert v-if="cfg.pan_source" status="danger" class="warn">
+            在 Emby 里删一部片，会同时删掉 115 上的原始视频（进回收站，30 天内可还原）。
+            只想让媒体库里看不到、网盘留着片子的话，把这个开关关掉。
+          </HAlert>
+
           <FieldRow label="清理网盘空目录" tip="影片/季目录空了就跟着删，再往上只删完全为空的目录，不会进入其他影片。也适用于整理记录删除。">
             <HSwitch v-model="cfg.prune_pan_dirs" aria-label="清理网盘空目录" />
           </FieldRow>
@@ -307,9 +365,13 @@ const RULES = {
           <button type="button" class="rules-head" :aria-expanded="rulesOpen" @click="rulesOpen = !rulesOpen">
             <ChevronRight :size="16" class="chev" :class="{ open: rulesOpen }" />
             <span class="rules-head-title">什么时候会删</span>
-            <span class="dim">会删 / 不会删 / 删之前核验</span>
+            <span class="dim">删到哪一层 / 会删 / 不会删 / 删之前核验</span>
           </button>
           <div v-if="rulesOpen" class="rules">
+            <div class="rules-col">
+              <div class="rules-title">删的是哪一层</div>
+              <ul><li>{{ RULES.effect }}</li></ul>
+            </div>
             <div class="rules-col">
               <div class="rules-title">会删</div>
               <ul><li v-for="r in RULES.trigger" :key="r">{{ r }}</li></ul>

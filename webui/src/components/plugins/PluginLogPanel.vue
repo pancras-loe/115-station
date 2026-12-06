@@ -162,6 +162,16 @@ onUnmounted(stopTimer)
 .line.dim {
   color: var(--c-text-3);
 }
+/* 分类配色（用户 2026-12-06 指定，深色底可读） */
+.line.ingest {
+  color: #ffff99;
+}
+.line.notify {
+  color: #4da6ff;
+}
+.line.probe {
+  color: #dc73ff;
+}
 .state {
   margin: 0;
   padding: 24px 0;

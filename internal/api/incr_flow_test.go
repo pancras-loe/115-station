@@ -1,13 +1,19 @@
 package api
 
 import (
+	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"115-station/internal/model"
 )
+
+// errStubCannotList 桩答不了「父目录里有哪些子目录」：模拟 115 读不出来。
+// 必须报错而不是返回空 —— 空会被当成「里面没有这个目录」，进而推出「已经删了」
+var errStubCannotList = errors.New("桩：没能力列子目录")
 
 // ==================== 增量同步主流程测试 ====================
 //
@@ -33,8 +39,25 @@ type stubIncrDeps struct {
 	goneDirs  []string          // 被判定为「已消失」的目录
 	rbParent  map[string]string // 目录名 → 回收站里记的原父目录 id
 	rbCalls   int
+	// childDirs 按名找子目录的桩：键是 "父cid/名字"，值是该子目录 cid。
+	// nil = 「没能力回答」（模拟查不了 115）；非 nil = 真的列过父目录，
+	// 没登记的就是「里面确实没有这个子目录」。这两者不能混 ——
+	// 混了就等于允许「查不到」推出「已经删了」，2026-10-17 误删三部片就是这么来的
+	childDirs map[string]string
+	childErr  error // 非 nil 时按名查子目录一律报错（模拟 115 读不出来）
 	settings  map[string]string
 	walkErr   error // 非 nil 时所有目录遍历都失败
+
+	// walkFiles 桩：键是 cid，值是这次遍历要「扫到」的视频/附属。
+	// 要验证落盘效果（生成 STRM、台账换路径、旧位置清理）时才用得上；
+	// 只关心「遍历了哪个目录」的用例留空即可
+	walkFiles map[string][]remoteFile
+	// walkPages 桩里模拟「这次遍历列了几次目录」。真实遍历每列一次 pages+1，
+	// 「目录是空的」判据正是 pages==1（见 incrempty.go）。默认 0 = 桩不记账，
+	// 也就不会触发空目录等待，不影响既有用例
+	walkPages int
+	// applyHook 非空时接管落盘，直接调真 applySyncResults（否则一律返回空统计）
+	applyHook func(videos, assets []remoteFile, localPath, domain, format, dirLabel string) applyStats
 
 	// 观测点
 	fetchCalls int
@@ -58,6 +81,7 @@ func newStubDeps() *stubIncrDeps {
 		relRoot:   map[string]string{},
 		cachedAbs: map[string]string{},
 		rbParent:  map[string]string{},
+		walkFiles: map[string][]remoteFile{},
 		settings:  map[string]string{"org-basic": "{}", "share": "{}"},
 		saved:     map[string]string{},
 	}
@@ -101,6 +125,20 @@ func (s *stubIncrDeps) recycledParent(dirID, name string, at int64) string {
 	return s.rbParent[name]
 }
 
+// dirChildCid 桩：模拟「在 cid 下按名字找子目录」。
+// 没配 childDirs = 这个桩答不了 → 报错（调用方应当不动手）；
+// 配了 = 真的列过，没登记就是里面确实没有
+func (s *stubIncrDeps) dirChildCid(cid, name string) (string, bool, error) {
+	if s.childErr != nil {
+		return "", false, s.childErr
+	}
+	if s.childDirs == nil {
+		return "", false, errStubCannotList
+	}
+	c, ok := s.childDirs[cid+"/"+name]
+	return c, ok, nil
+}
+
 func (s *stubIncrDeps) dirName(cid string) string { return s.names[cid] }
 func (s *stubIncrDeps) absPath(cid string) string { return s.abs[cid] }
 
@@ -119,7 +157,24 @@ func (s *stubIncrDeps) walkDir(cid, basePath string, videos, assets *[]remoteFil
 	s.walkCalls++
 	deep := ctl == nil || ctl.maxDepth <= 0
 	s.walked = append(s.walked, walkArg{cid: cid, base: basePath, deep: deep})
-	return s.walkErr
+	if s.walkErr != nil {
+		return s.walkErr
+	}
+	// 真实遍历每列一次目录就记一笔；用例要验「空目录」时才让它记账
+	if ctl != nil && s.walkPages > 0 {
+		ctl.pages += s.walkPages
+		ctl.dirs += s.walkPages
+	}
+	for _, rf := range s.walkFiles[cid] {
+		// 桩里的 Path 相对库根给，这里补上库名，与真遍历一致
+		rf.Path = path.Join(basePath, rf.Path)
+		if isVideoName(rf.Name) {
+			*videos = append(*videos, rf)
+		} else {
+			*assets = append(*assets, rf)
+		}
+	}
+	return nil
 }
 
 func (s *stubIncrDeps) invalidateDirCache()         {}
@@ -145,6 +200,9 @@ func (s *stubIncrDeps) strmConfig() (string, string, bool, bool) {
 
 func (s *stubIncrDeps) applyResults(videos, assets []remoteFile, localPath, domain, format string,
 	keepExt, skipExist bool, dirLabel string) applyStats {
+	if s.applyHook != nil {
+		return s.applyHook(videos, assets, localPath, domain, format, dirLabel)
+	}
 	return applyStats{}
 }
 

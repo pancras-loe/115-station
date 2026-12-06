@@ -117,6 +117,9 @@ type syncJobParams struct {
 	Mode      string           `json:"mode,omitempty"`
 	// AcctOnly 全量只同步附加账号的库（acctlibs.go）
 	AcctOnly bool `json:"acct_only,omitempty"`
+	// SkipEmby 这次同步结束不通知 Emby 刷新（「同步建库」按钮：只按网盘目录在本地建目录 + 写 STRM，
+	// Emby 媒体库由用户在 Emby 后台自己加）。缺省 false = 照 setting 的开关走
+	SkipEmby bool `json:"skip_emby,omitempty"`
 }
 
 func decodeJobParams(job *model.TaskJob) jobParams {

@@ -14,11 +14,19 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+
+	xdraw "golang.org/x/image/draw"
+	_ "image/gif"
+	_ "image/png"
 	"io"
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -28,20 +36,36 @@ import (
 // 字段是结构化的而不是拼好的文本：两级来源各填各的那几项，
 // 合并时按字段取舍，渲染统一在 lines() 里做
 type mediaNotifEntry struct {
-	Title      string
-	Year       string
-	Kind       string  // 电影 / 剧集
-	Source     string  // organize / emby；已发送后的延迟 webhook 去重用
-	Category   string  // 二级分类（整理侧）
-	Rating     float64 // 评分（Emby 侧）
-	Quality    string  // 画质：2160P HDR BLURAY（整理侧）
-	Files      string  // 1 个文件 · 27.4 GB（整理侧）
-	Episodes   string  // E01-E12（全）（整理侧）
-	Notes      []string
-	PosterURL  string // 公网封面 URL（TMDB）
-	PosterAlt  string // Emby 直链封面（内网，企微 picurl 可尝试）
-	PosterData []byte // 封面字节（Emby 下载，TG 上传用）
-	Link       string
+	Title    string
+	Year     string
+	Kind     string  // 电影 / 剧集
+	Source   string  // organize / emby；已发送后的延迟 webhook 去重用
+	Category string  // 二级分类（整理侧）
+	Rating   float64 // 评分（Emby 侧）
+	Quality  string  // 画质：2160P HDR BLURAY（整理侧）
+	Files    string  // 1 个文件 · 27.4 GB（整理侧）
+	Episodes string  // E01-E12（全）（整理侧）/ 集号文本（Emby 侧）
+	// Season 剧集季号（>0 才按季成卡）。Emby 一整季入库会为每一集推一条
+	// library.new，按「剧+季」聚成一张卡才不会一集一张（见 notifseason.go）
+	Season int
+	// Eps 这一季已经通知过的集号。同一季的多条事件并进来时累加，
+	// 渲染成 S01E01-E27（连续区间合并）
+	Eps         []int
+	Notes       []string
+	PosterURL   string   // 公网封面 URL（TMDB）
+	BackdropURL string   // TMDB 第一张背景图（fanart）——TG 入库卡片首图用
+	Overview    string   // 剧情简介（TG 入库卡片「剧情」行；Emby 侧或整理侧）
+	Actors      []string // 主演（Emby People 的 Actor / 整理侧 TMDB Cast）——「主演」行
+	Genres      []string // 类型（Emby Genres，刮削后是中文）——「类型」行
+	PosterAlt   string   // Emby 直链封面（内网，企微 picurl 可尝试）
+	PosterData  []byte   // 封面字节（Emby 下载，TG 上传用）
+	Link        string
+
+	// Paths 这张卡涉及的本地路径（片目目录或 strm，已归一）。
+	// 仅内存用（不带 json tag，不参与任何序列化）：卡片发出后写进
+	// 「已发送」路径台账（medianotifsent.go），长期拦截 Emby 重启后的整批重推。
+	// 收事件时只攒不记（防抖窗口内同片几十条事件），发出时统一落台账
+	Paths []string
 
 	// 整理侧的原始数据：同一部剧一轮里可能分几个条目整理（散文件一集一个、多季合集一季一个），
 	// 每个条目各排一张卡片，合并时要累加，Files / Episodes 在冲刷时按累加后的重算。
@@ -53,25 +77,112 @@ type mediaNotifEntry struct {
 }
 
 // mergeKey 同一部影视的合并键。
-// 剧集不带年份：整理侧拿的是首播年，Emby 单集事件给的是这一集的年份，
-// 带上年份反而合不到一起
+//
+// 剧集：不带年份（整理侧拿的是首播年，Emby 单集事件给的是这一集的年份，
+// 带上年份反而合不到一起），但要带季号 —— Emby 一整季入库会为每集推一条
+// library.new，不带季号时同一部剧的多季会被并成一张「S01-S02」的大卡，
+// 用户要的是「第一季一张、第二季一张」（2026-12-05）。季号未知（0）时
+// 仍按片名成卡，Emby 的 Series 事件就落在这里
 func (e mediaNotifEntry) mergeKey() string {
 	t := strings.ToLower(strings.TrimSpace(e.Title))
 	if t == "" {
 		return ""
 	}
 	if e.Kind == "剧集" {
+		if e.Season > 0 {
+			return fmt.Sprintf("tv:%s|s%d", t, e.Season)
+		}
 		return "tv:" + t
 	}
 	return "mv:" + t + "|" + e.Year
 }
 
-// headline 卡片标题
+// looseKey 只看片名、不看年份的键（电影专用）。
+//
+// Emby 同一条目可能推两条 library.new：NFO 还没解析完时那条没有 ProductionYear，
+// 之后那条才带上年份。两条的 mergeKey 不同，只按 mergeKey 去重就会一部片两张卡
+// （2026-12-05 现场：星河战队：入侵）。剧集返回空串 —— 剧集的键本来就按季分，
+// 没有「缺字段」这个问题
+func (e mediaNotifEntry) looseKey() string {
+	t := strings.ToLower(strings.TrimSpace(e.Title))
+	if t == "" || e.Kind != "电影" {
+		return ""
+	}
+	return "mv:" + t
+}
+
+// seasonKeyPrefix 这部剧所有季卡的键前缀（判「某剧已经有季卡了」用）
+func (e mediaNotifEntry) seasonKeyPrefix() string {
+	t := strings.ToLower(strings.TrimSpace(e.Title))
+	if t == "" || e.Kind != "剧集" {
+		return ""
+	}
+	return "tv:" + t + "|s"
+}
+
+// headline 卡片标题。剧集带季时写成「异人之下 第一季」——
+// 一张卡就是一季，标题里必须能看出是哪一季（2026-12-05 用户要求）
 func (e mediaNotifEntry) headline() string {
+	if e.Kind == "剧集" && e.Season > 0 {
+		return e.Title + " " + seasonLabelCN(e.Season)
+	}
 	if e.Year != "" {
 		return e.Title + "（" + e.Year + "）"
 	}
 	return e.Title
+}
+
+// addEpisodes 累加这一季的集号（去重由渲染时做）
+func (e *mediaNotifEntry) addEpisodes(eps ...int) {
+	for _, x := range eps {
+		if x > 0 {
+			e.Eps = append(e.Eps, x)
+		}
+	}
+}
+
+// mergeSeriesInfo 把「剧级」条目的信息补进季卡。
+//
+// 与 mergeFrom 的区别：这里是**覆盖**而不是补空 —— 单集事件自带的 Overview 是
+// 这一集的剧情、评分是这一集的评分、封面是这一集的剧照，拿它当整季的说明是错的；
+// 剧级条目（Emby 的 Series 事件 / 整理侧的 TMDB 详情）才是整部剧的口径
+func (e *mediaNotifEntry) mergeSeriesInfo(o mediaNotifEntry) {
+	if o.Overview != "" {
+		e.Overview = o.Overview
+	}
+	if o.Rating > 0 {
+		e.Rating = o.Rating
+	}
+	if len(o.Actors) > 0 {
+		e.Actors = o.Actors
+	}
+	if len(o.Genres) > 0 {
+		e.Genres = o.Genres
+	}
+	if len(o.PosterData) > 0 {
+		e.PosterData = o.PosterData
+	}
+	if o.PosterAlt != "" {
+		e.PosterAlt = o.PosterAlt
+	}
+	if o.PosterURL != "" {
+		e.PosterURL = o.PosterURL
+	}
+	if o.BackdropURL != "" {
+		e.BackdropURL = o.BackdropURL
+	}
+	if o.Link != "" {
+		e.Link = o.Link
+	}
+	if e.Year == "" {
+		e.Year = o.Year
+	}
+	if e.Quality == "" {
+		e.Quality = o.Quality
+	}
+	if e.Files == "" {
+		e.Files = o.Files
+	}
 }
 
 // lines 卡片正文。空字段不占行，别让卡片里留一堆「未知」
@@ -151,6 +262,11 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 	if e.Episodes == "" {
 		e.Episodes = o.Episodes
 	}
+	// 季号与集号累加：Emby 一季几十条事件并进同一张卡，集数行才能拼成 E01-E27
+	if e.Season == 0 {
+		e.Season = o.Season
+	}
+	e.addEpisodes(o.Eps...)
 	if len(o.PosterData) > 0 {
 		e.PosterData = o.PosterData
 	}
@@ -160,12 +276,30 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 	if e.PosterURL == "" {
 		e.PosterURL = o.PosterURL
 	}
+	if e.BackdropURL == "" {
+		e.BackdropURL = o.BackdropURL
+	}
+	if e.Overview == "" {
+		e.Overview = o.Overview
+	}
+	if len(e.Actors) == 0 {
+		e.Actors = o.Actors
+	}
+	if len(e.Genres) == 0 {
+		e.Genres = o.Genres
+	}
 	if o.Link != "" {
 		e.Link = o.Link
 	}
 	for _, n := range o.Notes {
 		if !containsStr(e.Notes, n) {
 			e.Notes = append(e.Notes, n)
+		}
+	}
+	// 路径并集：同片两条来源（整理 / Emby）各带各的路径，台账两条都要有
+	for _, p := range o.Paths {
+		if !containsStr(e.Paths, p) {
+			e.Paths = append(e.Paths, p)
 		}
 	}
 	if o.orgMedia != nil {
@@ -194,6 +328,25 @@ func (e *mediaNotifEntry) finalizeOrg() {
 	}
 }
 
+// mediaNotifQueued 这个合并键是否已经在待发队列里。
+//
+// Emby 一整季入库会为每一集推一条 library.new：第一集把卡片建起来（顺带取封面/
+// 剧情/主演），后面几十条只需要把集号并进去。没有这个判断时，每条事件都会回查
+// Emby、下载封面、查 TMDB —— 一季 40 集就是 40 次（现场日志的「卡片首图」42 行）
+func mediaNotifQueued(key string) bool {
+	if key == "" {
+		return false
+	}
+	mediaNotif.mu.Lock()
+	defer mediaNotif.mu.Unlock()
+	for i := range mediaNotif.items {
+		if mediaNotif.items[i].mergeKey() == key {
+			return true
+		}
+	}
+	return false
+}
+
 var mediaNotif struct {
 	mu      sync.Mutex
 	items   []mediaNotifEntry
@@ -201,6 +354,45 @@ var mediaNotif struct {
 	firstAt time.Time
 	sent    map[string]time.Time // 已经发出的媒体键；只拦截随后迟到的 Emby 回声
 	holds   int                  // 正在跑的整理轮数，见 holdMediaNotif
+}
+
+// collapseSeriesCards 冲刷前的收口：一部剧有季卡时，把它的「剧卡」
+// （Emby 的 Series 事件，季号未知）当成补充信息并进去，自己不再单独发。
+//
+// 顺序不保证：Series 事件可能先到（那时队列里还没有季卡），也可能后到。
+// 这里在处理阶段统一收口，所以两种顺序结果一致
+func collapseSeriesCards(items []mediaNotifEntry) []mediaNotifEntry {
+	hasSeason := map[string]bool{}
+	for _, e := range items {
+		if e.Kind == "剧集" && e.Season > 0 {
+			hasSeason[strings.ToLower(strings.TrimSpace(e.Title))] = true
+		}
+	}
+	if len(hasSeason) == 0 {
+		return items
+	}
+	// 同一部剧的剧级信息：后到的覆盖先到的（Emby 的 Series 事件比整理侧全）
+	seriesInfo := map[string]mediaNotifEntry{}
+	for _, e := range items {
+		if e.Kind == "剧集" && e.Season == 0 {
+			seriesInfo[strings.ToLower(strings.TrimSpace(e.Title))] = e
+		}
+	}
+	out := make([]mediaNotifEntry, 0, len(items))
+	for _, e := range items {
+		t := strings.ToLower(strings.TrimSpace(e.Title))
+		if e.Kind == "剧集" && e.Season == 0 && hasSeason[t] {
+			vlog("[通知] ○ 剧级条目并入季卡（不再单独发）: %s", e.headline())
+			continue
+		}
+		if e.Kind == "剧集" && e.Season > 0 {
+			if si, ok := seriesInfo[t]; ok {
+				e.mergeSeriesInfo(si)
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 const mediaNotifSentWindow = 10 * time.Minute
@@ -224,8 +416,16 @@ func QueueMediaNotif(e mediaNotifEntry) {
 	// 仍允许再次通知，避免同一部剧稍后追加新集时被十分钟窗口误吞。
 	if e.Source == "emby" && key != "" {
 		if at, ok := mediaNotif.sent[key]; ok && now.Sub(at) <= mediaNotifSentWindow {
-			vlog("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件: %s", e.headline())
+			logTrace("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件: %s", e.headline())
 			return
+		}
+		// 迟到的那条没带年份（Emby 还没解析完 NFO）时键对不上，按片名再拦一次：
+		// 已发出去的那张卡已经写着这部片，再推一张就是同一部片两条消息
+		if e.Kind == "电影" && e.Year == "" {
+			if at, ok := mediaNotif.sent[e.looseKey()]; ok && now.Sub(at) <= mediaNotifSentWindow {
+				logTrace("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件（卡片缺年份）: %s", e.headline())
+				return
+			}
 		}
 	}
 	// 同一部影视的第二个来源（整理 / Emby 扫描）并进已有卡片，不新开一条
@@ -237,6 +437,30 @@ func QueueMediaNotif(e mediaNotifEntry) {
 				merged = true
 				break
 			}
+		}
+	}
+	// 同名电影一次带年份、一次不带，键就不一样了：Emby 在 NFO 还没解析完时先推一条
+	// 没有 ProductionYear 的 library.new，NFO 写完后（或另一个条目）再推一条带年份的，
+	// 一部片于是收两张卡（2026-12-05 现场：星河战队：入侵 连推两张，一张带（2012））。
+	// 年份缺失的一侧按「同一部」处理：并进已有卡片，缺的那一半补上
+	if !merged && e.Kind == "电影" {
+		for i := range mediaNotif.items {
+			o := mediaNotif.items[i]
+			if o.Kind != "电影" || o.Season != 0 {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(o.Title), strings.TrimSpace(e.Title)) {
+				continue
+			}
+			if o.Year != "" && e.Year != "" && o.Year != e.Year {
+				continue // 同名不同年：翻拍片，各发一张
+			}
+			if mediaNotif.items[i].Year == "" {
+				mediaNotif.items[i].Year = e.Year
+			}
+			mediaNotif.items[i].mergeFrom(e)
+			merged = true
+			break
 		}
 	}
 	if !merged {
@@ -296,10 +520,37 @@ func FlushMediaNotif() {
 	if len(items) == 0 {
 		return
 	}
+	// 同一部剧既有「剧卡」（Emby 的 Series 事件，季号未知）又有「季卡」时，
+	// 把剧卡当成这一季的补充信息并进季卡，本身不再单独发 —— 否则一部剧
+	// 会先收一张「异人之下（2023）」再收「异人之下 第一季」
+	items = collapseSeriesCards(items)
+	// 「已发送」路径台账在**冲刷一开始**就记（发不出去也一样记）：这批卡已经
+	// 走完了全部回声检查，后面的重推（Emby 重启整批回扫，间隔远超 10 分钟窗口）
+	// 该拦的就是它们。放在 loadMessageConfig 之前还有个实际原因——未配置通知
+	// 渠道的分支会提前 return，放后面的话 webhook-live 环境下台账永远写不上
+	sentLedger := make([]string, 0, len(items))
+	for _, e := range items {
+		sentLedger = append(sentLedger, e.Paths...)
+	}
+	markSentPaths(sentLedger)
 	cfg, err := loadMessageConfig()
 	if err != nil {
-		// 配置读取失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
-		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）
+		if errors.Is(err, errNoMessageConfig) {
+			// 从未配置任何通知渠道：主动选择，静默丢弃（与 NotifyMessage 同口径）。
+			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志
+			// VICETK: Emby Webhook 已生效（token 已配置且 Emby 推过事件）时，
+			// 媒体事件实际已由 webhook 通道送达——不刷「未配置」的误导消息
+			if embyWebhookLive() {
+				log.Printf("[通知] ○ %d 条媒体通知走 Emby Webhook 送达（消息渠道未配置，无需启用）", len(items))
+				return
+			}
+			log.Printf("[通知] ○ 未配置消息渠道，%d 条媒体通知不再发送（到「消息配置」启用渠道后生效）", len(items))
+			return
+		}
+		// 真正的读取/解析失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
+		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）。
+		// 台账刚记过这批：回灌重试的仍是同一批卡，重试成功不会重复发、
+		// 重试期间同片的新事件会被台账拦——这正是想要的行为
 		log.Printf("[通知] ✗ 消息配置读取失败，%d 条通知延迟 60 秒重试: %v", len(items), err)
 		mediaNotif.mu.Lock()
 		mediaNotif.items = append(items, mediaNotif.items...)
@@ -318,6 +569,11 @@ func FlushMediaNotif() {
 	for _, e := range items {
 		if key := e.mergeKey(); key != "" {
 			mediaNotif.sent[key] = now
+		}
+		// 电影再记一条不含年份的键：之后迟到的那条 library.new 常缺 ProductionYear
+		// （见 looseKey），只按 mergeKey 记的话它会再推一张卡
+		if lk := e.looseKey(); lk != "" && e.Year != "" {
+			mediaNotif.sent[lk] = now
 		}
 	}
 	mediaNotif.mu.Unlock()
@@ -344,19 +600,25 @@ func sendMediaNotifSingle(cfg *MessageConfig, e mediaNotifEntry) {
 		}()
 	}
 	// TG：有字节直接上传（内网 Emby 图 TG 服务器拉不到），否则 URL，再退文本
+	// VICETK: 入库卡片按用户模板——首图 fanart（TMDB 第一张背景图），
+	// caption 六行富格式（HTML 模式：粗体+彩色标题）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		caption := title
-		if body != "" {
-			caption += "\n" + body
-		}
+		caption := tgIngestCaptionHTML(e)
+		via := "text"
 		switch {
+		case e.BackdropURL != "":
+			via = "fanart"
+			go sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
 		case len(e.PosterData) > 0:
+			via = "poster-bytes"
 			go sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
 		case e.PosterURL != "":
-			go sendTelegramPhoto(cfg.TG, title, body, e.PosterURL)
+			via = "poster-url"
+			go sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 		default:
 			go sendTelegram(cfg.TG, caption)
 		}
+		log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
 	}
 	// 飞书 / QQ OneBot / QQ 官方：文本推送（标题+详情）
 	sendExtraChannels(cfg, notifyMsg{Kind: kindIngest, Title: title, Content: body, Image: e.PosterURL, Link: e.Link})
@@ -380,25 +642,55 @@ func sendMediaNotifBatch(cfg *MessageConfig, items []mediaNotifEntry) {
 	// TG：首图 + 汇总列表（caption 截到 3800：sendMessage/caption 上限 4096，
 	// 超限 TG 直接 400 整条丢失，此前无截断）
 	if cfg.TG.isEnabled() && cfg.TG.Token != "" && cfg.TG.ChatID != "" {
-		list := strings.Join(lines, "\n")
-		if len(list) > 3800 {
-			// 按 rune 截断：字节截断会把多字节中文劈成非法 UTF-8，TG 整条 400
-			list = string([]rune(list)[:3800]) + "\n…（超长截断）"
-		}
-		caption := title + "\n" + list
-		first := items[0]
-		switch {
-		case len(first.PosterData) > 0:
-			go sendTelegramPhotoData(cfg.TG, caption, first.PosterData)
-		case first.PosterURL != "":
-			go sendTelegramPhoto(cfg.TG, title, list, first.PosterURL)
-		default:
-			go sendTelegram(cfg.TG, caption)
-		}
+		// VICETK：逐部发六行模版卡片（fanart+剧情，与单条同款）——一部一张。
+		// 串行 1.2s 间隔（TG 限流）；每部独立失败日志——一部卡死不拖垮整轮
+		go func() {
+			defer func() {
+				if v := recover(); v != nil {
+					log.Printf("[通知] ✗ TG 逐部通知循环异常退出: %v", v)
+				}
+			}()
+			sent, failed := 0, 0
+			for i, e := range items {
+				if i > 0 {
+					time.Sleep(1200 * time.Millisecond)
+				}
+				caption := tgIngestCaptionHTML(e)
+				var err error
+				var via string
+				switch {
+				case e.BackdropURL != "":
+					via = "fanart"
+					err = sendTelegramPhotoHTML(cfg.TG, caption, e.BackdropURL)
+				case len(e.PosterData) > 0:
+					via = "poster-bytes"
+					err = sendTelegramPhotoData(cfg.TG, caption, e.PosterData)
+				case e.PosterURL != "":
+					via = "poster-url"
+					err = sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
+				default:
+					via = "text"
+					err = sendTelegram(cfg.TG, caption)
+				}
+				log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
+				if err != nil {
+					failed++
+					log.Printf("[通知] ○ TG 卡片《%s》发送失败: %v", e.headline(), err)
+				} else {
+					sent++
+				}
+			}
+			log.Printf("[通知] ○ TG 逐部通知完成：成功 %d / 失败 %d（共 %d 部）", sent, failed, len(items))
+		}()
 	}
 	// 飞书 / QQ OneBot / QQ 官方：文本汇总
 	sendExtraChannels(cfg, notifyMsg{Kind: kindIngest, Title: title, Content: strings.Join(lines, "\n"), Image: items[0].PosterURL})
-	log.Printf("[通知] 聚合入库通知已发送: %d 部", len(items))
+	// 逐条列出卡片标题：聚合之后「几部、分别是哪几季」是排查时最需要的一行
+	names := make([]string, 0, len(items))
+	for _, e := range items {
+		names = append(names, e.headline())
+	}
+	log.Printf("[通知] 聚合入库通知已发送: %d 部 —— %s", len(items), strings.Join(names, " / "))
 }
 
 // pickPicURL 选企微 news 卡片的封面图。PosterAlt 是 Emby 内网封面直链，
@@ -537,6 +829,7 @@ func sendTelegramPhotoData(cfg TGConfig, caption string, photo []byte) error {
 	w := multipart.NewWriter(&buf)
 	_ = w.WriteField("chat_id", cfg.ChatID)
 	_ = w.WriteField("caption", truncateStr(caption, 1000))
+	_ = w.WriteField("parse_mode", "HTML") // VICETK: 入库 caption 是 HTML 富格式
 	fw, err := w.CreateFormFile("photo", "poster.jpg")
 	if err == nil {
 		_, err = fw.Write(photo)
@@ -576,4 +869,236 @@ func fetchHTTPBytes(url string, timeout time.Duration) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// tgIngestCaptionHTML VICETK 入库卡片 caption（TG HTML 模式，ETK 排版）：
+//
+//	🎬 <b>片名(年份)</b> ✨ 入库成功
+//	🎞️ <b>集数</b>: <code>S01E01-E03</code>（剧集才有）
+//	⏰ <b>时间</b>: <code>2026/12/05 16:57:45</code>
+//	📝 <b>剧情</b>: 200 字截断
+//
+// 排版与 emoji 对齐 ETK handler/telegram.py 的 send_media_notification（2026-12-05 参照落地）。
+// 格式用 HTML 模式（<b> 粗体 / <code> 等宽）而非 MarkdownV2——HTML 转义只 &lt;&gt;&amp; 三字符，
+// 对外部元数据（片名/剧情里的标点）远比 MarkdownV2 的 18 字符转义稳。
+func tgIngestCaptionHTML(e mediaNotifEntry) string {
+	head := e.headline()
+	icon := "🎬"
+	if e.Kind == "剧集" {
+		icon = "📺"
+	}
+	var b strings.Builder
+	// 第 1 行：图标 + 粗体标题 + 粗体入库成功（用户要求：入库成功也粗体）
+	b.WriteString(icon + " <b>" + tgEscape(head) + " ✨ 入库成功</b>\n")
+	// 集数行（剧集才有，与 ETK 🎞️ *集数* 同位）：本季集范围 / 多季范围
+	if e.Kind == "剧集" {
+		if s := e.seasonRange(); s != "" {
+			b.WriteString("🎞️ <b>集数</b>: <code>" + tgEscape(s) + "</code>\n")
+		}
+	}
+	// 时间行（ETK：⏰ *时间*）
+	b.WriteString("⏰ <b>时间</b>: <code>" + time.Now().Format("2006/01/02 15:04:05") + "</code>\n")
+	// 主演行（用户 2026-12-05 要求：片名/入库状态/时间/主演/类型/剧情 六段）
+	if s := e.actorLine(); s != "" {
+		b.WriteString("🌟 <b>主演</b>: " + tgEscape(s) + "\n")
+	}
+	// 类型行
+	if s := e.genreLine(); s != "" {
+		b.WriteString("🏷 <b>类型</b>: " + tgEscape(s) + "\n")
+	}
+	// 剧情行（ETK：📝 *剧情*，200 字）。与上面几行之间空一行（用户 2026-12-05 要求）：
+	// 剧情是一段长文本，紧贴「类型」会读成一整块
+	ov := e.Overview
+	if ov == "" && e.orgMedia != nil {
+		ov = e.orgMedia.Overview
+	}
+	if ov != "" {
+		r := []rune(ov)
+		if len(r) > 200 {
+			r = r[:200]
+		}
+		b.WriteString("\n📝 <b>剧情</b>: " + tgEscape(string(r)))
+	}
+	return truncateStr(b.String(), 1000)
+}
+
+// actorLine 「主演」行：取前 3 位，斜杠分隔（ETK 卡片里主演位就是这个密度）
+func (e mediaNotifEntry) actorLine() string {
+	names := e.Actors
+	if len(names) == 0 && e.orgMedia != nil {
+		names = e.orgMedia.Cast
+	}
+	out := make([]string, 0, 3)
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" || containsStr(out, n) {
+			continue
+		}
+		out = append(out, n)
+		if len(out) == 3 {
+			break
+		}
+	}
+	return strings.Join(out, " / ")
+}
+
+// genreLine 「类型」行：Emby Genres（刮削后中文）；整理侧没有类型时退回二级分类
+func (e mediaNotifEntry) genreLine() string {
+	if len(e.Genres) > 0 {
+		return strings.Join(e.Genres, " / ")
+	}
+	if e.Category != "" && e.Category != e.Kind {
+		return e.Category
+	}
+	return ""
+}
+
+// seasonRange 季集显示：S01E01-E60 / S01E01-E03,E07 / S01-S05（TG 卡片集数行）。
+//
+// 优先用 Emby 事件累积出来的集号（Eps）：一整季 40 条 library.new 并进一张卡后，
+// 这里给出的是这一季真正的集范围，而不是某一集的集号
+func (e mediaNotifEntry) seasonRange() string {
+	if e.Season > 0 && len(e.Eps) > 0 {
+		return fmt.Sprintf("S%02d%s", e.Season, epSpanLabel(e.Eps))
+	}
+	// 整理侧：从文件名解析季号集合（与 episodeRangeWithMissing 同款解析）
+	if len(e.orgVideos) > 0 && e.orgMedia != nil && e.orgMedia.MediaType == "tv" {
+		seasons := map[int]bool{}
+		for _, vf := range e.orgVideos {
+			p := parseVideoInDir(vf, nil, nil)
+			s := p.Season
+			if s == 0 {
+				s = 1
+			}
+			if e.orgMedia.SeasonNum > 0 {
+				s = e.orgMedia.SeasonNum
+			}
+			seasons[s] = true
+		}
+		if len(seasons) > 1 {
+			mn, mx := 1<<30, -1
+			for s := range seasons {
+				if s < mn {
+					mn = s
+				}
+				if s > mx {
+					mx = s
+				}
+			}
+			return fmt.Sprintf("S%02d-S%02d", mn, mx)
+		}
+	}
+	// 单季：季号来自 orgMedia.SeasonNum（缺省 1）
+	n := 1
+	if e.orgMedia != nil && e.orgMedia.SeasonNum > 0 {
+		n = e.orgMedia.SeasonNum
+	}
+	// 集范围（剥离（全）/（缺 …）尾巴）
+	ep := e.Episodes
+	if i := strings.Index(ep, "（"); i > 0 {
+		ep = ep[:i]
+	}
+	if ep == "" {
+		return fmt.Sprintf("S%02d", n)
+	}
+	// ETK 形态：S01E01-E12（季号与集范围连写，无空格）
+	return fmt.Sprintf("S%02d%s", n, ep)
+}
+
+// tgEscape TG HTML 转义
+func tgEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
+}
+
+// sendTelegramHTML TG 卡片纯文本模式：caption 已是 HTML 片段（内部已 tgEscape），
+// 不能再套一层转义（sendTelegram 会整体转义，标签会被打成字面量）
+func sendTelegramHTML(cfg TGConfig, caption string) error {
+	client := &http.Client{Timeout: 20 * time.Second}
+	if proxyURL := getProxyURL(); proxyURL != "" {
+		if pu, err := parseProxyURL(proxyURL); err == nil {
+			client.Transport = &http.Transport{Proxy: pu}
+		}
+	}
+	form := url.Values{
+		"chat_id":                  {cfg.ChatID},
+		"text":                     {truncateStr(caption, 3900)},
+		"parse_mode":               {"HTML"},
+		"disable_web_page_preview": {"true"},
+	}
+	resp, err := client.PostForm(fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", cfg.Token), form)
+	if err != nil {
+		log.Printf("Telegram 发送卡片失败: %v", err)
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		log.Printf("Telegram 发送卡片失败: HTTP %d: %s", resp.StatusCode, truncateStr(string(body), 200))
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// sendTelegramPhotoHTML TG 入库卡片发送：拉图→缩放 431x242（用户模版规格）→
+// 字节直传；拉取/缩放失败退 URL 直发（TG 服务器自己拉）；再退文本
+func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
+	if data, err := fetchHTTPBytes(photoURL, 12*time.Second); err == nil && len(data) > 0 {
+		if scaled := scaleToTelegramCard(data); len(scaled) > 0 {
+			log.Printf("[通知] ○ 卡片首图 %s → 431x242 裁切（%d KB）", truncateStr(photoURL, 120), len(scaled)/1024)
+			return sendTelegramPhotoData(cfg, caption, scaled)
+		}
+		return sendTelegramPhotoData(cfg, caption, data)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	if proxyURL := getProxyURL(); proxyURL != "" {
+		if pu, err := parseProxyURL(proxyURL); err == nil {
+			client.Transport = &http.Transport{Proxy: pu}
+		}
+	}
+	form := url.Values{
+		"chat_id":    {cfg.ChatID},
+		"photo":      {photoURL},
+		"caption":    {truncateStr(caption, 1000)},
+		"parse_mode": {"HTML"},
+	}
+	resp, err := client.PostForm(fmt.Sprintf("https://api.telegram.org/bot%s/sendPhoto", cfg.Token), form)
+	if err != nil {
+		return sendTelegram(cfg, caption)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return sendTelegram(cfg, caption)
+	}
+	return nil
+}
+
+// scaleToTelegramCard 入库卡片首图：431x242（VICETK 用户模版规格）。
+// 原图裁中缩放（cover）保横向比例；JPEG 输出
+func scaleToTelegramCard(data []byte) []byte {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	const w, h = 431, 242
+	bounds := src.Bounds()
+	sw, sh := bounds.Dx(), bounds.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	scale := float64(w) / float64(sw)
+	if hs := float64(h) / float64(sh); hs > scale {
+		scale = hs
+	}
+	cropW := int(float64(w) / scale)
+	cropH := int(float64(h) / scale)
+	x0 := bounds.Min.X + (sw-cropW)/2
+	y0 := bounds.Min.Y + (sh-cropH)/2
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, image.Rect(x0, y0, x0+cropW, y0+cropH), xdraw.Over, nil)
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
+		return nil
+	}
+	return out.Bytes()
 }

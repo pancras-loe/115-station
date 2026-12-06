@@ -109,6 +109,16 @@ func execOrganizeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	return out, nil
 }
 
+// fullParamsFromJob 队列参数 → 执行参数。单独拎出来是为了能单测字段有没有漏传
+// （skip_emby 这类新字段最容易在中间这一层被吃掉）
+func fullParamsFromJob(p *syncJobParams) fullParams {
+	return fullParams{
+		Cid: p.Cid, LocalPath: p.LocalPath,
+		VideoExt: p.VideoExt, ImageExt: p.ImageExt, DataExt: p.DataExt, Mode: p.Mode, AcctOnly: p.AcctOnly,
+		Libraries: p.Libraries, SkipEmby: p.SkipEmby,
+	}
+}
+
 func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	p := decodeJobParams(job).Sync
 	if p == nil || (p.Cid == "" && !p.AcctOnly && p.Libraries == nil) {
@@ -118,11 +128,7 @@ func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		return jobOutcome{Idle: true}, nil // 排队期间附加账号的库都被移除了
 	}
 	setJobProgress("全量同步", progressKeep, progressKeep, "")
-	sum, err := h.executeFullSync(fullParams{
-		Cid: p.Cid, LocalPath: p.LocalPath,
-		VideoExt: p.VideoExt, ImageExt: p.ImageExt, DataExt: p.DataExt, Mode: p.Mode, AcctOnly: p.AcctOnly,
-		Libraries: p.Libraries,
-	})
+	sum, err := h.executeFullSync(fullParamsFromJob(p))
 	if err != nil {
 		return jobOutcome{}, err
 	}
@@ -154,12 +160,12 @@ func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 func execIncrJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	var p incrParams
 	if s := decodeJobParams(job).Sync; s != nil {
-		p = normalizeIncrParams(s.Cid, s.LocalPath, s.VideoExt, s.ImageExt, s.DataExt, 0)
+		p = incrParamsWithConfig(h, s)
 	} else {
 		p = h.incrParamsFromConfig()
 	}
 	if p.Cid == "" || p.Cid == "0" {
-		return jobOutcome{}, errors.New("未配置 115 媒体库目录")
+		return jobOutcome{}, errors.New("未配置 115 媒体库目录（到「同步媒体库 → 全量同步」里选好媒体库目录后重试）")
 	}
 	setJobProgress("增量同步", progressKeep, progressKeep, "")
 	sum, err := h.executeIncrementalSync(p)
@@ -173,6 +179,31 @@ func execIncrJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		msg += incrQueuedRoundsNote(roundHist.busySince(job.CreatedAt), sum.Round)
 	}
 	return jobOutcome{Message: msg}, nil
+}
+
+// incrParamsWithConfig 入队参数与「全量同步」配置合并：请求里给了就以请求为准，
+// 没给的部分用配置兜底。
+//
+// 任务中心「增量同步」按钮只发一个空对象（它的语义就是「按已保存的配置跑一轮」），
+// 而 normalizeIncrParams 会把空 cid 归一成 "0"，紧接着被门禁判成「未配置 115 媒体库目录」
+// —— 配置里明明有 cid，点了却跑不起来（2026-12-05 现场）。空 cid 不是「没配」，
+// 是「没在请求里指定」，该由配置兜底；配置里也没有才是真的没配
+func incrParamsWithConfig(h *Handler, s *syncJobParams) incrParams {
+	p := normalizeIncrParams(s.Cid, s.LocalPath, s.VideoExt, s.ImageExt, s.DataExt, 0)
+	cfg := h.incrParamsFromConfig()
+	if strings.TrimSpace(s.Cid) == "" {
+		p.Cid = cfg.Cid
+	}
+	if len(p.VideoExt) == 0 {
+		p.VideoExt = cfg.VideoExt
+	}
+	if len(p.ImageExt) == 0 {
+		p.ImageExt = cfg.ImageExt
+	}
+	if len(p.DataExt) == 0 {
+		p.DataExt = cfg.DataExt
+	}
+	return p
 }
 
 // incrQueuedRoundsNote 手动增量排队期间，30 秒一轮的自动轮询多半已经把事件拉走处理完了，

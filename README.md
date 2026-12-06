@@ -106,6 +106,8 @@ docker compose up -d
 
 打开 `http://<服务器IP>:6060` 登录，总览顶部的**上手清单**会一步步带你：登录 115 → 建媒体库 → 全量同步 → 接 Emby（客户端走 6086 端口）→ 整理第一部片。
 
+**VICETK 多路径映射部署（多 Strm 库 / 本地媒体库 / 挂载库）**：参考 `docker-compose.vicetk.example.yml`——每个库一行显式映射（strm/本地库 ↔ `/media/<库名>`；双库模式挂载库 ↔ `/mnt/cloudnas/<库名>:ro` 探测源），配合媒体库页的「同步模式=网盘+挂载双库」实现播放走 Strm 302 直链、媒体信息走挂载快速探测。
+
 **更新**：「系统配置 → 版本更新」点「立即更新」或给机器人发 `/update`，不需要挂 Docker socket；也可以 `docker compose pull && docker compose up -d`。
 
 <details>

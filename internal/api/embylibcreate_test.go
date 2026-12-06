@@ -62,8 +62,8 @@ func TestPlanEmbyLibsAgainstEmby(t *testing.T) {
 		{Name: "动画", CollectionType: "tvshows", Locations: []string{"/mnt/media/A/动漫/日本"}},
 	}
 	cs := planEmbyLibs(dirs, folders, "/media#/mnt/media", nil)
-	if c := findCand(t, cs, "cat:电影/华语电影"); c.Action != embyLibSkip || c.Paths[0].State != embyPathCovered {
-		t.Fatalf("已覆盖：%+v", c)
+	if c := findCand(t, cs, "cat:电影/华语电影"); c.Action != embyLibRepair || c.Paths[0].State != embyPathCovered {
+		t.Fatalf("已覆盖改判修复：%+v", c)
 	}
 	if c := findCand(t, cs, "cat:电影/欧美电影"); c.Action != embyLibAdd || c.TargetID != "42" {
 		t.Fatalf("同名加路径：%+v", c)
@@ -168,6 +168,52 @@ func TestBuildEmbyLibOptions(t *testing.T) {
 	}
 }
 
+// 本站刮削的库只开 VICETK NFO 保存器并且真的写本地（2026-12 需求）；
+// Emby 里没有这个保存器（插件没装/没启用）时回退成旧行为——保存器留空、带一条提醒
+func TestBuildEmbyLibOptionsVicetkSaver(t *testing.T) {
+	// 装了插件：保存器清单里有两个
+	var withPlugin embyAvailOpts
+	if err := json.Unmarshal([]byte(`{"MetadataSavers":[{"Name":"Nfo"},{"Name":"VICETK NFO"}]}`), &withPlugin); err != nil {
+		t.Fatal(err)
+	}
+	opts, warns := buildEmbyLibOptionsEx(&withPlugin, embyLibMovies, embyScrapeStation, []string{"/mnt/a"}, embyLibOptsReq{})
+	if got := strings.Join(opts["MetadataSavers"].([]string), ","); got != vicetkNfoSaverName {
+		t.Fatalf("本站刮削只开 %s，实际 %q", vicetkNfoSaverName, got)
+	}
+	if opts["SaveLocalMetadata"] != true {
+		t.Fatalf("本站刮削要让 Emby 写本地 NFO：%+v", opts)
+	}
+	if len(warns) != 0 {
+		t.Fatalf("插件在的时候不该有提醒：%v", warns)
+	}
+
+	// 没装插件：testAvail 的清单里只有 Emby 自带的 Nfo
+	fallback, warns := buildEmbyLibOptionsEx(testAvail(), embyLibMovies, embyScrapeStation, []string{"/mnt/a"}, embyLibOptsReq{})
+	if got := fallback["MetadataSavers"].([]string); len(got) != 0 {
+		t.Fatalf("插件不在时不硬写保存器：%v", got)
+	}
+	if fallback["SaveLocalMetadata"] != false {
+		t.Fatalf("插件不在时跟旧行为一致（不写 NFO）：%+v", fallback)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], vicetkNfoSaverName) {
+		t.Fatalf("要带一条提醒说明插件没装：%v", warns)
+	}
+
+	// 交给 Emby 刮的库不受影响：勾了才开自带的 Nfo
+	offOpts, offWarns := buildEmbyLibOptionsEx(&withPlugin, embyLibMovies, embyScrapeOff, []string{"/mnt/a"}, embyLibOptsReq{SaveNfo: true})
+	if got := strings.Join(offOpts["MetadataSavers"].([]string), ","); got != "Nfo" {
+		t.Fatalf("交给 Emby 刮：保存器仍是自带的 Nfo，实际 %q", got)
+	}
+	if len(offWarns) != 0 {
+		t.Fatalf("交给 Emby 刮不该有保存器提醒：%v", offWarns)
+	}
+	// 读不到 AvailableOptions 时没法校验插件在不在：照写
+	blind, _ := buildEmbyLibOptionsEx(nil, embyLibTV, embyScrapeStation, []string{"/mnt/a"}, embyLibOptsReq{})
+	if got := strings.Join(blind["MetadataSavers"].([]string), ","); got != vicetkNfoSaverName {
+		t.Fatalf("读不到可选项时照写 %s，实际 %q", vicetkNfoSaverName, got)
+	}
+}
+
 // fakeEmbyLibs 假 Emby：记下建了什么库、加了什么路径、提交的选项
 type fakeEmbyLibs struct {
 	mu      sync.Mutex
@@ -195,7 +241,8 @@ func (f *fakeEmbyLibs) handler(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/Library/VirtualFolders":
 		_ = json.NewEncoder(w).Encode(f.folders)
 	case r.URL.Path == "/Libraries/AvailableOptions":
-		w.Write([]byte(`{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}],"ImageFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}]}],"DefaultLibraryOptions":{}}`))
+		// 装了 Emby.Plugin.Link 的 Emby：保存器清单里有本站的 VICETK NFO（真机上就是这样）
+		w.Write([]byte(`{"MetadataSavers":[{"Name":"VICETK NFO"},{"Name":"Nfo"}],"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}],"ImageFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}]}],"DefaultLibraryOptions":{}}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/Library/VirtualFolders":
 		var b struct {
 			LibraryOptions map[string]any `json:"LibraryOptions"`

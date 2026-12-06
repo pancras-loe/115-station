@@ -210,6 +210,12 @@ export interface MediaLib {
   scrape: LibScrape
   /** 本地新产生的 NFO / 图片回传这个库的 115 目录（监控上传，每库一个开关） */
   upload: boolean
+  /** 探测模式：strm302 = 传统 302（探测走网盘直链）；dual = 网盘+挂载双源（探测走挂载 ffprobe） */
+  sync_mode: string
+  /** dual 模式挂载根（绝对路径） */
+  mount_root: string
+  /** dual 且挂载可读 */
+  mount_ok: boolean
   /** 台账里已经有这个库的内容：本地目录不能再改 */
   local_locked: boolean
   last_sync?: LibSyncStat
@@ -258,6 +264,10 @@ export interface MediaLibReq {
   scrape: LibScrape
   /** 不带 = 不改 */
   upload?: boolean
+  /** 不带 = 不改 */
+  sync_mode?: string
+  /** 不带 = 不改 */
+  mount_root?: string
 }
 
 export const getMediaLibs = () => http.get<MediaLibsView>('/media-libs')
@@ -407,7 +417,7 @@ export interface EmbyLibCand {
   libs: string[]
   paths: EmbyLibPath[]
   /** create 新建 / add 给 Emby 里同名的库加路径 / skip 不动 */
-  action: 'create' | 'add' | 'skip'
+  action: 'create' | 'add' | 'skip' | 'repair'
   target?: string
   why?: string
   note?: string
@@ -448,3 +458,20 @@ export const embyLibPlan = (overrides: EmbyLibOverride[] = []) => http.post<Emby
 export const embyLibCreate = (req: EmbyLibCreateReq) =>
   // 几十个库、每个三四个请求：不用默认的 60 秒超时
   http.post<{ results: EmbyLibResult[]; ok: number; failed: number; message: string }>('/emby/libraries/create', req, { timeoutMs: 600_000 })
+
+/** 批量改元数据保存器的结果（后端 embymetadatafix.go） */
+export interface EmbySaverFixResult {
+  /** 改成了几个 */
+  ok: number
+  failed: { name: string; error: string }[]
+  /** 没动的库：已经是对的、合集之类没有保存器的、Emby 没给选项的 */
+  skipped: { name: string; reason: string }[]
+  message: string
+}
+
+/**
+ * 把 Emby 里现有媒体库的元数据保存器统一改成只开 VICETK NFO。
+ * 只动保存器两项，其余选项原样回写；已经是目标状态的库跳过，重复点也安全
+ */
+export const embyLibFixMetadataSavers = () =>
+  http.post<EmbySaverFixResult>('/emby/libraries/fix-metadata-savers', {}, { timeoutMs: 120_000 })
