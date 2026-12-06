@@ -91,6 +91,14 @@ func (k embyRefreshKind) label() string {
 	return "入库"
 }
 
+// action 刷新通知的动作（Go→插件契约，camelCase：added / deleted）
+func (k embyRefreshKind) action() string {
+	if k == embyRefreshDeleted {
+		return "deleted"
+	}
+	return "added"
+}
+
 // embyItemRefreshMax 同一个媒体库内最多精确刷几个条目，超过就整库刷一次。
 // 精确刷要先按路径查条目 id（一次 GET / 条），批量清理时几百次查询
 // 比整库扫一次还贵 —— 这个阈值就是「省一次全库扫」和「别把 Emby 打爆」的分界
@@ -194,6 +202,71 @@ func notifyEmbyPathsAs(localPaths []string, kind embyRefreshKind, ingest, pan bo
 		return
 	}
 
+	// 删除的 webhook 回声抑制：与走哪条通道无关，必须无条件保留
+	if kind == embyRefreshDeleted {
+		for _, local := range localPaths {
+			markEmbyDeleted(embyPathOf(cfg, local), pan)
+		}
+	}
+
+	// 插件优先：把片目清单交给 Link 插件在 Emby 进程内执行刷新 + 回填 / 只删条目。
+	// 成功则本轮结束（不再直连）；失败（令牌发现失败 / HTTP 错 / 全量拒绝）回退直连
+	if tryNotifyEmbyPlugin(cfg, localPaths, kind) {
+		return
+	}
+
+	notifyEmbyDirect(cfg, localPaths, kind, ingest, verifyLocal...)
+}
+
+// tryNotifyEmbyPlugin 插件优先通道：把片目清单交给 Link 插件进程内执行刷新/回填/删条目。
+// 返回 true 表示插件已受理（本轮结束，不再直连）；false 表示应回退直连。
+func tryNotifyEmbyPlugin(cfg embyRefreshCfg, localPaths []string, kind embyRefreshKind) (ok bool) {
+	token := linkServiceEventToken()
+	if token == "" {
+		return false
+	}
+
+	items := make([]linkRefreshItem, 0, len(localPaths))
+	for _, local := range dedupeStrings(localPaths) {
+		if local == "" {
+			continue
+		}
+		ep := embyPathOf(cfg, local)
+		if ep == "" {
+			continue
+		}
+		items = append(items, linkRefreshItem{
+			Path:         ep,
+			Action:       kind.action(),
+			RestoreMedia: kind == embyRefreshAdded, // 删除不回填
+			ReScrape:     false,
+		})
+	}
+	if len(items) == 0 {
+		return false
+	}
+
+	if err := linkRefreshNotify(cfg.ServerURL, cfg.APIKey, token, items); err != nil {
+		if err == errLinkTokenInvalid {
+			// 令牌可能被 link-service 轮换了：强制重读 state.json 再试一次
+			if fresh := linkServiceEventTokenForce(); fresh != "" && fresh != token {
+				if linkRefreshNotify(cfg.ServerURL, cfg.APIKey, fresh, items) == nil {
+					log.Printf("[Emby] ✔ 已通知 Link 插件刷新（%s）：%d 条（令牌轮换后重试成功）", kind.label(), len(items))
+					return true
+				}
+			}
+		}
+		log.Printf("[Emby] ○ 插件刷新通知未受理，回退直连：%v", err)
+		return false
+	}
+
+	log.Printf("[Emby] ✔ 已通知 Link 插件刷新（%s）：%d 条", kind.label(), len(items))
+	return true
+}
+
+// notifyEmbyDirect 直连 Emby API 的原有三级降级（条目刷→库刷→/Library/Media/Updated）。
+// 插件通道失败时的兜底，逻辑与改造前完全一致。
+func notifyEmbyDirect(cfg embyRefreshCfg, localPaths []string, kind embyRefreshKind, ingest bool, verifyLocal ...string) {
 	// 媒体库列表懒加载：删条目与下面的分桶共用一次查询，
 	// 而挂载掉线那种「一个请求都不该发」的情况下一次也不查
 	var libs []embyMediaFolder
@@ -206,13 +279,6 @@ func notifyEmbyPathsAs(localPaths []string, kind embyRefreshKind, ingest, pan bo
 	}
 
 	if kind == embyRefreshDeleted {
-		// 这批删除是本站自己做的（洗版让位、增量同步清 strm、深度删除）。
-		// Emby 处理完会把 library.deleted 推回来，那条事件不该再当成
-		// 「有人在 Emby 里删了东西」推一条通知给用户；
-		// 网盘删除引起的（pan）另记一笔，webhook 那边改推「网盘删除」
-		for _, local := range localPaths {
-			markEmbyDeleted(embyPathOf(cfg, local), pan)
-		}
 		// 精确删掉的路径不再进入刷新流程；全删干净就整轮结束
 		if localPaths = embyDeleteItems(cfg, loadLibs, localPaths); len(localPaths) == 0 {
 			return

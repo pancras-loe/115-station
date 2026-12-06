@@ -42,6 +42,12 @@ services:
       # 或者整根一起挂（多库共用，少写几行）：
       # - /mnt/cloudnas:/mnt/cloudnas:ro
 
+      # ---- Link 插件 EventToken 自动发现（只读挂载 link-service 的 state.json）----
+      # 插件承接「通知 Emby 更新」时，VICETK 从这里读 event_token 直调插件
+      # /api/link/refresh-notify（双头 X-Emby-Token + X-Link-Token）。文件缺失或读不到
+      # 就自动退回直连 Emby API，行为与未部署插件时完全一致
+      - /opt/link-service/state.json:/opt/link-service/state.json:ro
+
     environment:
       - TZ=Asia/Shanghai
       - MEDIA_ROOT=/media       # 媒体根（容器内固定约定，勿改）
