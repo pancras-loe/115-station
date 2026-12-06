@@ -622,6 +622,11 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/emby/libraries/create", h.EmbyLibCreate)
 		// 已有媒体库的元数据保存器批量改成只开 VICETK NFO（embymetadatafix.go）
 		protected.POST("/emby/libraries/fix-metadata-savers", h.EmbyLibFixMetadataSavers)
+		// P5 一期：63 项库默认配置（embylibdefaults*.go）。手动触发 + 幂等重跑 +
+		// dry_run diff + per-项 verify；F-P5-4 门槛（VICETK Provider 未注册 400 零回写）
+		protected.POST("/emby/libraries/apply-defaults", h.EmbyLibApplyDefaults)
+		protected.GET("/emby/libraries/defaults-settings", h.EmbyLibDefaultsSettings)
+		protected.POST("/emby/libraries/defaults-settings", h.EmbyLibDefaultsSettings)
 		protected.GET("/scrape/status", h.ScrapeStatus)
 
 		// 影视转存 · 木咖（不太灵系影视库，搜索匿名/资源需 VIP token）
