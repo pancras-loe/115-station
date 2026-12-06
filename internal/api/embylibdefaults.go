@@ -417,8 +417,13 @@ func applyEmbyDefaults(raw map[string]any, scope, scrape string, avail *embyAvai
 	setIf("ExtractChapterImagesDuringLibraryScan", false)
 	setIf("EnableMarkerDetection", false)
 	setIf("EnableMarkerDetectionDuringLibraryScan", false)
-	setIf("EnableTrickplayImageExtraction", false)
-	setIf("ExtractTrickplayImagesDuringLibraryScan", false)
+	// Jellyfin 独有的缩略进度图（Emby 4.10 LibraryOptions 无此二键，POST 后回读 None）：
+	// 仍然写入（写 Jellyfin 兼容口径），但**不记 fields、不参与幂等判定**——
+	// 否则 Emby 不落库 → 每次重跑都「有变化」→ 永远不幂等（收官窗口实测）。
+	// checkEmbyLib 仍会从真库读这两个键报「开着抽帧」的问题（scrapeprovider.go 读的是
+	// bool 零值，Emby 侧恒 false → 恒不报，语义一致）
+	out["EnableTrickplayImageExtraction"] = false
+	out["ExtractTrickplayImagesDuringLibraryScan"] = false
 	// G3：Realtime（nil = 不写，批量默认不动——裁决 2）
 	if pol.Realtime != nil {
 		setIf("EnableRealtimeMonitor", *pol.Realtime)

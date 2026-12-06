@@ -137,12 +137,17 @@ func TestApplyDefaultsTopLevelFields(t *testing.T) {
 }
 
 // 2：幂等——对已达标输出再跑一遍 fields 为空
+// （Trickplay 两键是 Jellyfin 兼容写、不参与 diff：Emby 回读恒 None，若计入 fields
+//  就永远不幂等——收官窗口实测后修正的语义）
 func TestApplyDefaultsIdempotent(t *testing.T) {
 	av := mkAvail(true)
 	once, _, _ := applyEmbyDefaults(mkCur(), "movies", "station", av, embyDefaultsPolicy{SaveSavers: true, Fetchers: true})
 	_, fields2, _ := applyEmbyDefaults(once, "movies", "station", av, embyDefaultsPolicy{SaveSavers: true, Fetchers: true})
 	if len(fields2) != 0 {
 		t.Fatalf("幂等再跑 fields 应为空，实际 %v", fields2)
+	}
+	if once["EnableTrickplayImageExtraction"] != false {
+		t.Fatal("Trickplay 仍应写出 false（Jellyfin 兼容）")
 	}
 }
 
