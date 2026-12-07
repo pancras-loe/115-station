@@ -249,8 +249,62 @@ func (r *titleRun) put(d metaDest, name string, data []byte, how string) bool {
 	if d.Local != "" {
 		r.st.written = append(r.st.written, filepath.Join(d.Local, name))
 	}
-	r.logv("✎ %s%s → %s", name, how, metaDestText(d))
+	// VICETK: 图片类产物用中文类别标签的简洁日志（用户要求：去 URL/大小/耗时，
+	// 一眼看出拉了哪类图到哪部片）。非图片产物（NFO/字幕等）保留原明细格式
+	if kind, ok := scrapeImageKindLabel(name); ok {
+		switch kind {
+		case "季图像":
+			r.logv("【季图像】拉取完成 -%s → %s", name, destShort(d))
+		case "集图像":
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+			base = strings.TrimSuffix(base, "-thumb")
+			r.logv("【集图像】拉取完成 ✎ %s → %s", base, destShort(d))
+		default:
+			r.logv("【%s】拉取完成 ✎ → %s", kind, destShort(d))
+		}
+	} else {
+		r.logv("✎ %s%s → %s", name, how, metaDestText(d))
+	}
 	return true
+}
+
+// scrapeImageKindLabel 图片产物文件名 → 中文类别（真图才算；NFO 等返回 false）
+func scrapeImageKindLabel(name string) (string, bool) {
+	n := strings.ToLower(name)
+	switch {
+	case n == "poster.jpg" || n == "poster.png":
+		return "海报", true
+	case n == "fanart.jpg" || n == "fanart.png":
+		return "背景图", true
+	case n == "landscape.jpg" || n == "landscape.png":
+		return "缩略图", true
+	case n == "clearlogo.png" || n == "clearlogo.jpg" || n == "logo.png" || n == "logo.jpg":
+		return "徽标", true
+	case strings.HasPrefix(n, "season") && strings.HasSuffix(n, "-poster.jpg") || strings.HasSuffix(n, "-poster.png"):
+		return "季图像", true
+	case strings.HasSuffix(n, "-thumb.jpg") || strings.HasSuffix(n, "-thumb.png"):
+		return "集图像", true
+	case n == "backdrop.jpg" || n == "backdrop.png":
+		return "背景图", true
+	}
+	// -poster / -fanart 等按视频名的横幅变体
+	base := filepath.Base(n)
+	if strings.HasSuffix(base, "-poster.jpg") || strings.HasSuffix(base, "-poster.png") {
+		return "海报", true
+	}
+	if strings.HasSuffix(base, "-fanart.jpg") || strings.HasSuffix(base, "-fanart.png") {
+		return "背景图", true
+	}
+	return "", false
+}
+
+// destShort 日志里的目标短路径（片目层级：分类/片目，去掉媒体根前缀长路径）
+func destShort(d metaDest) string {
+	s := metaDestText(d)
+	if root := strings.TrimRight(localMediaRoot(), "/"); root != "" && strings.HasPrefix(s, root+"/") {
+		return s[len(root)+1:]
+	}
+	return s
 }
 
 func metaDestText(d metaDest) string {
@@ -497,6 +551,7 @@ func (r *titleRun) movieNFO(body []byte) {
 		return
 	}
 	nfo := nfoMovie{
+		LockData: true,
 		Title: d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.ReleaseDate), Premiered: d.ReleaseDate,
@@ -510,9 +565,16 @@ func (r *titleRun) movieNFO(body []byte) {
 	for _, g := range d.Genres {
 		nfo.Genres = append(nfo.Genres, g.Name)
 	}
-	nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
-	nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
+	// VICETK：omit_director_emby 开（默认）→ NFO 不写导演/编剧元素。
+	// Emby NFO 导入器固定把导演插到 People 最前（演员顺序被压）；导演信息
+	// 由演职人员补全写进 Emby，不丢。Kodi 等播放器需要时在刮削设置里关掉。
+	if !loadScrapeCfg().OmitDirectorEmby {
+		nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
+		nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
+	}
 	nfo.Actors = nfoActorsOf(d.Credits.Cast)
+	// VICETK：豆瓣/IMDb 演员角色中文（vicetkdouban.go）——片名搜豆瓣条目再取演职员
+	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Title, nfo.Year, "movie")
 	for _, pc := range d.ProductionCompanies {
 		nfo.Studios = append(nfo.Studios, pc.Name)
 	}
@@ -531,7 +593,10 @@ func (r *titleRun) movieNFO(body []byte) {
 			continue
 		}
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(dest, name, b, "")
+			if r.put(dest, name, b, "") {
+				// VICETK：缓存这份 NFO（Emby FullRefresh 覆写后回写用，见 vicetktransmark.go）
+				vicetkCacheScrapedNFO("movie", r.tmdbID, filepath.Join(dest.Local, name), b)
+			}
 		}
 	}
 }
@@ -550,6 +615,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		Networks []struct {
 			Name string `json:"name"`
 		} `json:"networks"`
+		IMDbID string `json:"imdb_id"`
 		Credits struct {
 			Cast []tmdbCastMember `json:"cast"`
 		} `json:"credits"`
@@ -568,6 +634,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		return
 	}
 	nfo := nfoTVShow{
+		LockData: true,
 		Title: d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.FirstAirDate), Premiered: d.FirstAirDate,
@@ -587,10 +654,13 @@ func (r *titleRun) tvNFO(body []byte) {
 		cast = d.Credits.Cast
 	}
 	nfo.Actors = nfoActorsOf(cast)
+	vicetkScrapeMergeDouban(&nfo.Actors, d.IMDbID, d.Name, nfo.Year, "tv") // VICETK：豆瓣/IMDb 角色中文
 	r.s.rep.sub("剧 / 季 NFO", 0, 0, "tvshow.nfo")
 	if !r.skip(t.Dir, "tvshow.nfo") {
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(t.Dir, "tvshow.nfo", b, "")
+			if r.put(t.Dir, "tvshow.nfo", b, "") {
+				vicetkCacheScrapedNFO("tv", r.tmdbID, filepath.Join(t.Dir.Local, "tvshow.nfo"), b)
+			}
 		}
 	}
 	// 季级 NFO：季名 / 简介 / 首播都在详情的 seasons 里，不用再按季请求

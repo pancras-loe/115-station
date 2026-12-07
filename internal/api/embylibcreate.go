@@ -51,11 +51,18 @@ const (
 	embyLibMixed  = "mixed"
 )
 
+// vicetkNfoSaverName 本站插件 Emby.Plugin.Link 注册的元数据保存器名字。
+// 注意中间有个空格（Emby.Plugin.Link/VicetkNfoSaver.cs 的 `public string Name => "VICETK NFO";`），
+// 跟 Emby 自带那个 `Nfo` 是两个东西：自带的会按 Emby 自己的口径把本站写好的 NFO 整份重写掉，
+// 所以本站刮削的库只开这一个。字面量只在这里出现一次，其余地方都用这个常量
+const vicetkNfoSaverName = "VICETK NFO"
+
 // 一个候选怎么处理
 const (
 	embyLibCreate = "create" // 新建
 	embyLibAdd    = "add"    // 给 Emby 里同名的库加路径
 	embyLibSkip   = "skip"   // 不动（Why 说明）
+	embyLibRepair = "repair" // 库在：做完整性检测（路径缺补、选项固化、自检），2026-12-05
 )
 
 // 一个路径的状态
@@ -144,9 +151,18 @@ func gatherEmbyLibDirs() (dirs []embyLibDir, warnings []string) {
 	root := strings.TrimRight(strings.ReplaceAll(mediaRoot(), `\`, "/"), "/")
 	legacy := ""
 	for _, l := range loadLibraries() {
+		// VICETK: Local 空（老数据迁移：跟随网盘目录名）不再跳过——回退网盘路径末段，
+		// 让总库（如 /ESrtm）也能出现在「在 Emby 建库」候选里做全量建库
 		local := normLibLocal(l.Local)
 		if local == "" {
-			continue
+			seg := strings.Trim(strings.ReplaceAll(filepath.ToSlash(l.Path), "\\", "/"), "/")
+			if seg != "" {
+				local = seg[strings.LastIndex(seg, "/")+1:]
+			}
+			if strings.TrimSpace(local) == "" {
+				warnings = append(warnings, fmt.Sprintf("「%s」没有本地目录也没有网盘路径，跳过", l.Name))
+				continue
+			}
 		}
 		abs := root + "/" + local
 		mode := l.Scrape
@@ -157,6 +173,24 @@ func gatherEmbyLibDirs() (dirs []embyLibDir, warnings []string) {
 			mode = legacy
 		}
 		base := embyLibDir{LibName: l.Name, Scrape: mode}
+		// VICETK: Local 空 = 跟随网盘目录名的总库——网盘目录树是用户自己建的（分类与
+		// 本站规则无关），「在 Emby 建库」按【网盘真实一级子目录】出候选（目录即库，
+		// Type 按目录名猜），不按分类方案虚构路径——虚构的路径在 strm 树里不存在，
+		// Emby 建出来扫不到内容（2026-12-05 用户实测踩坑）
+		if strings.TrimSpace(l.Local) == "" {
+			subs := localSubdirs(filepath.FromSlash(abs))
+			if len(subs) == 0 {
+				warnings = append(warnings, fmt.Sprintf("「%s」的本地目录 %s 下还没有子目录：跑过全量同步再来", l.Name, abs))
+				continue
+			}
+			for _, s := range subs {
+				d := base
+				d.Key, d.Name, d.Type = fmt.Sprintf("lib:%d/%s", l.ID, s), s, guessEmbyLibType(s)
+				d.Local = abs + "/" + s
+				dirs = append(dirs, d)
+			}
+			continue
+		}
 		switch {
 		case l.SchemeID != 0:
 			if _, ok := schemeByID(l.SchemeID); !ok {
@@ -353,7 +387,9 @@ func planEmbyLibs(dirs []embyLibDir, folders []embyVirtualFolder, pathMapping st
 		}
 		switch {
 		case nNew == 0 && allPathsCovered(c.Paths):
-			c.Action, c.Why = embyLibSkip, "已经都在 Emby 里"
+			// VICETK: 库在≠完整——路径可能缺、选项可能漂、扫描可能没跑完。
+			// 改判 repair：执行层做完整性检测与修复（路径缺补/选项固化/自检/触发扫描）
+			c.Action, c.Why = embyLibRepair, "库在，做完整性检测与修复"
 		case nNew == 0:
 			c.Action, c.Why = embyLibSkip, "没有能加进 Emby 的路径（见各路径的说明）"
 		default:
@@ -467,8 +503,16 @@ var embyFallbackTypes = map[string][]string{
 	embyLibMixed:  {"Movie", "Series", "Season", "Episode", "Person"},
 }
 
-// buildEmbyLibOptions 纯函数：新库的 LibraryOptions
+// buildEmbyLibOptions 纯函数：新库的 LibraryOptions（不带提示的旧入口，留给只关心选项的调用方 / 老测试）
 func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []string, o embyLibOptsReq) map[string]any {
+	opts, _ := buildEmbyLibOptionsEx(avail, typ, scrape, paths, o)
+	return opts
+}
+
+// buildEmbyLibOptionsEx 纯函数：新库的 LibraryOptions + 要告诉用户的提醒。
+// 提醒只影响「建完怎么说」，不影响选项本身怎么填
+func buildEmbyLibOptionsEx(avail *embyAvailOpts, typ, scrape string, paths []string, o embyLibOptsReq) (map[string]any, []string) {
+	var warns []string
 	opts := map[string]any{}
 	if avail != nil {
 		for k, v := range avail.DefaultLibraryOptions {
@@ -491,20 +535,37 @@ func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []strin
 	opts["PreferredMetadataLanguage"] = "zh-CN"
 	opts["PreferredImageLanguage"] = "zh-CN"
 	opts["MetadataCountryCode"] = "CN"
-	saveNfo := off && o.SaveNfo
-	opts["SaveLocalMetadata"] = saveNfo
+	// ---- 元数据保存器 ----
+	// 本站刮削（2026-12 需求）：默认只开 VICETK NFO，并且要让 Emby 真的写本地 NFO（SaveLocalMetadata）。
+	// 为什么不是 Emby 自带的 Nfo：它按自己的口径写，把本站写好的 NFO 整份重写一遍。
+	// 交给 Emby 刮：保持旧行为——用户勾了「让 Emby 写 NFO」才开自带的 Nfo。
+	saveLocal := false
 	savers := []string{}
-	if saveNfo {
-		if avail != nil {
-			for _, s := range avail.MetadataSavers {
-				if strings.EqualFold(s.Name, "Nfo") {
-					savers = append(savers, s.Name)
+	if off {
+		if o.SaveNfo {
+			saveLocal = true
+			if avail != nil {
+				if name := embySaverName(avail.MetadataSavers, "Nfo"); name != "" {
+					savers = append(savers, name)
 				}
+			} else {
+				savers = append(savers, "Nfo")
 			}
-		} else {
-			savers = append(savers, "Nfo")
 		}
+	} else if avail == nil {
+		// 读不到 AvailableOptions：没法校验插件在不在，只能照写本地常量（插件是本站配套的，正常都装了）
+		savers = append(savers, vicetkNfoSaverName)
+		saveLocal = true
+	} else if name := embySaverName(avail.MetadataSavers, vicetkNfoSaverName); name != "" {
+		// 找到了：用 Emby 自己的写法（大小写 / 前后空格以 Emby 为准，跟下面 off 分支同一个道理）
+		savers = append(savers, name)
+		saveLocal = true
+	} else {
+		// 读到了但清单里没有，说明插件没装 / 没启用——硬写进去 Emby 会存成个空保存器，反倒不写 NFO 了
+		warns = append(warns, "Emby 里没找到 "+vicetkNfoSaverName+" 保存器（插件没装或没启用）：这个库先没开元数据保存器，"+
+			"装好 Emby.Plugin.Link 后到媒体库的元数据设置里勾一次，或用刮削页的「批量改成只开 VICETK NFO」")
 	}
+	opts["SaveLocalMetadata"] = saveLocal
 	opts["MetadataSavers"] = savers
 	// 一定要读本站写的 NFO（交给 Emby 刮的库也读：用户自己放的 NFO 优先）
 	var disabled []string
@@ -525,36 +586,38 @@ func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []strin
 	}
 	opts["PathInfos"] = pis
 
-	enabledOf := func(list []embyOptInfo, person bool) (on, order []string) {
-		on, order = []string{}, []string{}
-		for _, f := range list {
-			order = append(order, f.Name)
-		}
-		if person || !off {
-			return on, order
-		}
-		for _, f := range list {
-			if f.DefaultEnabled {
-				on = append(on, f.Name)
+	// P5 Link 2.0 delta：影视库四类型（Movie/Series/Season/Episode）的 fetcher 启用集
+	// 按 embyTypeDesired 白名单写（与 apply-defaults 的 mergeEmbyTypeOptions 同口径），
+	// 不再沿用旧逻辑「本站刮的库写空 []」。写空会让 Emby 后续 FullRefresh 毫秒级空转
+	// （不跑任何 fetcher），刮削后补写的 NFO 再也读不进演员等信息（真机缺陷1根因）。
+	// Person / BoxSet 等非影视类型保持旧行为：不开下载器，order 全量。
+	enabledWhitelist := func(list []embyOptInfo, wants []string) []string {
+		on := []string{}
+		for _, want := range wants {
+			if got := embyOptName(list, want); got != "" {
+				on = append(on, got)
 			}
 		}
-		if len(on) == 0 {
-			for _, f := range list {
-				if strings.EqualFold(f.Name, "TheMovieDb") {
-					on = append(on, f.Name)
-				}
-			}
-		}
-		return on, order
+		return on
 	}
 	var types []map[string]any
 	if avail != nil && len(avail.TypeOptions) > 0 {
 		for _, t := range avail.TypeOptions {
-			person := t.Type == "Person"
-			meta, metaOrder := enabledOf(t.MetadataFetchers, person)
-			img, imgOrder := enabledOf(t.ImageFetchers, person)
-			to := map[string]any{"Type": t.Type, "MetadataFetchers": meta, "MetadataFetcherOrder": metaOrder,
-				"ImageFetchers": img, "ImageFetcherOrder": imgOrder}
+			to := map[string]any{"Type": t.Type}
+			if embyTypeSet[t.Type] {
+				metaW, imgW := embyTypeDesired(t.Type)
+				meta := enabledWhitelist(t.MetadataFetchers, metaW)
+				img := enabledWhitelist(t.ImageFetchers, imgW)
+				to["MetadataFetchers"] = meta
+				to["MetadataFetcherOrder"] = embyOrderFetchers(meta, nil, t.MetadataFetchers)
+				to["ImageFetchers"] = img
+				to["ImageFetcherOrder"] = embyOrderFetchers(img, nil, t.ImageFetchers)
+			} else {
+				to["MetadataFetchers"] = []string{}
+				to["MetadataFetcherOrder"] = embyOrderFetchers(nil, nil, t.MetadataFetchers)
+				to["ImageFetchers"] = []string{}
+				to["ImageFetcherOrder"] = embyOrderFetchers(nil, nil, t.ImageFetchers)
+			}
 			if len(t.DefaultImageOptions) > 0 && string(t.DefaultImageOptions) != "null" {
 				to["ImageOptions"] = t.DefaultImageOptions
 			}
@@ -562,15 +625,32 @@ func buildEmbyLibOptions(avail *embyAvailOpts, typ, scrape string, paths []strin
 		}
 	} else {
 		for _, t := range embyFallbackTypes[typ] {
-			on := []string{}
-			if off && t != "Person" {
-				on = []string{"TheMovieDb"}
+			meta, img := []string{}, []string{}
+			if embyTypeSet[t] {
+				meta, img = embyTypeDesired(t)
 			}
-			types = append(types, map[string]any{"Type": t, "MetadataFetchers": on, "ImageFetchers": on})
+			types = append(types, map[string]any{
+				"Type":                 t,
+				"MetadataFetchers":     meta,
+				"MetadataFetcherOrder": meta,
+				"ImageFetchers":        img,
+				"ImageFetcherOrder":    img,
+			})
 		}
 	}
 	opts["TypeOptions"] = types
-	return opts
+	return opts, warns
+}
+
+// embySaverName 在 Emby 给的保存器清单里按名字（忽略大小写）找出实际的写法；没有返回空串。
+// 拿 Emby 自己的写法而不是本地字面量：大小写 / 前后空格在插件不同版本里不一定一致
+func embySaverName(list []embyOptInfo, want string) string {
+	for _, s := range list {
+		if strings.EqualFold(strings.TrimSpace(s.Name), strings.TrimSpace(want)) {
+			return s.Name
+		}
+	}
+	return ""
 }
 
 // ---- 调 Emby ----
@@ -635,7 +715,8 @@ func applyEmbyLib(cl embyLibClient, c embyLibCand, avail *embyAvailOpts, o embyL
 	r := embyLibResult{Key: c.Key, Name: c.Name, Action: c.Action, Paths: []string{}}
 	var paths []string
 	for _, p := range c.Paths {
-		if p.State != embyPathNew {
+		// repair：期望路径全量参与检测（已 Covered 的也要查在 Emby 侧是否真的落上）
+		if c.Action != embyLibRepair && p.State != embyPathNew {
 			continue
 		}
 		// 分类目录还没有片时本地可能还不存在：Emby 加不存在的路径会报错，先建出空目录（只在媒体根下，与写 STRM 同一个地方）
@@ -646,12 +727,55 @@ func applyEmbyLib(cl embyLibClient, c embyLibCand, avail *embyAvailOpts, o embyL
 		paths = append(paths, p.Emby)
 	}
 	r.Paths = paths
-	if len(paths) == 0 {
+	if len(paths) == 0 && c.Action != embyLibRepair {
 		r.Error = "没有能加进 Emby 的路径"
 		return r
 	}
-	opts := buildEmbyLibOptions(avail, c.Type, c.Scrape, paths, o)
+	opts, optWarns := buildEmbyLibOptionsEx(avail, c.Type, c.Scrape, paths, o)
+	// add 只给 Emby 里已有的库加路径、不动它的选项：保存器的提醒跟它无关，别往上堆
+	if c.Action != embyLibAdd {
+		r.Warns = append(r.Warns, optWarns...)
+	}
 	target := c.Name
+
+	// repair：库已在——逐路径查漏补缺 → 选项固化 → 自检
+	if c.Action == embyLibRepair {
+		f, ok := findEmbyFolder(cl.cfg, c.Name)
+		if !ok {
+			// 库其实不在（映射判断有误或刚被删）：降级为新建，走下方通用分支
+			c.Action = embyLibCreate
+			r.Action = embyLibCreate
+		} else {
+			fixed := 0
+			for _, ep := range paths {
+				if folderHasLocation(f, ep) {
+					continue
+				}
+				body := map[string]any{"Name": f.Name, "Id": f.ItemID, "Path": ep, "PathInfo": map[string]any{"Path": ep}}
+				if err := cl.do(http.MethodPost, "/Library/VirtualFolders/Paths", url.Values{"refreshLibrary": {"false"}}, body); err != nil {
+					r.Warns = append(r.Warns, fmt.Sprintf("补路径 %s 失败：%v", ep, err))
+					continue
+				}
+				fixed++
+				r.Paths = append(r.Paths, ep)
+			}
+			if f.ItemID != "" {
+				if err := cl.do(http.MethodPost, "/Library/VirtualFolders/LibraryOptions", url.Values{"id": {f.ItemID}},
+					map[string]any{"Id": f.ItemID, "LibraryOptions": opts}); err != nil {
+					r.Warns = append(r.Warns, "选项固化失败："+err.Error())
+				}
+			}
+			if f2, ok2 := findEmbyFolder(cl.cfg, c.Name); ok2 {
+				for _, p := range c.Paths {
+					r.Warns = append(r.Warns, missingLocations(f2, []string{p.Emby})...)
+				}
+				r.Warns = append(r.Warns, embyLibSelfCheck(f2, c.Scrape, o)...)
+			}
+			r.OK = true
+			log.Printf("[Emby建库] ✓ 修复完成：%s（补路径 %d 个，选项已固化）", c.Name, fixed)
+			return r
+		}
+	}
 
 	switch c.Action {
 	case embyLibCreate:

@@ -6,6 +6,7 @@ import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
 import { RefreshCw, Trash2 } from '@lucide/vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
+import { http } from '@/api'
 import { systemApi } from '@/api'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 import { logToneOf } from '@/utils/logTone'
@@ -46,6 +47,41 @@ const filtered = computed(() => {
 
 const toneOf = logToneOf
 
+// ---- 日志级别开关（log-level：simple / verbose / debug）----
+// 三档的语义：
+//   simple 只留关键节点与异常
+//   verbose 加上过程性日志（整理/同步的每一步）
+//   debug   再加上「本来就该跳过」的判定记录（入库回声、改名回声、容器条目），
+//           排查「这张卡为什么没推」时才开
+const logLevel = ref<'simple' | 'verbose' | 'debug'>('verbose')
+const verbose = computed(() => logLevel.value !== 'simple')
+const debug = computed(() => logLevel.value === 'debug')
+
+async function loadLevel() {
+  try {
+    const v = await http.get<{ level?: string }>('/system/log-level')
+    const lv = (v as { level?: string })?.level
+    logLevel.value = lv === 'simple' || lv === 'debug' ? lv : 'verbose'
+  } catch {
+    logLevel.value = 'verbose'
+  }
+}
+
+async function setLevel(next: 'simple' | 'verbose' | 'debug') {
+  const prev = logLevel.value
+  logLevel.value = next
+  try {
+    await systemApi.setLogLevel(next)
+  } catch {
+    logLevel.value = prev
+  }
+}
+
+const toggleVerbose = (on: boolean) => void setLevel(on ? 'verbose' : 'simple')
+const toggleDebug = (on: boolean) => void setLevel(on ? 'debug' : 'verbose')
+
+onMounted(() => void loadLevel())
+
 let timer: number | undefined
 function startTimer() {
   stopTimer()
@@ -82,6 +118,14 @@ onUnmounted(stopTimer)
   <SectionCard title="任务日志" :hint="`共 ${filtered.length} 行`">
     <template #extra>
       <div class="tools">
+        <div class="log-mode">
+          <span class="log-mode-label">详细模式</span>
+          <HSwitch :model-value="verbose" aria-label="详细日志模式" @update:model-value="toggleVerbose" />
+        </div>
+        <div v-if="verbose" class="log-mode">
+          <span class="log-mode-label">调试</span>
+          <HSwitch :model-value="debug" aria-label="调试日志" @update:model-value="toggleDebug" />
+        </div>
         <HInput v-model="keyword" placeholder="过滤关键字" clearable class="filter" />
         <label class="auto">
           <HSwitch v-model="autoRefresh" />
@@ -157,6 +201,16 @@ onUnmounted(stopTimer)
 .line.dim {
   color: var(--c-text-3);
 }
+/* 分类配色（用户 2026-12-06 指定，深色底可读） */
+.line.ingest {
+  color: #ffff99;
+}
+.line.notify {
+  color: #4da6ff;
+}
+.line.probe {
+  color: #dc73ff;
+}
 
 .state {
   margin: 0;
@@ -175,5 +229,17 @@ onUnmounted(stopTimer)
   .auto span {
     display: none;
   }
+}
+</style>
+
+<style scoped>
+.log-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.log-mode-label {
+  font-size: 13px;
+  color: var(--muted);
 }
 </style>

@@ -20,6 +20,7 @@ import {
   ImageDown,
   Upload,
   LayoutGrid,
+  RefreshCw,
   List,
   Pencil,
   Plus,
@@ -33,8 +34,11 @@ import HButton from '@/components/hero/HButton.vue'
 import HSegmented from '@/components/hero/HSegmented.vue'
 import MediaLibDialog from './MediaLibDialog.vue'
 import MediaLibBatchDialog from './MediaLibBatchDialog.vue'
-import EmbyLibCreateDialog from './EmbyLibCreateDialog.vue'
 import { libraryApi } from '@/api'
+import { runFull as runFullSyncApi } from '@/api/sync'
+import { useSetting } from '@/composables/useSetting'
+import { defaultFull } from '@/pages/strm/fullSetting'
+import { useQueueStore } from '@/stores/queue'
 import type { LibSyncStat, MediaLib, MediaLibsView } from '@/api/library'
 import { fullTime, relTime } from '@/utils/time'
 import { toastError, useFeedback } from '@/composables/useFeedback'
@@ -46,22 +50,39 @@ const { message, dialog } = useFeedback()
 const editing = ref<MediaLib | null>(null)
 const dialogShow = ref(false)
 const batchShow = ref(false)
-const embyShow = ref(false)
+
+/** VICETK: 单库「同步建库」——按该库网盘目录在本地 strm 目录内全量建目录与 strm。
+ *  2026-12 起彻底不碰 Emby（skip_emby）：Emby 媒体库由用户自己在 Emby 后台手动添加，
+ *  这里只做「本地按网盘目录建目录 + 写 STRM」这一件事 */
+const syncing = ref<Set<number>>(new Set())
+const fullSetting = useSetting<ReturnType<typeof defaultFull>>('full', defaultFull())
+const queue = useQueueStore()
+async function syncLib(l: MediaLib) {
+  if (syncing.value.has(l.id)) return
+  syncing.value.add(l.id)
+  try {
+    const s = fullSetting.saved.value || fullSetting.model.value || defaultFull()
+    const d = await runFullSyncApi({
+      library_ids: [l.id],
+      local_path: s.local_path || '/media',
+      video_ext: s.video_ext,
+      image_ext: s.image_ext,
+      data_ext: s.data_ext,
+      mode: 'fast',
+      // 不通知 Emby 刷新：这个按钮的语义只是「本地按网盘目录建目录 + 写 STRM」
+      skip_emby: true,
+    })
+    message.success(`「${l.name}」同步建库已提交`)
+    void queue.submitted(d.job_id)
+  } catch (e) {
+    toastError(e, '提交同步建库失败')
+  } finally {
+    syncing.value.delete(l.id)
+  }
+}
 
 function apply(v: MediaLibsView) {
   emit('update', v)
-}
-
-/** 有几个库没全进 Emby（按钮上的小数字） */
-const embyGaps = computed(() => props.view?.libs.filter((l) => l.emby && !l.emby.covered).length ?? 0)
-
-/** Emby 里建了库：重读一次，库卡片上的覆盖情况跟着变 */
-async function reloadView() {
-  try {
-    apply(await libraryApi.getMediaLibs())
-  } catch {
-    // 读不到就等下次打开页面
-  }
 }
 
 function openNew() {
@@ -179,7 +200,8 @@ function embyBrief(l: MediaLib): { text: string; warn: boolean; tip: string } | 
     return { text: `${e.missing.length} 个目录没进 Emby`, warn: true, tip: e.missing.join('\n') }
   if (e.partial) return { text: 'Emby 覆盖了部分目录', warn: false, tip: '' }
   if (e.unmapped) return { text: '路径映射换算不出', warn: true, tip: '设置 → Emby → 路径映射' }
-  return { text: 'Emby 里还没有', warn: true, tip: e.suggest ? `在 Emby 里添加 ${e.suggest}` : '' }
+  // 中性提示：Emby 媒体库由用户自己在 Emby 后台添加（本站不再代建库，页面顶上也没有按钮了）
+  return { text: 'Emby 里还没有', warn: true, tip: e.suggest ? `在 Emby 后台添加 ${e.suggest}` : '' }
 }
 function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
   const s = l.last_sync
@@ -190,16 +212,12 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
 </script>
 
 <template>
-  <SectionCard
-    title="媒体库"
-    :hint="`每个库：115 目录 → 本地目录（都在本地媒体根 ${view?.media_root ?? '/media'} 下，环境变量 MEDIA_ROOT）；放进它的转存文件夹的内容整理进它`"
-  >
+  <SectionCard title="媒体库">
     <template #extra>
       <div v-if="view?.libs.length" class="extra">
         <HSegmented v-model="viewMode" :options="VIEWS" size="sm" aria-label="显示方式" />
-        <HButton v-if="view.emby_configured && !view.emby_error" size="sm" variant="secondary" @click="embyShow = true">
-          <Tv :size="14" />在 Emby 建库<span v-if="embyGaps" class="gap-dot">{{ embyGaps }}</span>
-        </HButton>
+        <!-- 不再提供「在 Emby 建库」：Emby 媒体库由用户在 Emby 后台自己加（2026-12 需求），这里只留一句说明 -->
+        <span v-if="view.emby_configured && !view.emby_error" class="tip">Emby 媒体库请在 Emby 后台手动添加</span>
         <HButton size="sm" variant="secondary" @click="batchShow = true"><FolderPlus :size="14" />批量添加</HButton>
         <HButton size="sm" variant="primary" @click="openNew"><Plus :size="14" />添加媒体库</HButton>
       </div>
@@ -230,7 +248,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
         </button>
         <p class="empty-alt">
           电影、剧集、动漫都在同一个目录下？
-          <button type="button" class="more" @click="batchShow = true">选上级目录批量添加</button>
+          <button type="button" class="more" @click="openNew">添加时勾「子目录自动建库」，一键全建</button>
         </p>
       </div>
 
@@ -243,11 +261,12 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <span class="tag" :class="{ 'tag-on': l.organize }">{{ l.organize ? '本站整理' : '只同步' }}</span>
             </div>
             <div class="row-route">
-              <span class="row-path" :title="`115：${l.path || `cid ${l.cid}`}`"><Cloud :size="13" />{{ l.path || `cid ${l.cid}` }}</span>
+              <span class="row-path" :title="`网盘：${l.path || `cid ${l.cid}`}`"><Cloud :size="13" />{{ l.path || `cid ${l.cid}` }}</span>
               <ArrowRight :size="13" class="route-arrow" />
               <code class="row-path" :title="`本地：${l.local_abs}`"><HardDrive :size="13" />{{ l.local_abs }}</code>
             </div>
             <div class="lib-ops">
+              <HButton size="sm" variant="ghost" :loading="syncing.has(l.id)" :aria-label="`同步建库 ${l.name}`" :title="`按网盘目录在本地 strm 目录内全量建目录与 strm`" @click="syncLib(l)"><RefreshCw :size="14" /></HButton>
               <HButton size="sm" variant="ghost" :aria-label="`修改 ${l.name}`" @click="openEdit(l)"><Pencil :size="14" /></HButton>
               <HButton size="sm" variant="ghost" :aria-label="`删除 ${l.name}`" @click="remove(l)"><Trash2 :size="14" /></HButton>
             </div>
@@ -257,6 +276,9 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <FolderInput :size="12" /><span>{{ l.organize ? l.staging_path || `cid ${l.staging_cid}` : '没设转存' }}</span>
             </li>
             <li><FolderTree :size="12" /><span>{{ l.scheme_id ? l.scheme_name : '不分类' }}</span></li>
+            <li :class="{ ok: l.sync_mode === 'dual' }" :title="l.sync_mode === 'dual' ? `网盘+挂载双库：播放走 Strm 302，媒体信息走挂载探测（${l.mount_root}）` : '网盘>Strm库：传统 302，媒体信息与播放都走网盘直连'">
+              <HardDrive :size="12" /><span>{{ l.sync_mode === 'dual' ? (l.mount_ok ? '双库·挂载就绪' : '双库·挂载不可读') : '网盘>Strm' }}</span>
+            </li>
             <li><ImageDown :size="12" /><span>{{ SCRAPE_TEXT[l.scrape] || l.scrape }}</span></li>
             <li :class="{ ok: l.upload }" :title="l.upload ? '本地新产生的 NFO / 图片回传 115' : '只写本地，不往网盘写'">
               <Upload :size="12" /><span>{{ l.upload ? '回传 115' : '不回传' }}</span>
@@ -279,6 +301,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
               <span class="tag" :class="{ 'tag-on': l.organize }">{{ l.organize ? '本站整理' : '只同步' }}</span>
             </div>
             <div class="lib-ops">
+              <HButton size="sm" variant="secondary" :loading="syncing.has(l.id)" @click="syncLib(l)"><RefreshCw :size="14" />同步建库</HButton>
               <HButton size="sm" variant="secondary" @click="openEdit(l)"><Pencil :size="14" />修改</HButton>
               <HButton size="sm" variant="ghost" :aria-label="`删除 ${l.name}`" @click="remove(l)"><Trash2 :size="14" /></HButton>
             </div>
@@ -287,7 +310,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
           <!-- 一个库最要紧的是这条映射：115 哪个目录 → 本地哪个目录 -->
           <div class="route">
             <div class="end">
-              <span class="end-label"><Cloud :size="12" />115</span>
+              <span class="end-label"><Cloud :size="12" />网盘</span>
               <span class="end-path" :title="l.path || `cid ${l.cid}`">{{ l.path || `cid ${l.cid}` }}</span>
             </div>
             <ArrowRight :size="15" class="route-arrow" />
@@ -307,6 +330,8 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
             <dd>{{ l.scheme_id ? l.scheme_name : '不分类（片目直接放在库目录下）' }}</dd>
             <dt><ImageDown :size="13" />刮削</dt>
             <dd>{{ SCRAPE_TEXT[l.scrape] || l.scrape }}</dd>
+            <dt>同步模式</dt>
+            <dd>{{ l.sync_mode === 'dual' ? (l.mount_ok ? '双库·挂载就绪' : '双库·挂载不可读') : '网盘>Strm' }}</dd>
             <dt><Upload :size="13" />上传</dt>
             <dd>
               <span v-if="l.upload">本地新产生的 NFO / 图片回传 115</span>
@@ -335,7 +360,7 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
                 <span v-else-if="l.emby.partial">Emby 覆盖了这个库下面的部分目录</span>
                 <span v-else-if="l.emby.unmapped" class="warn"><TriangleAlert :size="13" />路径映射换算不出这个库在 Emby 里的路径（设置 → Emby → 路径映射）</span>
                 <span v-else class="warn">
-                  <TriangleAlert :size="13" />Emby 里还没有这个目录<template v-if="l.emby.suggest">：在 Emby 里添加 <code>{{ l.emby.suggest }}</code></template>
+                  <TriangleAlert :size="13" />Emby 里还没有这个目录<template v-if="l.emby.suggest">：在 Emby 后台添加 <code>{{ l.emby.suggest }}</code></template>
                 </span>
               </dd>
             </template>
@@ -354,8 +379,9 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
     <p v-else-if="loading" class="muted">正在读取…</p>
 
     <MediaLibDialog v-if="view" v-model:show="dialogShow" :view="view" :lib="editing" @saved="apply" />
+
     <MediaLibBatchDialog v-if="view" v-model:show="batchShow" :view="view" @saved="apply" />
-    <EmbyLibCreateDialog v-model:show="embyShow" @done="reloadView" />
+    <!-- VICETK: 网盘目录自动建库 -->
   </SectionCard>
 </template>
 
@@ -424,15 +450,10 @@ function syncBrief(l: MediaLib): { text: string; warn: boolean; tip: string } {
   align-items: center;
   gap: 8px;
 }
-.gap-dot {
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--warning);
-  color: var(--warning-foreground);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
+/* 原来「在 Emby 建库」按钮的位置：一句 muted 说明，不占按钮的视觉重量 */
+.tip {
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 /* 列表：一个库一张横扁小卡片，第一行名字 / 映射 / 操作，第二行一串小字信息 */

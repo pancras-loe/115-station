@@ -234,6 +234,25 @@ type DeepDeleteRecord struct {
 	CreatedAt time.Time `json:"created_at" gorm:"index"`
 }
 
+// DeepDeleteTombstone 「只清本地」删除留下的墓碑。
+//
+// 背景：Emby 里删条目，九成是「不想在媒体库里看到」，不等于要销毁 115 上的原始视频。
+// 所以深度删除默认只删本地 STRM 树与台账行。但网盘文件还在，下一次全量同步会照着
+// 网盘清单把 STRM 原样生成回来、海报墙重新出现 —— 删除等于白做。
+//
+// 这里按本地相对路径记一笔，applySyncResults 落盘前据此跳过。
+// 用户在深度删除流水页点「恢复」就删掉这行，再扫一次库片就回来了。
+// 只记 dir / file 两种粒度：整目录删的记目录，认不出布局退化成逐文件删的记文件。
+type DeepDeleteTombstone struct {
+	ID      uint   `json:"id" gorm:"primaryKey"`
+	RelPath string `json:"rel_path" gorm:"index;size:500"` // 本地相对路径（含库名前缀）
+	Kind    string `json:"kind" gorm:"size:16"`            // dir / file
+	Title   string `json:"title" gorm:"size:255"`          // 从路径推出的片名，给人看的
+	Reason  string `json:"reason" gorm:"size:32"`          // 来源：emby_webhook / manual …
+
+	CreatedAt time.Time `json:"created_at" gorm:"index"`
+}
+
 // DownloadLink 来源链接：一条 = 一次提交的磁力/ed2k/HTTP/FTP 离线下载，
 // 或一次 115 分享转存。它自己不再单独成页，只给整理记录当「来源」——
 // 内容整理时按产物 fid / 名字认领（OrganizeRecord.LinkID），记录页据此带出原始链接。
@@ -453,6 +472,46 @@ type PersonMeta struct {
 	FetchedAt   time.Time `json:"fetched_at"`
 }
 
+// VicetkRoleMeta VICETK 定制：AI 翻译的角色名缓存（按 TMDB 人物 id + 角色原文）。
+// 同一演员在不同片里角色不同，所以联合主键带上 Character 原文。
+// ZhRole 为空 = 翻译过但失败 / AI 给不出结果，配合 FetchedAt 做退避，不反复烧 Token。
+// 写 NFO 的 <role> 前查它（api/roletranslate.go），命中就不再调 AI
+type VicetkRoleMeta struct {
+	TmdbID    int       `json:"tmdb_id" gorm:"primaryKey;autoIncrement:false"`
+	Character string    `json:"character" gorm:"primaryKey;size:255"` // 角色名原文
+	ZhRole    string    `json:"zh_role" gorm:"size:255"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+// VicetkTranslatedMark VICETK：片目级「已翻译」标记（api/vicetktransmark.go）。
+// NFO 带中文角色名落盘成功后写一条；再刮削时命中即跳过 AI 角色翻译（防重复烧 Token，
+// 对齐 ETK processed_log）。深度模式清空全表重翻。
+type VicetkTranslatedMark struct {
+	TmdbID    int       `json:"tmdb_id" gorm:"primaryKey;autoIncrement:false"`
+	MediaType string    `json:"media_type" gorm:"primaryKey;size:20"` // movie / tv
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// VicetkTextMeta VICETK：通用 AI 文本翻译缓存（api/vicetkpeopleai.go）。
+// Kind = name（人名）/ bio（简介）；Src 原文，Zh 中文，FetchedAt 退避。
+// TMDB 缺中文名/简介时（zh_name_ai / zh_bio_ai 开关）用，命中即不调 AI。
+type VicetkTextMeta struct {
+	Kind      string    `json:"kind" gorm:"primaryKey;size:20"`
+	Src       string    `json:"src" gorm:"primaryKey;size:500"`
+	Zh        string    `json:"zh" gorm:"size:500"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+// VicetkDoubanCast VICETK：豆瓣演员表的缓存（api/vicetkdouban.go）。
+// IMDbID 主键（frodo 按 imdb 反查豆瓣 subject）；CastJSON = 演员中文名→角色中文名；
+// 空串 = 拉取失败记退避（7 天），免得每轮刮削都撞豆瓣速率限制。
+type VicetkDoubanCast struct {
+	IMDbID     string    `json:"imdb_id" gorm:"primaryKey;size:20"`
+	CastJSON   string    `json:"cast_json" gorm:"type:text"`
+	FetchedAt  time.Time `json:"fetched_at"`
+}
+
 // EmbyPersonMark 演职人员补全对 Emby 人物条目的记账（按 Emby 人物 id）。
 // TMDB 上没有头像 / 没有中文名 / 对不上号的人物很多，不记账的话每晚都要把它们重新问一遍。
 // 补全成功（头像、中文名都有了）即删行
@@ -465,6 +524,60 @@ type EmbyPersonMark struct {
 	NextAt    time.Time `json:"next_at" gorm:"index"` // 此前不再处理
 	Note      string    `json:"note" gorm:"size:255"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// EmbyMeta VICETK「同步媒体数据」：Emby 已入库影片/剧集的文本元数据快照（api/vicetkembymeta.go）。
+// 只存文本（编号 / 标题 / 年份 / 类型 / 演员 / 简介 / 路径 / 集数），图片与媒体文件不落库。
+// 海报墙、自动整理确认、元数据补全、演员信息、媒体库统计都读这张表，不再每次去 Emby 分页拉
+type EmbyMeta struct {
+	ItemID     string    `json:"item_id" gorm:"primaryKey;size:64"` // Emby 条目 id（Movie / Series）
+	Type       string    `json:"type" gorm:"size:20;index"`        // movie / tv
+	Name       string    `json:"name" gorm:"size:512"`             // Emby 条目名
+	TmdbID     string    `json:"tmdb_id" gorm:"size:32;index"`     // ProviderIds.Tmdb（空 = Emby 没认出）
+	ImdbID     string    `json:"imdb_id" gorm:"size:24"`
+	Year       int       `json:"year"`
+	GenresJSON string    `json:"genres_json" gorm:"size:512"`   // 类型（JSON 数组）
+	PeopleJSON string    `json:"people_json" gorm:"type:text"`  // 演职人员（JSON：name/character/role/tmdb_person_id）
+	Overview   string    `json:"overview" gorm:"type:text"`     // 简介
+	Path       string    `json:"path" gorm:"size:1024;index"`   // Emby 条目路径（换算本地用）
+	LocalKey   string    `json:"local_key" gorm:"size:512;index"` // 对上的台账片目 key（对不上为空）
+	CommunityRating float64 `json:"community_rating"`
+	RuntimeMin  int       `json:"runtime_min"`
+	HasPoster  bool      `json:"has_poster"` // Emby 里有主图（图片本身不下载，只记有无）
+	HasBackdrop bool     `json:"has_backdrop"`
+	SyncedAt   time.Time `json:"synced_at" gorm:"index"`
+}
+
+// EmbyPlayEvent Link 2.0 事件通道（api/link_events.go）：Emby 行为事件一行一条。
+// 播放 5 类（start/pause/halfway/stop）+ 评分（item.rate）落这里，
+// 「最近播放 / 继续观看 / 评分同步」的数据底座（link2 设计 §7.1 P2）。
+//
+// ⚠️ 有意不落 SyncEvent：那是 115 生活事件的游标驱动表（EventID 单调递增参与
+// fullSync 游标推进、pending 流水线按 115 事件名分发），混入 Emby 行为事件会被
+// 增量流水线当垃圾消费并污染事件边界。独立表让「谁消费什么」干净分开。
+// 去重（halfway 一次播放一条）在插件侧（T03 relay 的 R18 限流 + 同 session 去重）做；
+// 本表以 (item_guid, event, occurred_at) 唯一键兜插件重试补发的重放
+type EmbyPlayEvent struct {
+	ID                 uint      `json:"id" gorm:"primaryKey"`
+	Event              string    `json:"event" gorm:"size:40;uniqueIndex:idx_emby_play_dedup,priority:1"` // playback.start/pause/halfway/stop / item.rate
+	ItemGUID           string    `json:"item_guid" gorm:"size:64;uniqueIndex:idx_emby_play_dedup,priority:2"` // Emby 对外 id（Guid N 格式 32 hex）
+	OccurredAt         time.Time `json:"occurred_at" gorm:"uniqueIndex:idx_emby_play_dedup,priority:3"`
+	ItemID             string    `json:"item_id" gorm:"size:32;index"` // Emby 内部 id（long 的字符串形态），做条目关联键
+	ItemType           string    `json:"item_type" gorm:"size:20"`
+	ItemName           string    `json:"item_name" gorm:"size:500"`
+	ItemPath           string    `json:"item_path" gorm:"size:1024"`
+	SeriesID           string    `json:"series_id" gorm:"size:64"`
+	SeasonNumber       *int      `json:"season_number"`
+	EpisodeNumber      *int      `json:"episode_number"`
+	RunTimeTicks       *int64    `json:"run_time_ticks"`
+	UserName           string    `json:"user_name" gorm:"size:200"`
+	DeviceName         string    `json:"device_name" gorm:"size:200"`
+	ClientName         string    `json:"client_name" gorm:"size:200"`
+	PlayMethod         string    `json:"play_method" gorm:"size:40"`
+	PositionTicks      *int64    `json:"position_ticks"`
+	PlayedToCompletion *bool     `json:"played_to_completion"`
+	Rating             *float64  `json:"rating"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 // MetaFillMark 媒体信息补全（影视刮削页，api/metafill.go）对片目补刮的记账（按台账片目 key）。
@@ -745,6 +858,18 @@ type Library struct {
 	Path    string `json:"path" gorm:"size:1000"` // 网盘绝对路径，选目录时记下的，给人看
 	// Local 本地目录：媒体根（MEDIA_ROOT，默认 /media）下的相对路径，可以多级（电影/主号）；各库之间不能重名、不能互相包含
 	Local string `json:"local" gorm:"size:500;not null"`
+	// Kind VICETK 库类型：strm = 302 直链库（视频在网盘，本地只放 .strm，默认）；
+	// local = 本地影视库（视频文件就在本地磁盘/内网存储，不走 302）。
+	// 空 = 按 strm 处理（老数据兼容）。刮削/翻译对两种库都生效（vicetklocal.go）
+	Kind string `json:"kind" gorm:"size:16;default:strm"`
+	// SyncMode 探测/媒体信息获取模式（2026-12-05）：
+	//   strm302 = 传统 302（探测走网盘直链，默认；空同 strm302 老数据兼容）
+	//   dual    = 网盘+挂载双源（播放走 strm 302 直链；媒体信息由 VICETK 对挂载内
+	//             同名真实文件 ffprobe 后经 Link 插件直写，见 vicetkprobe.go）
+	SyncMode string `json:"sync_mode" gorm:"size:16;default:strm302"`
+	// MountRoot 双库模式用：挂载根（如 /mnt/cloudnas），库内相对路径与网盘树一致；
+	// 空 = 未配置挂载（dual 模式下回退 strm302 行为）
+	MountRoot string `json:"mount_root" gorm:"size:500"`
 	// StagingCid 转存/待整理文件夹（和网盘目录同一个账号）；空 = 只同步不整理
 	StagingCid  string `json:"staging_cid" gorm:"size:64"`
 	StagingPath string `json:"staging_path" gorm:"size:1000"`
@@ -831,13 +956,20 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&EventSuppress{},
 		&PathCache{},
 		&DeepDeleteRecord{},
+		&DeepDeleteTombstone{},
 		&RecognizeMemory{},
 		&TaskJob{},
 		&EmbyExtractMark{},
 		&MediaProbe{},
 		&PersonMeta{},
 		&EmbyPersonMark{},
+		&VicetkRoleMeta{},
+		&VicetkTranslatedMark{},
+		&VicetkTextMeta{},
+		&VicetkDoubanCast{},
 		&MetaFillMark{},
+		&EmbyMeta{},
+		&EmbyPlayEvent{},
 		&ScrapeArtGap{},
 		&Subscription{},
 		&SubAttempt{},

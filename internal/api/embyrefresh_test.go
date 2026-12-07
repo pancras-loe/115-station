@@ -34,7 +34,15 @@ type fakeEmby struct {
 	itemType  string           // 查到的条目类型，空= Movie。Folder = Emby 只建了目录条目、影片还没入库
 	childHit  bool             // 按 ParentId 查子条目时回一个 Movie（影片条目挂在 .strm 上、不在目录上）
 	parentQ   []string         // /Items 查询用的 ParentId 参数
-	srv       *httptest.Server
+	// 插件通道（POST /api/link/refresh-notify）的收包与响应控制
+	pluginHits      []string
+	pluginEmbyToken string
+	pluginLinkToken string
+	pluginBody      []byte
+	pluginStatus    int // 非 0 时插件端点返回该状态码
+	pluginAccepted  int
+	pluginRejected  int
+	srv             *httptest.Server
 }
 
 func newFakeEmby(t *testing.T, locations []string, lookupHit bool) *fakeEmby {
@@ -90,6 +98,19 @@ func newFakeEmbyLibs(t *testing.T, libs []map[string]any, lookupHit bool) *fakeE
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"Items": items})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/link/refresh-notify":
+			body, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.pluginHits = append(f.pluginHits, r.Method+" "+r.URL.Path)
+			f.pluginEmbyToken = r.Header.Get("X-Emby-Token")
+			f.pluginLinkToken = r.Header.Get("X-Link-Token")
+			f.pluginBody = body
+			f.mu.Unlock()
+			if f.pluginStatus != 0 {
+				w.WriteHeader(f.pluginStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Accepted": f.pluginAccepted, "Rejected": f.pluginRejected})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/Refresh"):
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/Items/"):
@@ -138,6 +159,11 @@ func setupEmbyRefreshCfg(t *testing.T, serverURL, root string) {
 	t.Helper()
 	notifyConfigSource = &config.Config{DataDir: t.TempDir(), ConfigDir: t.TempDir()}
 	t.Cleanup(func() { notifyConfigSource = nil })
+	// 默认禁用插件通道：宿主机 /opt/link-service/state.json 若存在会让每个用例先打插件端点，
+	// 污染直连路径的断言。要测插件通道的用例用 setupLinkServiceStateFile 覆盖
+	t.Setenv("LINK_SERVICE_STATE_FILE", filepath.Join(t.TempDir(), "no-link-state.json"))
+	resetLinkServiceTokenCache()
+	t.Cleanup(resetLinkServiceTokenCache)
 	// 入库回查是分钟级的后台协程，假服务器早就关了；单独用例验证它
 	prevDelays := embyVerifyDelays
 	embyVerifyDelays = nil
@@ -811,5 +837,121 @@ func TestPickMediaHit(t *testing.T) {
 	// 全是目录条目时退回第一个（调用方按 Type 自己判断）
 	if got := pickMediaHit([]embyItemHit{{ID: "9", Type: "Folder"}}); got.ID != "9" {
 		t.Fatalf("退回第一个失败: %+v", got)
+	}
+}
+
+// ---- 插件优先 + 直连兜底 ----
+
+// 插件通道成功时：打 /api/link/refresh-notify（双头），不再直连刷条目
+func TestNotifyEmbyRefreshPrefersPlugin(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeEmby(t, []string{filepath.ToSlash(root)}, true)
+	f.pluginAccepted = 1
+	setupEmbyRefreshCfg(t, f.srv.URL, root)
+	setupLinkServiceStateFile(t, "tok123")
+
+	dir := filepath.Join(root, "电影", "某片 (2020)")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	(&Handler{}).notifyEmbyRefresh(dir)
+
+	if len(f.pluginHits) == 0 {
+		t.Fatalf("没有走插件通道，实际请求: %v", f.hits)
+	}
+	if f.pluginEmbyToken != "k" {
+		t.Fatalf("X-Emby-Token 不对: %q", f.pluginEmbyToken)
+	}
+	if f.pluginLinkToken != "tok123" {
+		t.Fatalf("X-Link-Token 不对: %q", f.pluginLinkToken)
+	}
+	var payload struct {
+		Items []linkRefreshItem `json:"items"`
+	}
+	if err := json.Unmarshal(f.pluginBody, &payload); err != nil {
+		t.Fatalf("请求体解析失败: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].Action != "added" || !payload.Items[0].RestoreMedia {
+		t.Fatalf("请求体字段不对: %s", f.pluginBody)
+	}
+	for _, h := range f.hits {
+		if strings.HasSuffix(h, "/Refresh") {
+			t.Fatalf("插件已受理，不该再直连刷新: %v", f.hits)
+		}
+	}
+}
+
+// 插件全量拒绝（Accepted=0）时回退直连
+func TestNotifyEmbyRefreshFallsBackToDirectWhenPluginRejectsAll(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeEmby(t, []string{filepath.ToSlash(root)}, true)
+	f.pluginRejected = 1 // Accepted=0
+	setupEmbyRefreshCfg(t, f.srv.URL, root)
+	setupLinkServiceStateFile(t, "tok123")
+
+	dir := filepath.Join(root, "电影", "某片 (2020)")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	(&Handler{}).notifyEmbyRefresh(dir)
+
+	if len(f.pluginHits) == 0 {
+		t.Fatalf("应尝试插件通道，实际请求: %v", f.hits)
+	}
+	if !f.sawHit("POST /Items/item9/Refresh") {
+		t.Fatalf("插件全量拒绝应回退直连刷新: %v", f.hits)
+	}
+}
+
+// 插件 5xx 时回退直连
+func TestNotifyEmbyRefreshFallsBackToDirectWhenPluginDown(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeEmby(t, []string{filepath.ToSlash(root)}, true)
+	f.pluginStatus = http.StatusInternalServerError
+	setupEmbyRefreshCfg(t, f.srv.URL, root)
+	setupLinkServiceStateFile(t, "tok123")
+
+	dir := filepath.Join(root, "电影", "某片 (2020)")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	(&Handler{}).notifyEmbyRefresh(dir)
+
+	if len(f.pluginHits) == 0 {
+		t.Fatalf("应尝试插件通道，实际请求: %v", f.hits)
+	}
+	if !f.sawHit("POST /Items/item9/Refresh") {
+		t.Fatalf("插件 5xx 应回退直连刷新: %v", f.hits)
+	}
+}
+
+// 删除走插件通道：发 action=deleted 且不回填，不再直连 DELETE /Items/{id}
+func TestNotifyEmbyDeletedPrefersPluginDelete(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeEmby(t, []string{filepath.ToSlash(root)}, true)
+	f.pluginAccepted = 1
+	setupEmbyRefreshCfg(t, f.srv.URL, root)
+	setupLinkServiceStateFile(t, "tok123")
+
+	alive := filepath.Join(root, "电影")
+	if err := os.MkdirAll(alive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notifyEmbyDeleted(filepath.Join(alive, "某片 (2020)"))
+
+	if len(f.pluginHits) == 0 {
+		t.Fatalf("没有走插件通道，实际请求: %v", f.hits)
+	}
+	var payload struct {
+		Items []linkRefreshItem `json:"items"`
+	}
+	if err := json.Unmarshal(f.pluginBody, &payload); err != nil {
+		t.Fatalf("请求体解析失败: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].Action != "deleted" || payload.Items[0].RestoreMedia {
+		t.Fatalf("删除应发 action=deleted 且不回填: %s", f.pluginBody)
+	}
+	if len(f.deleted) != 0 {
+		t.Fatalf("插件已受理删除，不该再直连删条目: %v", f.deleted)
 	}
 }

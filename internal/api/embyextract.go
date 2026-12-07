@@ -1064,6 +1064,25 @@ func extractTitleTargets(embyPaths []string, localRoot string, layout libCategor
 				add(titleKeyName(key), titleEmby, paths...)
 				continue
 			}
+			// 认不出片目时退一步：只探**这一轮登记写出的 STRM**。
+			//
+			// 入库确认拿到的常常是片目标题目录本身（增量刷新传的就是最浅目录），
+			// 而「按层级配的库」靠 selfTitleOfAt 认片目，它要求最后一段是文件 ——
+			// 标题目录 + "/_" 这条探针过不了，于是整部新片被当成「在片目之上」跳过，
+			// Emby 里永远 0 条媒体流（2026-12-05 现场：星河战队：入侵）。
+			// takeFresh 只给这一轮真写过的 STRM，数量由本轮决定，
+			// 所以对着分类目录 / 同步根也不会退化成「探整片库」
+			if !isFile {
+				if fresh := takeFresh(filepath.FromSlash(local)); len(fresh) > 0 {
+					paths := make([]string, 0, len(fresh))
+					for _, f := range fresh {
+						paths = append(paths, toEmby(f))
+					}
+					sort.Strings(paths)
+					add(embyPathBase(local), toEmby(filepath.FromSlash(local)), paths...)
+					continue
+				}
+			}
 		}
 		if isFile {
 			add(embyPathBase(p), p, p)

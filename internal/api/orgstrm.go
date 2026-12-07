@@ -124,6 +124,16 @@ func (s *orgSink) useLib(cid string) {
 		cid = ""
 	}
 	s.cur = cid
+	// VICETK: 共享待整理的跨库分流 —— 切库时同步切 libID/acct，整理记录才不会
+	// 错记成首个库（vicetkshared.go）。按 cid 反查媒体库表；查不到保持原值。
+	if cid != "" {
+		for _, l := range loadLibraries() {
+			if l.Cid == cid {
+				s.libID, s.acct, s.libName, s.libResolved = l.ID, l.Account, l.Local, true
+				break
+			}
+		}
+	}
 }
 
 // curLib 当前条目的媒体库 cid（主库时是 libCid）
@@ -241,7 +251,7 @@ func (s *orgSink) commit(ops *pan115Ops, media *TmdbMedia, rootRel, mediaRel str
 			vlog("[整理]     · 落盘 → %s", filepath.Join(s.localRoot, filepath.FromSlash(f.Path), f.Name))
 		}
 	}
-	st := applySyncResults(model.DB, ops, vs, as, s.localRoot, s.domain, s.format, s.keepExt, s.skipExist, rootRel)
+	st := applySyncResults(model.DB, ops, vs, as, s.localRoot, s.domain, s.format, s.keepExt, s.skipExist, rootRel, tombstoneSet{})
 	sc, dl := st.StrmCreated+st.StrmExisting, st.AssetsDownloaded
 	if st.AssetsFailed > 0 {
 		log.Printf("[整理] ○ %s：%d 个附属文件下载失败（增量同步下轮会重试）", rootRel, st.AssetsFailed)
@@ -312,6 +322,10 @@ func (s *orgSink) flushScrape() {
 	jobs := s.autoScrapeJobsLocked()
 	s.mu.Unlock()
 	if len(jobs) == 0 || !s.scrapeOn || s.h == nil {
+		return
+	}
+	// VICETK：触发时机下拉——选了「生成Strm后」就不在自动整理后触发
+	if s.scrapeCfg.ScrapeWhen == "strm" {
 		return
 	}
 	if s.scrapeCfg.LocalRoot == "" {

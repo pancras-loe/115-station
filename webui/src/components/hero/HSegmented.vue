@@ -93,8 +93,10 @@ const inner = computed({
   background: transparent;
 }
 .h-seg-item[data-selected] {
-  background: var(--segment);
-  box-shadow: var(--surface-shadow);
+  /* VICETK：选中态全站统一 = 橙底黑字（与 --accent 主题一致） */
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: var(--accent);
 }
 .h-seg--sm .h-seg-item {
   height: 28px;

@@ -182,6 +182,17 @@ func embyAuthHeader(req *http.Request, key string) {
 	req.Header.Set("X-Emby-Token", key)
 }
 
+// uaVicetkLink 本站出站 Emby 请求统一 User-Agent。
+//
+// 为什么必须显式设置（这是修复一个已发生的静默故障）：Go 的 http.Client 不设 UA 时
+// 会带 Go-http-client/1.1，Link 插件据此把它判成「用户在 Emby 里手动改的」，
+// 给条目打上「已干预」标记后自动刮削就永久停摆——而演员表中文化正是走这个入口。
+// 插件侧排除表（python-requests / ETK / VICETK / Go-http-client）与抑制窗口是双保险，
+// 这里先把「自己人」的身份标清楚。
+func uaVicetkLink() string {
+	return "VICETK-Link/" + buildVersion
+}
+
 // embyRequest 带密钥的请求构造（Emby / Jellyfin 两种鉴权都带上）
 func embyRequest(method, base, apiKey, path string, query url.Values, body []byte) (*http.Response, error) {
 	if apiKey != "" {
@@ -202,6 +213,8 @@ func embyRequest(method, base, apiKey, path string, query url.Values, body []byt
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	// UA 必须在每个走本函数的请求上都带（演员/元数据/媒体库写入都从这里出去）
+	req.Header.Set("User-Agent", uaVicetkLink())
 	embyAuthHeader(req, apiKey)
 	return (&http.Client{Timeout: 20 * time.Second}).Do(req)
 }

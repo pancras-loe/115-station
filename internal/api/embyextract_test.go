@@ -409,3 +409,36 @@ func TestFreshStrms(t *testing.T) {
 		t.Fatalf("取走即删：%v", got)
 	}
 }
+
+// 按层级配的库（没有分类方案）认不出「标题目录」：selfTitleOfAt 要求最后一段是文件，
+// 标题目录 + "/_" 这条探针过不了。入库确认拿到的又正是标题目录（增量刷新传最浅目录），
+// 于是新片被当成「在片目之上」跳过，Emby 里永远 0 条媒体流
+// （2026-12-05 现场：星河战队：入侵）。有登记的新 STRM 时必须探它
+func TestExtractTitleTargetsProbesFreshUnderTitleDir(t *testing.T) {
+	layout := libCategoryLayout{libs: []layoutLib{{local: "媒体库", depth: 3}}}
+	id := func(s string) string { return s }
+	fresh := map[string][]string{
+		"/strm/媒体库/电影/某片 (2020)": {"/strm/媒体库/电影/某片 (2020)/某片.strm"},
+	}
+	take := func(dir string) []string {
+		dir = filepath.ToSlash(dir)
+		out := fresh[dir]
+		delete(fresh, dir)
+		return out
+	}
+	got := extractTitleTargets([]string{"/strm/媒体库/电影/某片 (2020)"}, "/strm", layout, id, filepath.ToSlash, take)
+	want := []ingestProbeGroup{{
+		name: "某片 (2020)", key: "/strm/媒体库/电影/某片 (2020)",
+		paths: []string{"/strm/媒体库/电影/某片 (2020)/某片.strm"},
+	}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("得到 %v，预期 %v", got, want)
+	}
+
+	// 没有登记（重启丢了 / 这一轮什么都没写）时仍然不探：不能退化成递归整片库
+	got = extractTitleTargets([]string{"/strm/媒体库/电影/某片 (2020)"}, "/strm", layout,
+		id, filepath.ToSlash, func(string) []string { return nil })
+	if len(got) != 0 {
+		t.Fatalf("没有登记的新 STRM 时不该排任务，实得 %v", got)
+	}
+}
