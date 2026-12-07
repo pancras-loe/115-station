@@ -3,10 +3,9 @@ package api
 // ==================== P5 一期：apply-defaults 状态读写 ====================
 //
 // 规格 §5：state 键 emby_lib_defaults，一期只用到 libs[ItemId].applied /
-// applied_at / template_version；enabled / interval_min 本期就落（值为 false / 5
-// —— enabled 占位 false 是 Q-4 裁决：一期 tick 不存在，「enabled=true」对用户
-// 是谎言）。二期加 tick 时直接读同一份，三分判定（unchanged/drifted/new）与
-// 手动期无缝衔接。
+// applied_at / template_version；enabled / interval_min 控制新建库自动套模板，
+// 默认开启、间隔 5 分钟。用户可在设置中关闭；二期 tick 直接读同一份，三分判定
+//（unchanged/drifted/new）与手动期无缝衔接。
 //
 // 写盘纪律：SaveSetting 整文件重写（config 层自带互斥+原子 rename），只在
 // state 真变了才写。
@@ -23,8 +22,8 @@ const embyLibDefaultsStateKey = "emby_lib_defaults"
 
 // embyLibDefaultsState emby_lib_defaults 的结构（规格 §5）
 type embyLibDefaultsState struct {
-	Enabled         bool                          `json:"enabled"`          // 一期恒 false（Q-4）；二期 tick 读
-	IntervalMin     int                           `json:"interval_min"`     // 一期落 5；二期 tick 读
+	Enabled         bool                          `json:"enabled"`          // 新库自动套模板开关，默认开启
+	IntervalMin     int                           `json:"interval_min"`     // 检查间隔（分钟），默认 5
 	TemplateVersion int                           `json:"template_version"` // 当前模板版本（=2）
 	Libs            map[string]embyLibDefaultsLib `json:"libs"`             // ItemId → 应用记录
 }
@@ -39,9 +38,9 @@ type embyLibDefaultsLib struct {
 // errTickNotImplemented 已废弃（二期 tick 落地后无引用，保留占位注释说明历史）；
 // 三分判定 classifyLibraryDefaults 的真身移到 embylibdefaultstick.go
 
-// loadEmbyDefaultsState 读 state（无记录返回零值结构，Enabled=false）
+// loadEmbyDefaultsState 读 state；未配置时自动套模板默认开启。
 func loadEmbyDefaultsState(cfg *config.Config) embyLibDefaultsState {
-	out := embyLibDefaultsState{Libs: map[string]embyLibDefaultsLib{}}
+	out := embyLibDefaultsState{Enabled: true, IntervalMin: embyDefaultsTickDefaultInterval, Libs: map[string]embyLibDefaultsLib{}}
 	if cfg == nil {
 		return out
 	}
@@ -50,6 +49,9 @@ func loadEmbyDefaultsState(cfg *config.Config) embyLibDefaultsState {
 		return out
 	}
 	_ = json.Unmarshal([]byte(raw), &out)
+	if out.IntervalMin < embyDefaultsTickMinInterval {
+		out.IntervalMin = embyDefaultsTickDefaultInterval
+	}
 	if out.Libs == nil {
 		out.Libs = map[string]embyLibDefaultsLib{}
 	}

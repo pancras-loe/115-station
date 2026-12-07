@@ -158,9 +158,9 @@ func runTickOnce(t *testing.T, h *Handler, st embyLibDefaultsState) {
 
 func TestTickDisabledSendsNothing(t *testing.T) {
 	fake := &tickFakeEmby{}
-	h, cfg := setupTickEnv(t, fake)
-	// enabled 不打开（默认 false）
-	runTickOnce(t, h, loadEmbyDefaultsState(cfg))
+	h, _ := setupTickEnv(t, fake)
+	// 显式关闭；未配置时默认开启
+	runTickOnce(t, h, embyLibDefaultsState{Enabled: false, IntervalMin: 5, Libs: map[string]embyLibDefaultsLib{}})
 	if fake.getCount.Load() != 0 || fake.postCount.Load() != 0 {
 		t.Fatalf("enabled=false 应零 Emby 请求，GET=%d POST=%d", fake.getCount.Load(), fake.postCount.Load())
 	}
@@ -524,15 +524,19 @@ func TestDefaultsSettingsEnabledToggle(t *testing.T) {
 	fake := &tickFakeEmby{}
 	h, cfg := setupTickEnv(t, fake)
 
-	// GET：默认 enabled=false（没打开过）
+	// 未设置过时自动套模板默认开启，检查间隔为 5 分钟
+	if st := loadEmbyDefaultsState(cfg); !st.Enabled || st.IntervalMin != 5 {
+		t.Fatalf("默认应 enabled=true、interval_min=5: %+v", st)
+	}
+	// GET：返回默认开启状态
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/emby/libraries/defaults-settings", nil)
 	h.EmbyLibDefaultsSettings(c)
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if v, _ := out["enabled"].(bool); v {
-		t.Fatalf("默认应 enabled=false: %v", out)
+	if v, _ := out["enabled"].(bool); !v {
+		t.Fatalf("默认应 enabled=true: %v", out)
 	}
 
 	// POST enabled=true + interval_min=3 → state 落盘
