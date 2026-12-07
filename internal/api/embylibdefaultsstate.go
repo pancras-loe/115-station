@@ -13,7 +13,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"time"
 
 	"115-station/internal/config"
@@ -37,8 +36,8 @@ type embyLibDefaultsLib struct {
 	TemplateAt int            `json:"template_at"` // 应用时使用的模板版本
 }
 
-// errTickNotImplemented 二期 tick 的三分判定函数：一期签名先定义、实现留空
-var errTickNotImplemented = errors.New("自动应用（tick）二期开放")
+// errTickNotImplemented 已废弃（二期 tick 落地后无引用，保留占位注释说明历史）；
+// 三分判定 classifyLibraryDefaults 的真身移到 embylibdefaultstick.go
 
 // loadEmbyDefaultsState 读 state（无记录返回零值结构，Enabled=false）
 func loadEmbyDefaultsState(cfg *config.Config) embyLibDefaultsState {
@@ -72,11 +71,4 @@ func saveEmbyDefaultsState(cfg *config.Config, st embyLibDefaultsState) error {
 		return nil
 	}
 	return cfg.SaveSetting(embyLibDefaultsStateKey, string(newJSON))
-}
-
-// classifyLibraryDefaults 二期 tick 的三分判定（unchanged/drifted/new）。
-// 一期手动模式不调用此函数——它只是签名先定义、实现留空（规格 §6：
-// "tick 的三分判定函数签名先定义、实现留空返回 ErrNotImplemented，二期填"）
-func classifyLibraryDefaults(fingerprint map[string]any, st embyLibDefaultsState, itemID string) (string, error) {
-	return "", errTickNotImplemented
 }

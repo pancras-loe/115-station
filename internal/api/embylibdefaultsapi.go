@@ -390,8 +390,9 @@ func sliceHas(list []string, s string) bool {
 }
 
 // EmbyLibDefaultsSettings GET/POST /emby/libraries/defaults-settings（规格 §4.2）。
-// 一期：GET 返回 enabled=false + message「自动应用将在后续版本开放」；
-// POST 试图改 enabled → 拒绝并提示二期开放；run_now=true → 同步执行一轮全量 apply
+// 二期：enabled/interval_min 转真实——GET 返回 state 实值；
+// POST enabled=true 打开自动套模板（新建库 tick），false 关闭；run_now 仍拒绝
+// （等价 apply-defaults，前端直接调那个，避免两处维护漂移——一期注释原文保留）
 func (h *Handler) EmbyLibDefaultsSettings(c *gin.Context) {
 	if _, ok := loadEmbyRefreshCfg(); !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "还没配置 Emby（设置 → Emby）"})
@@ -399,28 +400,47 @@ func (h *Handler) EmbyLibDefaultsSettings(c *gin.Context) {
 	}
 	if c.Request.Method == http.MethodPost {
 		var req struct {
-			Enabled *bool `json:"enabled"`
-			RunNow  bool  `json:"run_now"`
+			Enabled     *bool `json:"enabled"`
+			IntervalMin *int  `json:"interval_min"`
+			RunNow      bool  `json:"run_now"`
 		}
 		_ = c.ShouldBindJSON(&req)
 		if req.RunNow {
 			// 规格语义：等价 apply-defaults{library_ids:[]}。
 			// 前端直接调 apply-defaults（run_now 只做参数翻译）；这里显式拒绝以避免
 			// 在 settings 接口里复刻一遍门槛/锁/回写逻辑（两处维护必漂移）
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请直接调 POST /emby/libraries/apply-defaults（run_now 等价于它，一期不在 settings 里转发）"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请直接调 POST /emby/libraries/apply-defaults（run_now 等价于它，不在 settings 里转发）"})
 			return
 		}
-		if req.Enabled != nil && *req.Enabled {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "自动应用将在后续版本开放", "enabled": false})
-			return
+		if req.Enabled != nil || req.IntervalMin != nil {
+			st := loadEmbyDefaultsState(notifyConfigSource)
+			if req.Enabled != nil {
+				st.Enabled = *req.Enabled
+			}
+			if req.IntervalMin != nil {
+				iv := *req.IntervalMin
+				if iv < embyDefaultsTickMinInterval {
+					iv = embyDefaultsTickMinInterval
+				}
+				if iv > 1440 {
+					iv = 1440 // 一天上限：再大没有意义
+				}
+				st.IntervalMin = iv
+			}
+			if err := saveEmbyDefaultsState(notifyConfigSource, st); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "保存失败: " + err.Error()})
+				return
+			}
+			log.Printf("[Emby建库] ○ 自动套模板开关：enabled=%v interval_min=%d", st.Enabled, st.IntervalMin)
 		}
 	}
 	st := loadEmbyDefaultsState(notifyConfigSource)
 	c.JSON(http.StatusOK, gin.H{
-		"enabled":          false, // Q-4：一期恒 false（tick 不存在）
+		"enabled":          st.Enabled,
 		"interval_min":     st.IntervalMin,
 		"template_version": embyDefaultsTemplateVersion,
-		"message":          "自动应用将在后续版本开放",
+		// 二期文案：如实说明语义（自动只套新库，drift 不覆盖——rev3 §1.5 界面实话）
+		"message": "自动只处理没见过的库（按模板套默认配置）；你在 Emby 里手工改过的库不会被改回去",
 	})
 }
 

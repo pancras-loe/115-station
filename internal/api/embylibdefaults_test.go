@@ -54,53 +54,53 @@ func mkAvail(withVicetk bool) *embyAvailOpts {
 // mkCur 造一份存量库 LibraryOptions：受管字段全是「错的」+ 30 个白名单外字段（N-3）
 func mkCur() map[string]any {
 	out := map[string]any{
-		"PreferredMetadataLanguage":        "en-US", // 错
-		"MetadataCountryCode":              "US",
-		"EnableEmbeddedTitles":             true,
-		"ImportCollections":                false,
-		"EnableAdultMetadata":              true,
-		"DownloadImagesInAdvance":          true,
-		"AutoGenerateChapters":             false,
-		"EnableChapterImageExtraction":     true,
-		"EnableRealtimeMonitor":            true,
-		"DisabledLocalMetadataReaders":     []any{"VICETK NFO", "Nfo"}, // 两个读取器都被禁了
-		"MetadataSavers":                   []any{"Nfo"},
-		"SaveLocalMetadata":                false,
-		"TypeOptions":                      []any{},
+		"PreferredMetadataLanguage":    "en-US", // 错
+		"MetadataCountryCode":          "US",
+		"EnableEmbeddedTitles":         true,
+		"ImportCollections":            false,
+		"EnableAdultMetadata":          true,
+		"DownloadImagesInAdvance":      true,
+		"AutoGenerateChapters":         false,
+		"EnableChapterImageExtraction": true,
+		"EnableRealtimeMonitor":        true,
+		"DisabledLocalMetadataReaders": []any{"VICETK NFO", "Nfo"}, // 两个读取器都被禁了
+		"MetadataSavers":               []any{"Nfo"},
+		"SaveLocalMetadata":            false,
+		"TypeOptions":                  []any{},
 		// ---- 白名单外字段（F-P5-1：必须原样保留）----
-		"PathInfos":                        []any{map[string]any{"Path": "/mnt/share1/x"}},
-		"ContentType":                      "movies",
-		"EnablePhotos":                     true,
-		"MinResumePct":                     5.0,
-		"MaxResumePct":                     90.0,
-		"MinResumeDurationSeconds":         300.0,
-		"MinCollectionItems":               3.0,
-		"AutomaticRefreshIntervalDays":     0.0,
+		"PathInfos":                              []any{map[string]any{"Path": "/mnt/share1/x"}},
+		"ContentType":                            "movies",
+		"EnablePhotos":                           true,
+		"MinResumePct":                           5.0,
+		"MaxResumePct":                           90.0,
+		"MinResumeDurationSeconds":               300.0,
+		"MinCollectionItems":                     3.0,
+		"AutomaticRefreshIntervalDays":           0.0,
 		"PlaceholderMetadataRefreshIntervalDays": 0.0,
-		"EnableMultiVersionByFiles":        false,
-		"EnableMultiVersionByMetadata":     false,
-		"EnableMultiPartItems":             true,
-		"IgnoreHiddenFiles":                false,
-		"IgnoreFileExtensions":             true,
-		"SampleIgnoreSize":                 100.0,
-		"EnableArchiveMediaFiles":          false,
-		"CollapseSingleItemFolders":        false,
-		"ForceCollapseSingleItemFolders":   false,
-		"EnableAutomaticSeriesGrouping":    true,
-		"ShareEmbeddedMusicAlbumImages":    false,
-		"EnableAudioResume":                true,
-		"CacheImages":                      false,
-		"SaveMetadataHidden":               false,
-		"SaveLocalThumbnailSets":           true,
-		"LocalMetadataReaderOrder":         []any{"Nfo"},
-		"IntroDetectionFingerprintLength":  60.0,
-		"ThumbnailImagesIntervalSeconds":   10.0,
-		"SkipSubtitlesIfEmbeddedMetadataExists": true,
-		"SaveSubtitlesWithMedia":           true,
-		"PreferNonstandardArtistsTag":      false,
-		"EnableEmbeddedIssueTitles":        false,
-		"AutoDetectBoxSeries":              true,
-		"EnableAudioVbr":                   false,
+		"EnableMultiVersionByFiles":              false,
+		"EnableMultiVersionByMetadata":           false,
+		"EnableMultiPartItems":                   true,
+		"IgnoreHiddenFiles":                      false,
+		"IgnoreFileExtensions":                   true,
+		"SampleIgnoreSize":                       100.0,
+		"EnableArchiveMediaFiles":                false,
+		"CollapseSingleItemFolders":              false,
+		"ForceCollapseSingleItemFolders":         false,
+		"EnableAutomaticSeriesGrouping":          true,
+		"ShareEmbeddedMusicAlbumImages":          false,
+		"EnableAudioResume":                      true,
+		"CacheImages":                            false,
+		"SaveMetadataHidden":                     false,
+		"SaveLocalThumbnailSets":                 true,
+		"LocalMetadataReaderOrder":               []any{"Nfo"},
+		"IntroDetectionFingerprintLength":        60.0,
+		"ThumbnailImagesIntervalSeconds":         10.0,
+		"SkipSubtitlesIfEmbeddedMetadataExists":  true,
+		"SaveSubtitlesWithMedia":                 true,
+		"PreferNonstandardArtistsTag":            false,
+		"EnableEmbeddedIssueTitles":              false,
+		"AutoDetectBoxSeries":                    true,
+		"EnableAudioVbr":                         false,
 	}
 	// Person TypeOptions（不在受管类型集，必须原样保留）
 	out["TypeOptions"] = []any{
@@ -528,11 +528,13 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Fatalf("state 读写不一致: %+v", got)
 	}
 	if got.Enabled {
-		t.Fatal("一期 enabled 应恒 false")
+		t.Fatal("构造时给的 Enabled=false 读回来不应对变成 true")
 	}
-	// 二期 tick 三分判定：一期签名存在、返回 ErrNotImplemented
-	if _, err := classifyLibraryDefaults(nil, got, "2752"); err != errTickNotImplemented {
-		t.Fatalf("classify 应返回 ErrNotImplemented: %v", err)
+	// 二期 tick 三分判定已落地（embylibdefaultstick.go）：
+	// 有记录 + 指纹一致 → unchanged；这里的 state 与 mkCur 指纹不一致 → drifted。
+	// new / 指纹相等的用例在 embylibdefaultstick_test.go 里逐条钉死
+	if kind, err := classifyLibraryDefaults(map[string]any{"MetadataCountryCode": "US"}, got, "2752"); err != nil || kind != "drifted" {
+		t.Fatalf("指纹不一致应 drifted: %v %v", kind, err)
 	}
 	// 幂等写：同内容不重复写
 	if err := saveEmbyDefaultsState(env.cfg, st); err != nil {
