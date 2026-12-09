@@ -13,6 +13,8 @@
  * 失败必须先按红走，不能因为前缀是探针就涂紫。
  */
 export function logToneOf(line: string) {
+  if (/删除Strm\s*[:：]/i.test(line)) return 'err'
+  if (line.includes('删除卡片') || line.includes('删除事件')) return 'delete'
   // 1) 错误：显式失败标记，或「失败/错误 N」（N>0）。「失败 0」「0 个错误」不算
   if (line.includes('✗')) return 'err'
   if (/ERROR|error/.test(line)) return 'err'

@@ -33,22 +33,23 @@ type setupStep struct {
 
 // setupInputs 判定要用到的全部事实，由 handler 收集，planSetup 只做判断（便于单测）
 type setupInputs struct {
-	Pan115     bool   // 有 Cookie 或 OpenAPI 已授权
-	Username   string // 容量缓存里读到的 115 用户名（没缓存就空，不为它发请求）
-	LibCid     string
-	Share      string
-	Existing   string
-	Redundant  string
-	TmdbKey    bool
-	StrmCount  int64
-	EmbyConfig bool   // 填了服务器地址
-	EmbyKey    bool   // 填了 API 密钥
-	EmbyErr    string // 读 Emby 媒体库失败的原因
-	EmbyLibs   int    // Emby 媒体库个数
-	EmbyCover  int    // 按当前路径映射落在本地媒体目录下的 Emby 媒体库个数
-	EmbySugg   string // 推算出的「Emby 媒体库目录」
-	Organized  int64  // 成功整理入库的记录数
-	LocalRoot  string
+	LibraryAdded bool   // 已添加媒体库，工作目录可随库准备
+	Pan115       bool   // 有 Cookie 或 OpenAPI 已授权
+	Username     string // 容量缓存里读到的 115 用户名（没缓存就空，不为它发请求）
+	LibCid       string
+	Share        string
+	Existing     string
+	Redundant    string
+	TmdbKey      bool
+	StrmCount    int64
+	EmbyConfig   bool   // 填了服务器地址
+	EmbyKey      bool   // 填了 API 密钥
+	EmbyErr      string // 读 Emby 媒体库失败的原因
+	EmbyLibs     int    // Emby 媒体库个数
+	EmbyCover    int    // 按当前路径映射落在本地媒体目录下的 Emby 媒体库个数
+	EmbySugg     string // 推算出的「Emby 媒体库目录」
+	Organized    int64  // 成功整理入库的记录数
+	LocalRoot    string
 }
 
 func planSetup(in setupInputs) []setupStep {
@@ -84,8 +85,10 @@ func planSetup(in setupInputs) []setupStep {
 	if in.Redundant == "" {
 		lack = append(lack, "冗余")
 	}
-	s = setupStep{Key: "workspace", Title: "准备工作目录", Done: len(lack) == 0}
-	if len(lack) == 0 {
+	s = setupStep{Key: "workspace", Title: "准备工作目录", Done: in.LibraryAdded || len(lack) == 0}
+	if in.LibraryAdded {
+		s.Detail = "已添加媒体库，工作目录准备完成"
+	} else if len(lack) == 0 {
 		s.Detail = "转存、已存在、冗余三个目录都已配置"
 	} else {
 		s.Detail = "还缺：" + strings.Join(lack, "、") + "。可以一键在网盘根下创建 /StrmStation"
@@ -217,6 +220,7 @@ func (h *Handler) SetupStatus(c *gin.Context) {
 	}
 	// 媒体库表（V2）：有库就算选了目录；转存文件夹每个库自己设，有一个库设了就算
 	if libs := loadLibraries(); len(libs) > 0 {
+		in.LibraryAdded = true
 		in.LibCid, in.Share = libs[0].Cid, ""
 		if org := organizeLibs(libs); len(org) > 0 {
 			in.Share = org[0].StagingCid

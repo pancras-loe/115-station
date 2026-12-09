@@ -170,7 +170,7 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 		// 媒体源各自什么容器、带没带轨道。每次播放一行，不走详细日志
 		timing := playbackInfoTiming{item: match[1], status: resp.StatusCode, ua: resp.Request.UserAgent(),
 			ip: playForwardedIP(resp.Request), took: stationElapsed(resp.Request)}
-		defer timing.log()
+		// PlaybackInfo 也用于详情页预取，不能视为实际播放；取流日志由视频入口输出。
 		if resp.StatusCode != http.StatusOK {
 			return nil
 		}
@@ -226,7 +226,7 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			// 不能一律强制直接串流，那会盖掉 Emby 的码率判定（PROXY-PLAY-PLAN.md §6）。
 			// 这里的用户只是请求里带的提示：放行转码的是 Emby 自己，真正取流时 handleEmbyPlayback 会按核对过的用户再判一次
 			if transcodeOK && embyWantsTranscode(ms) {
-				vlog("[播放] ○ Emby 判定这个版本要转码，交给 Emby（中转用户、允许转码）")
+				logTrace("[Emby反代调试] 媒体源判定转码，保留 Emby 响应")
 				continue
 			}
 			id, _ := ms["Id"].(string)
@@ -277,12 +277,12 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			if container := directURLContainer(strmPath); container != "" && container != "strm" {
 				ms["Container"] = container
 			}
-			vlog("[播放] ✓ 播放地址已交给 302 视频入口")
+			// 这里只准备播放地址，尚未请求视频流，不输出播放成功信息。
 			changed = true
 			rewritten++
 		}
 		// 拦截摘要：无论是否改写都留痕，排查"改写没生效"时一眼可见
-		vlog("[Emby直连] PlaybackInfo 拦截: 媒体源 %d 个，改写 %d 个", len(sources), rewritten)
+		// 改写结果不在详情预取阶段输出；实际流请求另有日志。
 		if !changed {
 			restore()
 			return nil
@@ -494,7 +494,7 @@ func prefetchOnItemDetail(db *gorm.DB, cfg *config.Config) func(*http.Response) 
 		pc, managed, err := resolveEmbyPlaybackSource(db, cfg, d.Path, resp.Request.Header.Get("X-Original-Host"))
 		if managed && err == nil && pc != "" {
 			prefetchPickcodeLink(db, cfg, pc, resp.Request.Header.Get("User-Agent"))
-			vlog("[Emby直连] ○ 详情页预取直链: %s", truncateStr(d.Path, 70))
+			// 静默预取，打开详情页不代表用户开始播放。
 		}
 		return nil
 	}

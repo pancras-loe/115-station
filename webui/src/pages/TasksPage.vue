@@ -29,7 +29,7 @@ import { useTabQuery } from '@/composables/useTabQuery'
 const route = useRoute()
 const router = useRouter()
 const queue = useQueueStore()
-const tab = useTabQuery('jobs')
+const tab = useTabQuery('manual')
 
 // ---- Emby 提前探测状态：页签角标、「进行中」的概况、探测页签三处共用，这里统一轮询 ----
 const probe = ref<ProbeStatus | null>(null)

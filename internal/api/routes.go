@@ -151,6 +151,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 任务队列 worker（重新整理 / 确认入库入队后由它串行执行）
 	StartTaskWorker(h)
+	restoreDualProbes()
 	// 更新检测：每 12 小时查一次 GitHub Release，只提示不自更新（update.go）
 	StartUpdateChecker()
 
@@ -404,9 +405,9 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/media-libs", h.ListMediaLibs)
 		protected.POST("/media-libs", h.CreateMediaLib)
 		protected.POST("/media-libs/batch", h.CreateMediaLibsBatch)
-		protected.POST("/media-libs/local-scan", h.VicetkScanLocalLibs)      // VICETK: 本地库扫描入台账（vicetklocal.go）
-		protected.GET("/vicetk/monitor", h.VicetkMonitorCfgGet)              // VICETK: 监控目录配置读（vicetkmonitor.go）
-		protected.POST("/vicetk/monitor", h.VicetkMonitorCfgSave)            // VICETK: 监控目录配置存 + 引擎重启
+		protected.POST("/media-libs/local-scan", h.VicetkScanLocalLibs) // VICETK: 本地库扫描入台账（vicetklocal.go）
+		protected.GET("/vicetk/monitor", h.VicetkMonitorCfgGet)         // VICETK: 监控目录配置读（vicetkmonitor.go）
+		protected.POST("/vicetk/monitor", h.VicetkMonitorCfgSave)       // VICETK: 监控目录配置存 + 引擎重启
 		protected.PUT("/media-libs/:id", h.UpdateMediaLib)
 		protected.DELETE("/media-libs/:id", h.DeleteMediaLib)
 		protected.POST("/media-libs/notice/dismiss", h.DismissMediaLibNotice)
@@ -583,6 +584,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/alirbclean/run", h.AliRbCleanRun)
 
 		// 媒体库封面生成（分类聚合 TMDB 海报 → 合成封面 → 推送 Emby）
+		protected.GET("/covergen/libraries", h.CoverGenLibraries)
 		protected.GET("/covergen/config", h.CoverGenGetConfig)
 		protected.POST("/covergen/config", h.CoverGenSaveConfig)
 		protected.POST("/covergen/run", h.CoverGenRun)
@@ -1569,36 +1571,36 @@ func parseCategoryYAML(src string) ([]model.CategoryRule, error) {
 			fields := val.Content[j+1]
 			if fields != nil && fields.Kind == yaml.MappingNode {
 				for k := 0; k+1 < len(fields.Content); k += 2 {
-				// ?字段 是可选条件（catrule.go）；系列字段带 ? 没有效果，照样记下，写回 YAML 时原样带上
-				fk, optional := catSplitKey(fields.Content[k].Value)
-				fv, ok := categoryYAMLValue(fields.Content[k+1])
-				if !ok {
-					r.Unsupported = joinNonEmpty(r.Unsupported, fk)
-					continue
-				}
-				if f, known := catFieldOf(fk); known {
-					*f.ptr(&r) = fv
-					if optional {
-						r.Optional = joinNonEmpty(r.Optional, fk)
+					// ?字段 是可选条件（catrule.go）；系列字段带 ? 没有效果，照样记下，写回 YAML 时原样带上
+					fk, optional := catSplitKey(fields.Content[k].Value)
+					fv, ok := categoryYAMLValue(fields.Content[k+1])
+					if !ok {
+						r.Unsupported = joinNonEmpty(r.Unsupported, fk)
+						continue
 					}
-					continue
-				}
-				switch fk {
-				case "custom_regex":
-					r.CustomRegex = fv
-				case "ext":
-					r.Ext = fv
-				case "library":
-					// 落到哪个媒体库，不是匹配条件（下面判兜底时不看它）
-					r.Library = strings.TrimSpace(fv)
-				default:
-					r.Unsupported = joinNonEmpty(r.Unsupported, fk)
+					if f, known := catFieldOf(fk); known {
+						*f.ptr(&r) = fv
+						if optional {
+							r.Optional = joinNonEmpty(r.Optional, fk)
+						}
+						continue
+					}
+					switch fk {
+					case "custom_regex":
+						r.CustomRegex = fv
+					case "ext":
+						r.Ext = fv
+					case "library":
+						// 落到哪个媒体库，不是匹配条件（下面判兜底时不看它）
+						r.Library = strings.TrimSpace(fv)
+					default:
+						r.Unsupported = joinNonEmpty(r.Unsupported, fk)
+					}
 				}
 			}
-		}
-		prio++
-		r.Priority = prio
-		r.IsDefault = catRuleEmpty(&r)
+			prio++
+			r.Priority = prio
+			r.IsDefault = catRuleEmpty(&r)
 			rows = append(rows, r)
 		}
 	}

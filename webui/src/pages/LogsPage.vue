@@ -29,7 +29,7 @@ async function load(manual = false) {
     // 后端按时间正序追加，这里倒序显示：最新的在最上面，不用每次滚到底
     lines.value = String(raw || '')
       .split('\n')
-      .filter((l) => l.trim() !== '')
+      .filter((l) => l.trim() !== '' && !l.includes('删除事件原始载荷'))
       .reverse()
     error.value = ''
   } catch (e) {
@@ -210,6 +210,9 @@ onUnmounted(stopTimer)
 }
 .line.probe {
   color: #dc73ff;
+}
+.line.delete {
+  color: #f472b6;
 }
 
 .state {

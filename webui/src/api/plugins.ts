@@ -140,6 +140,7 @@ export interface CoverGenConfig {
   badge_font?: string
 }
 
+export const coverGenLibraries = () => http.get<{ libraries: string[] }>('/covergen/libraries')
 export const coverGenConfig = () => http.get<{ data?: Partial<CoverGenConfig> }>('/covergen/config')
 export const saveCoverGen = (body: CoverGenConfig) => http.post('/covergen/config', body)
 export const runCoverGen = () => http.post<{ message?: string; warnings?: string[] }>('/covergen/run', undefined, { timeoutMs: 30 * 60_000 })

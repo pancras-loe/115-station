@@ -28,7 +28,7 @@ async function load(manual = false) {
   try {
     const d = await pluginsApi.pluginLogs(props.pluginKey)
     // 最新的在最上面
-    lines.value = (d.lines ?? []).slice().reverse()
+    lines.value = (d.lines ?? []).filter((l) => !l.includes('删除事件原始载荷')).reverse()
     error.value = ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
@@ -171,6 +171,9 @@ onUnmounted(stopTimer)
 }
 .line.probe {
   color: #dc73ff;
+}
+.line.delete {
+  color: #f472b6;
 }
 .state {
   margin: 0;
