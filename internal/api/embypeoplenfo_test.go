@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,6 +13,262 @@ import (
 	"115-station/internal/config"
 	"115-station/internal/model"
 )
+
+func TestMixedRoleChineseValidation(t *testing.T) {
+	cfg := personFillCfg{RoleTranslate: true, RolePrefix: "出演"}
+	for _, tc := range []struct {
+		role  string
+		valid bool
+	}{
+		{"配 Wild Knuckles", false},
+		{"配 Belle Bottom", false},
+		{"饰 配 Master Chow", false},
+		{"王先生 / John", false},
+		{"配音", false},
+		{"配", false},
+		{"王先生", true},
+		{"配 王先生", true},
+		{"Q博士", true},
+		{"007号探员", true},
+	} {
+		if got := vicetkRoleIsChinese(tc.role); got != tc.valid {
+			t.Errorf("角色 %q 中文校验=%v，期望 %v", tc.role, got, tc.valid)
+		}
+		role := "出演 " + tc.role
+		issues := peopleAuditIssues([]embyPersonRef{{Name: "张三", Type: "Actor", Role: role}}, cfg, false)
+		if (len(issues) == 0) != tc.valid {
+			t.Errorf("角色 %q 复核结果=%v", role, issues)
+		}
+	}
+	src := `<movie><actor><name>张三</name><role>出演 配 Wild Knuckles</role></actor><actor><name>李四</name><role>出演 王先生</role></actor></movie>`
+	needs := nfoRoleNeedsWithPrefix(src, "出演")
+	if len(needs) != 1 || needs[0].Character != "配 Wild Knuckles" {
+		t.Fatalf("混合角色未进入翻译: %+v", needs)
+	}
+}
+
+func TestMixedRoleUsesValidatedCache(t *testing.T) {
+	newTestDB(t, "mixed-role-cache.db")
+	model.DB.Create(&model.VicetkRoleMeta{TmdbID: 31, Character: "配 Wild Knuckles", ZhRole: "威酷魔", FetchedAt: time.Now()})
+	out, st := vicetkZhRolesForStats("", []vicetkRoleNeed{{TmdbID: 31, Character: "配 Wild Knuckles"}})
+	if out["配 Wild Knuckles"] != "威酷魔" || st.CacheHit != 1 || st.Submit != 0 {
+		t.Fatalf("混合角色缓存未复用: out=%v stats=%+v", out, st)
+	}
+}
+
+func TestVerifiedTranslationSkipsReadback(t *testing.T) {
+	newTestDB(t, "verified-audit.db")
+	gets := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gets++
+		http.Error(w, "unexpected readback", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	r := &personRunner{base: srv.URL, cfg: personFillCfg{ZhName: true}}
+	title := embyTitleItem{ID: "checked", Name: "已验收", People: []embyPersonRef{{Name: "张三", Type: "Actor"}}}
+	row := model.MediaAudit{Key: "translation:checked", State: "verified", Issues: "[]", Fingerprint: r.translationFingerprint(title), CheckedAt: time.Now()}
+	if err := model.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := model.DB.Create(&model.MediaAudit{Key: "sync:checked", State: "verified", Issues: "[]"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	r.syncTitleNFO(title)
+	if gets != 0 {
+		t.Fatalf("重复复核发起了 %d 个请求", gets)
+	}
+	title.People[0].Name = "John"
+	if r.translationVerified(title) {
+		t.Fatal("演员变化后仍跳过")
+	}
+	title.People[0].Name = "张三"
+	r.cfg.RolePrefix = "出演"
+	if r.translationVerified(title) {
+		t.Fatal("配置变化后仍跳过")
+	}
+	row.State = "pending"
+	if auditVerified(row, row.Fingerprint) {
+		t.Fatal("缺项台账不可跳过")
+	}
+}
+
+func TestSyncedAuditReusesVerifiedAndSettlesRepair(t *testing.T) {
+	newTestDB(t, "sync-audit-reuse.db")
+	root := t.TempDir()
+	full, _ := json.Marshal(map[string]string{"local_path": root})
+	model.DB.Save(&model.Setting{Key: "full", Value: string(full)})
+	dir := filepath.Join(root, "影视", "A")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"poster.jpg", "fanart.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("image"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testConfig := &config.Config{ConfigDir: t.TempDir(), DataDir: t.TempDir()}
+	if err := testConfig.SaveSetting(metaFillSetting, `{"probe":false,"scrape":false}`); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{DB: model.DB, Config: testConfig}
+	item := embymetaItem{ID: "a", Name: "A", Type: "Movie", Path: filepath.ToSlash(filepath.Join(dir, "a.strm")), Overview: "简介", Genres: []string{"剧情"}, ProductionYear: 2020, ProviderIds: map[string]string{"Tmdb": "101"}, People: []embyPersonRef{{Name: "张三", Type: "Actor", PrimaryImageTag: "image"}}}
+	cfg := personFillCfg{ZhName: true}
+	ec := embyRefreshCfg{ServerURL: "http://127.0.0.1:1"}
+	h.auditSyncedMediaWithCfg([]embymetaItem{item}, ec, nil, cfg)
+	var first model.MediaAudit
+	model.DB.First(&first, "key = ?", "sync:a")
+	if first.State != "verified" || first.Fingerprint == "" {
+		t.Fatalf("通过未记账: %+v", first)
+	}
+	// 使用旧时间做哨兵，匹配通过记录时不应重新写 CheckedAt。
+	checked := time.Now().Add(-time.Hour).Truncate(time.Second)
+	model.DB.Model(&first).Update("checked_at", checked)
+	cfg.Cron = "0 1 * * *"
+	h.auditSyncedMediaWithCfg([]embymetaItem{item}, ec, &model.TaskJob{}, cfg)
+	var second model.MediaAudit
+	model.DB.First(&second, "key = ?", first.Key)
+	if !second.CheckedAt.Equal(checked) {
+		t.Fatalf("未变化片目重复复核: %+v", second)
+	}
+	if err := os.Remove(filepath.Join(dir, "fanart.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	h.auditSyncedMediaWithCfg([]embymetaItem{item}, ec, &model.TaskJob{}, cfg)
+	model.DB.First(&second, "key = ?", first.Key)
+	if second.State != "pending" || !strings.Contains(second.Issues, "目录缺背景图") {
+		t.Fatalf("文件变化未重新复核: %+v", second)
+	}
+	// 刮削成功、人物仍运行时，变化的缺项继续显示排队；实际回读结算仍能记 pending。
+	child := model.TaskJob{Kind: jobKindPerson, Status: "running"}
+	model.DB.Create(&child)
+	follow, _ := json.Marshal(map[string]any{"follow_jobs": []uint{child.ID}})
+	scrape := model.TaskJob{Kind: jobKindScrape, Status: "success", Result: string(follow)}
+	model.DB.Create(&scrape)
+	ids, _ := json.Marshal([]uint{scrape.ID})
+	model.DB.Model(&model.MediaAudit{}).Where("key = ?", first.Key).Updates(map[string]any{"jobs": string(ids), "issues": `["旧缺项"]`})
+	_, jobs := h.auditSyncedMediaWithCfg([]embymetaItem{item}, ec, &model.TaskJob{}, cfg)
+	model.DB.First(&second, "key = ?", first.Key)
+	if second.State != "queued" || len(jobs) != 0 || second.Jobs != string(ids) {
+		t.Fatalf("运行中的补修链被重排或丢失: %+v jobs=%v", second, jobs)
+	}
+	h.auditSyncedMediaWithCfg([]embymetaItem{item}, ec, nil, cfg)
+	model.DB.First(&second, "key = ?", first.Key)
+	if second.State != "pending" {
+		t.Fatalf("人物实际复核未结算剩余缺项: %+v", second)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fanart.jpg"), []byte("repaired"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.auditSyncedMediaWithCfg([]embymetaItem{item}, ec, nil, cfg)
+	model.DB.First(&second, "key = ?", first.Key)
+	if second.State != "verified" || second.Issues != "[]" {
+		t.Fatalf("补修后未结算通过: %+v", second)
+	}
+}
+
+func TestAuditRepairActiveFollowsPersonJob(t *testing.T) {
+	newTestDB(t, "audit-repair-chain.db")
+	h := &Handler{DB: model.DB}
+	child := model.TaskJob{Kind: jobKindPerson, Status: "running"}
+	if err := model.DB.Create(&child).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, _ := json.Marshal(map[string]any{"follow_jobs": []uint{child.ID}})
+	parent := model.TaskJob{Kind: jobKindScrape, Status: "success", Result: string(result)}
+	if err := model.DB.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := json.Marshal([]uint{parent.ID})
+	if !h.auditRepairActive(string(ids)) {
+		t.Fatal("补刮已结束但人物仍运行时允许重复补修")
+	}
+	for _, status := range []string{"queued", "success", "failed", "canceled", "interrupted", "partial"} {
+		model.DB.Model(&child).Update("status", status)
+		if got := h.auditRepairActive(string(ids)); got != (status == "queued") {
+			t.Fatalf("人物状态 %s，active=%v", status, got)
+		}
+	}
+	// 异常环不能导致无限遍历；缺失记录和旧空结果也不阻挡重试。
+	cycle, _ := json.Marshal(map[string]any{"follow_jobs": []uint{parent.ID, child.ID, 999999}})
+	model.DB.Model(&child).Update("result", string(cycle))
+	if h.auditRepairActive(string(ids)) || h.auditRepairActive("invalid") {
+		t.Fatal("结束或无效任务被判断为仍运行")
+	}
+	model.DB.Model(&parent).Update("status", "running")
+	if !h.auditRepairActive(string(ids)) {
+		t.Fatal("未识别正在补刮的任务")
+	}
+}
+
+func TestAuditDirectoryVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "movie.nfo")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := auditDirectoryVersion(dir)
+	if err := os.WriteFile(path+".vicetk-translation.json", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if auditDirectoryVersion(dir) != before {
+		t.Fatal("台账标记使自身失效")
+	}
+	if err := os.WriteFile(path, []byte("new content changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if auditDirectoryVersion(dir) == before {
+		t.Fatal("NFO变化未使台账失效")
+	}
+}
+
+func TestEmbyOnlyPeopleTranslation(t *testing.T) {
+	for _, roles := range []bool{false, true} {
+		t.Run(map[bool]string{false: "name-only", true: "cached-role"}[roles], func(t *testing.T) {
+			newTestDB(t, "emby-only.db")
+			model.DB.Create(&model.PersonMeta{TmdbID: 31, Name: "Tom Hanks", ZhName: "汤姆·汉克斯", FetchedAt: time.Now()})
+			model.DB.Create(&model.VicetkRoleMeta{TmdbID: 31, Character: "Doctor", ZhRole: "医生", FetchedAt: time.Now()})
+			item := map[string]any{"Id": "m1", "Overview": "保留简介", "People": []any{map[string]any{"Name": "Tom Hanks", "Type": "Actor", "Role": "出演 Doctor", "ProviderIds": map[string]any{"Tmdb": "31"}}}}
+			posts := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodPost {
+					posts++
+					if err := json.NewDecoder(req.Body).Decode(&item); err != nil {
+						t.Error(err)
+					}
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{item}})
+			}))
+			defer srv.Close()
+			model.DB.Create(&model.Setting{Key: "emby", Value: `{"server_url":"` + srv.URL + `","api_key":"test"}`})
+			r := &personRunner{cfg: personFillCfg{ZhName: true, RoleTranslate: roles, RolePrefix: "出演"}}
+			title := embyTitleItem{ID: "m1", Name: "测试", Type: "Movie"}
+			r.syncTitleNFOOnce(title)
+			person := item["People"].([]any)[0].(map[string]any)
+			wantRole := "出演 Doctor"
+			if roles {
+				wantRole = "出演 医生"
+			}
+			if posts != 1 || person["Name"] != "汤姆·汉克斯" || person["Role"] != wantRole || item["Overview"] != "保留简介" {
+				t.Fatalf("纯 Emby 中文化未正确回写: posts=%d item=%+v", posts, item)
+			}
+			r.syncTitleNFOOnce(title)
+			if posts != 1 {
+				t.Fatalf("重复处理不应再次写回: %d", posts)
+			}
+			tried := time.Now().Add(-time.Hour).Truncate(time.Second)
+			model.DB.Create(&model.MediaAudit{Key: "sync:m1", ItemID: "m1", Scope: "sync", State: "queued", Jobs: "[7]", TriedAt: tried})
+			r.base, r.key = srv.URL, "test"
+			r.settleSyncAudit(title)
+			var audit model.MediaAudit
+			model.DB.First(&audit, "key = ?", "sync:m1")
+			if audit.State != "pending" || strings.Contains(audit.Issues, "姓名未中文化") || (roles && strings.Contains(audit.Issues, "缺中文角色")) || audit.Jobs != "[7]" || !audit.TriedAt.Equal(tried) {
+				t.Fatalf("修复后复核须清除已修项目并保留未修项目及历史: %+v", audit)
+			}
+		})
+	}
+}
 
 func TestRewriteNFOPeople(t *testing.T) {
 	src := `<?xml version="1.0" encoding="UTF-8"?>
@@ -85,12 +342,12 @@ func TestAggregateCastOf(t *testing.T) {
 	if len(out) != 2 || out[0].ID != 1 || out[0].ProfilePath != "/a.jpg" || out[1].Character != "主角" {
 		t.Fatalf("应按 order 排、角色取出场最多的: %+v", out)
 	}
-	many := make([]tmdbAggregateCast, nfoTVMaxCast+10)
+	many := make([]tmdbAggregateCast, 60)
 	for i := range many {
 		many[i] = tmdbAggregateCast{ID: i + 1, Name: "x", Order: i}
 	}
-	if n := len(aggregateCastOf(many)); n != nfoTVMaxCast {
-		t.Fatalf("剧集演员应截到 %d 位: %d", nfoTVMaxCast, n)
+	if n := len(aggregateCastOf(many)); n != len(many) {
+		t.Fatalf("聚合阶段保留全部演员，由跨来源合并统一限制: %d", n)
 	}
 }
 
@@ -121,7 +378,7 @@ func TestPersonFillSyncsLocalNFO(t *testing.T) {
 			"p4": {Name: "Nobody"}, "p5": {Name: "刘德华", Image: "x", Overview: "香港演员、歌手。"}, "w1": {Name: "Jane Doe"},
 		},
 		uploads: map[string]int{}, updates: map[string]int{}, tmdbHit: map[string]int{},
-		paths:   map[string]string{"m1": filepath.ToSlash(strm)}, imgGets: map[string]int{},
+		paths: map[string]string{"m1": filepath.ToSlash(strm)}, imgGets: map[string]int{},
 	}
 	srv := httptest.NewServer(f)
 	defer srv.Close()

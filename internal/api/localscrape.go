@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"log"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -65,6 +68,9 @@ type localScrapeParams struct {
 	// Origin 自动刮削是谁交过来的：空 = 整理后，"sync" = 增量同步后（enqueueSyncScrape）。
 	// 同步后的目录名里没有 TMDB 编号时只认片名完全相等（strict），任务标题也按它写
 	Origin string `json:"origin,omitempty"`
+	// AuditRepair 复核补刮仅合并本地 NFO 缺字段；人物补全由本任务收尾提交。
+	AuditRepair bool           `json:"audit_repair,omitempty"`
+	AuditPeople []personTarget `json:"audit_people,omitempty"`
 }
 
 // strict 目录名里没有 TMDB 编号时只接受片名完全相等的识别结果（recognizeStrict）
@@ -316,7 +322,51 @@ type fileScrapeWriter struct {
 	// localDirs 这次在本地写过东西的标题目录（刷 Emby 用）
 	localDirs map[string]bool
 	// localRoot 本地媒体库根，retire 据此查台账。空 = 不知道哪些是网盘镜像，一律不删
-	localRoot string
+	localRoot   string
+	auditRepair bool
+}
+
+// mergeMissingNFO 保留既有字段、扩展标签和媒体流信息，只补可确认缺失的文本字段。
+func mergeMissingNFO(old, fresh []byte) ([]byte, error) {
+	var a, b struct{ XMLName xml.Name }
+	if err := xml.Unmarshal(old, &a); err != nil {
+		return nil, err
+	}
+	if err := xml.Unmarshal(fresh, &b); err != nil {
+		return nil, err
+	}
+	if a.XMLName != b.XMLName {
+		return nil, errors.New("NFO 类型不一致")
+	}
+	out := string(old)
+	for _, tag := range []string{"title", "originaltitle", "year", "plot", "outline", "premiered", "runtime", "genre", "country", "studio", "tmdbid", "imdbid", "actor"} {
+		re := regexp.MustCompile(`(?s)<` + tag + `(?:\s[^>]*)?>.*?</` + tag + `\s*>|<` + tag + `(?:\s[^>]*)?/\s*>`)
+		existing := re.FindAllString(out, -1)
+		hasValue := false
+		for _, block := range existing {
+			var value struct {
+				Inner string `xml:",innerxml"`
+			}
+			if xml.Unmarshal([]byte(block), &value) == nil && strings.TrimSpace(value.Inner) != "" {
+				hasValue = true
+				break
+			}
+		}
+		if hasValue {
+			continue
+		}
+		blocks := re.FindAllString(string(fresh), -1)
+		if len(blocks) == 0 {
+			continue
+		}
+		out = re.ReplaceAllString(out, "")
+		end := strings.LastIndex(out, "</"+a.XMLName.Local)
+		if end < 0 {
+			return nil, errors.New("NFO 缺结束标签")
+		}
+		out = out[:end] + strings.Join(blocks, "\n") + "\n" + out[end:]
+	}
+	return []byte(out), nil
 }
 
 // retire 删掉一个已被取代的本地产物（多版本电影的目录级海报）。只删本地、不动网盘：
@@ -341,6 +391,9 @@ func newFileScrapeWriter(ops cloudMetaOps, force, upload bool) *fileScrapeWriter
 // skip 与 put 里「本地已有且不覆盖」那一支同口径（网盘那份同样不动）。
 // 只有网盘落点时要列目录才知道，这里不为省一次拉图去多发 115 请求，交给 put 判断
 func (w *fileScrapeWriter) skip(d metaDest, name string) bool {
+	if w.auditRepair && strings.EqualFold(filepath.Ext(name), ".nfo") && d.Local != "" {
+		return w.localRoot == "" || ledgerHasLocal(w.localRoot, filepath.Join(d.Local, name))
+	}
 	if w.force || d.Local == "" || !localMetaExists(d.Local, name) {
 		return false
 	}
@@ -359,7 +412,26 @@ func (w *fileScrapeWriter) put(d metaDest, name string, data []byte) (bool, erro
 		if st, err := os.Stat(d.Local); err != nil || !st.IsDir() {
 			return false, errMetaDirGone
 		}
-		wrote, err := writeMetaFile(d.Local, name, data, w.force)
+		force := w.force
+		if w.auditRepair && strings.EqualFold(filepath.Ext(name), ".nfo") {
+			p := filepath.Join(d.Local, name)
+			if w.localRoot == "" || localRelOrEmpty(w.localRoot, p) == "" || ledgerHasLocal(w.localRoot, p) {
+				return false, nil
+			}
+			if old, err := os.ReadFile(p); err == nil {
+				merged, err := mergeMissingNFO(old, data)
+				if err != nil {
+					return false, err
+				}
+				if bytes.Equal(old, merged) {
+					return false, nil
+				}
+				data, force = merged, true
+			} else if !os.IsNotExist(err) {
+				return false, err
+			}
+		}
+		wrote, err := writeMetaFile(d.Local, name, data, force)
 		if err != nil {
 			return false, err
 		}
@@ -560,7 +632,14 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	// 刮过的片目交给「刮削后补演职人员」（开关在演职人员补全页）。自动刮削只交这次真写了东西的：
 	// 什么都没写 Emby 那边就没变化，每轮整理都排一遍只是空转
 	var people []personTarget
-	defer func() { scrapeEmbyRefresh(lp, wrote) }()
+	refreshed := false
+	refresh := func() {
+		if !refreshed {
+			scrapeEmbyRefresh(lp, wrote)
+			refreshed = true
+		}
+	}
+	defer refresh()
 	// 库改成「不刮（交给 Emby）」之前排下的、或之后从任务中心点「重试」的：那个库的片目一样都不写（libopts.go）。
 	// 放在上面那个 defer 之后 —— 整理交过来的 Emby 刷新照样要刷
 	policy := loadLibScrapePolicy()
@@ -633,6 +712,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 
 	w := newFileScrapeWriter(cloud, o.Force, o.Upload)
 	w.localRoot = localRoot
+	w.auditRepair = lp.AuditRepair
 	wrote = w.localDirs
 	w.markHandled = func(p string) {
 		if st, ok := stampOfPath(p); ok {
@@ -701,7 +781,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			}
 		}
 		if t.TmdbID > 0 && !st.Gone && (len(st.Wrote) > 0 || !isAutoScrapeKey(job.DedupeKey)) {
-			people = append(people, personTarget{Kind: t.Kind, TmdbID: t.TmdbID, Title: t.Title})
+			people = append(people, personTarget{Kind: t.Kind, TmdbID: t.TmdbID, Title: t.Title, Year: t.Year})
 		}
 		reclaimed := scrapeCompensate(t, st.written, localRoot)
 		res.Reused += st.Reused
@@ -780,8 +860,13 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			msg += "；没有配置 Emby，跳过提前探测"
 		}
 	}
-	if len(people) > 0 {
-		if pj, ok, err := enqueuePersonAfterScrape(h, people); err != nil {
+	if lp.AuditRepair && !canceled {
+		people = mergePersonTargets(people, lp.AuditPeople)
+	}
+	// 先提交刷新，再让独立人物队列读取新元数据；取消后不追加人物任务。
+	refresh()
+	if len(people) > 0 && !canceled {
+		if pj, ok, err := enqueuePersonAfterScrapeWithAudit(h, people, lp.AuditRepair); err != nil {
 			msg += "；演职人员补全任务没建成：" + err.Error()
 		} else if ok {
 			msg += fmt.Sprintf("；已排演职人员补全任务 #%d", pj.ID)
@@ -1082,6 +1167,10 @@ func scrapeEmbyRefresh(lp *localScrapeParams, wrote map[string]bool) {
 		verify = lp.EmbyVerify
 		ingest = len(lp.EmbyRefresh) > 0 || len(lp.EmbyVerify) > 0
 	}
+	if lp != nil && lp.Origin == scrapeOriginSync {
+		notifyEmbyIncremental(dirs, embyRefreshAdded, false)
+		return
+	}
 	scrapeEmbyNotify(dirs, ingest, verify...)
 }
 
@@ -1098,6 +1187,7 @@ func mergeAutoScrape(prev, next jobParams) (jobParams, string) {
 	}
 	lp := *next.Local
 	lp.Keys = normalizeTitleKeys(append(append([]string{}, prev.Local.Keys...), next.Local.Keys...))
+	lp.AuditPeople = mergePersonTargets(prev.Local.AuditPeople, next.Local.AuditPeople)
 	lp.Hints = map[string]scrapeHint{}
 	for k, v := range prev.Local.Hints {
 		lp.Hints[k] = v

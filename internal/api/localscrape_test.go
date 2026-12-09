@@ -10,6 +10,53 @@ import (
 
 // ---- 产物出口 ----
 
+func TestAuditRepairNFO(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "电影", "某片")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := `<movie><title>自定标题</title><plot/><genre>剧情</genre><fileinfo><streamdetails>保留</streamdetails></fileinfo><custom>自定</custom></movie>`
+	fresh := []byte(`<movie><title>新标题</title><plot>完整简介</plot><genre>动作</genre><year>2024</year><actor><name>张三</name></actor></movie>`)
+	p := filepath.Join(dir, "movie.nfo")
+	if err := os.WriteFile(p, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := newFileScrapeWriter(nil, false, false)
+	w.localRoot, w.auditRepair = root, true
+	d := metaDest{Local: dir}
+	if w.skip(d, "movie.nfo") {
+		t.Fatal("复核不应跳过已有本地 NFO")
+	}
+	if wrote, err := w.put(d, "movie.nfo", fresh); !wrote || err != nil {
+		t.Fatalf("wrote=%v err=%v", wrote, err)
+	}
+	got, _ := os.ReadFile(p)
+	for _, want := range []string{"<title>自定标题</title>", "<genre>剧情</genre>", "<plot>完整简介</plot>", "<year>2024</year>", "<custom>自定</custom>", "<streamdetails>保留</streamdetails>", "<name>张三</name>"} {
+		if !strings.Contains(string(got), want) {
+			t.Fatalf("缺少 %s: %s", want, got)
+		}
+	}
+	if wrote, err := w.put(d, "movie.nfo", fresh); wrote || err != nil {
+		t.Fatalf("重复修复应空转: %v %v", wrote, err)
+	}
+	if err := os.WriteFile(p, []byte("<movie>损坏"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.put(d, "movie.nfo", fresh); err == nil {
+		t.Fatal("损坏 NFO 必须报错并保留")
+	}
+}
+
+func TestMergeAuditScrapeTargets(t *testing.T) {
+	a := jobParams{Local: &localScrapeParams{Keys: []string{"库/A"}, AuditRepair: true, AuditPeople: []personTarget{{Kind: "tv", TmdbID: 1}}}}
+	b := jobParams{Local: &localScrapeParams{Keys: []string{"库/B"}, AuditRepair: true, AuditPeople: []personTarget{{Kind: "movie", TmdbID: 2}}}}
+	got, _ := mergeAutoScrape(a, b)
+	if len(got.Local.Keys) != 2 || len(got.Local.AuditPeople) != 2 || !got.Local.AuditRepair {
+		t.Fatalf("合并丢失任务参数: %+v", got.Local)
+	}
+}
+
 func TestFileScrapeWriterLocalNoUploadLeavesToMonitor(t *testing.T) {
 	dir := t.TempDir()
 	ops := &fakeCloudOps{}

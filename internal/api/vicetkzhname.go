@@ -149,10 +149,7 @@ func vicetkFillZhNames(zh map[int]string, cast []tmdbCastMember) map[int]string 
 		}).Create(&model.PersonMeta{TmdbID: c.ID, Name: c.Name, ZhName: z, FetchedAt: now})
 	}
 	// 收尾汇总（ETK「翻译统计汇总」同款四项）
-	log.Printf("  ➜ [演员名翻译] 翻译统计汇总")
-	log.Printf("  ➜ 待翻词条: 人名 %d | 退避中 %d", len(items)+backoffN, backoffN)
-	log.Printf("  ➜ 实际提交: 人名 %d", len(items))
-	log.Printf("  ➜ 翻译结果: 成功 %d | 跳过 %d", filled, skipped)
+	vlog("[演员名翻译] 人名 %d，退避 %d，提交 %d，成功 %d，跳过 %d", len(items)+backoffN, backoffN, len(items), filled, skipped)
 	if skipped > 0 {
 		log.Printf("  ➜ 跳过明细: 回空 %d | 与原文相同 %d | 无汉字 %d", blank, same, noHan)
 	}

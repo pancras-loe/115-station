@@ -271,18 +271,12 @@ type tmdbAggregateCast struct {
 	} `json:"roles"`
 }
 
-// nfoTVMaxCast 剧集 NFO 最多写几位演员。aggregate_credits 是所有季的汇总，长寿剧 / 番剧动辄几百人，
-// 后面几乎都是只出场一两集的龙套（TMDB 按出场集数排，order 即这个顺序）
-const nfoTVMaxCast = 50
-
-// aggregateCastOf aggregate_credits.cast → credits 的形状：按 order 排、截前 nfoTVMaxCast 位，
+// aggregateCastOf aggregate_credits.cast → credits 的形状：按 order 排，
 // 角色取出场集数最多的那个
 func aggregateCastOf(in []tmdbAggregateCast) []tmdbCastMember {
 	sorted := append([]tmdbAggregateCast(nil), in...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Order < sorted[j].Order })
-	if len(sorted) > nfoTVMaxCast {
-		sorted = sorted[:nfoTVMaxCast]
-	}
+	// 数量统一在跨来源合并后按「每部片演员」设置限制。
 	out := make([]tmdbCastMember, 0, len(sorted))
 	for _, c := range sorted {
 		m := tmdbCastMember{ID: c.ID, Name: c.Name, ProfilePath: c.ProfilePath}
@@ -324,8 +318,16 @@ func nfoActorsOf(cast []tmdbCastMember) []nfoActor {
 			continue
 		}
 		a := nfoActor{Name: c.Name, Role: c.Character, Type: "Actor"}
-		if n := zh[c.ID]; n != "" {
+		if n := zh[c.ID]; c.ID > 0 && n != "" && !hasHan(c.Name) {
 			a.Name = n
+		}
+		// 豆瓣独有人物没有 TMDB ID，复用按原文缓存的姓名翻译，不能共用 ID=0 的人物缓存。
+		if c.ID == 0 && !hasHan(c.Name) {
+			if on, _ := vicetkPeopleRoleCfg(); on {
+				if name := vicetkAiText("name", c.Name); name != "" {
+					a.Name = name
+				}
+			}
 		}
 		order := len(out)
 		a.Order = &order
@@ -384,6 +386,7 @@ type nfoUniqueID struct {
 
 type nfoMovie struct {
 	XMLName       xml.Name      `xml:"movie"`
+	MPAA          string        `xml:"mpaa,omitempty"`
 	LockData      bool          `xml:"lockdata"`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`
@@ -404,6 +407,7 @@ type nfoMovie struct {
 
 type nfoTVShow struct {
 	XMLName       xml.Name      `xml:"tvshow"`
+	MPAA          string        `xml:"mpaa,omitempty"`
 	LockData      bool          `xml:"lockdata"`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`

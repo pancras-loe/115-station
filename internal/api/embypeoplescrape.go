@@ -26,6 +26,7 @@ type personTarget struct {
 	Kind   string `json:"kind"` // movie / tv
 	TmdbID int    `json:"tmdb_id"`
 	Title  string `json:"title,omitempty"`
+	Year   string `json:"year,omitempty"`
 }
 
 func (t personTarget) key() string { return t.Kind + ":" + strconv.Itoa(t.TmdbID) }
@@ -37,7 +38,19 @@ type personJobParams struct {
 
 // personAfterScrapeWaits 从任务开始算的几个查找时刻：第一次给 Emby 留出读 NFO、建人物的时间，
 // 之后找不到的再等。测试替身的缝
-var personAfterScrapeWaits = []time.Duration{time.Minute, 3 * time.Minute, 6 * time.Minute, 10 * time.Minute}
+var personAfterScrapeWaits = personIngestPollSchedule()
+
+// 每十秒按点名作品查询，避免已入库仍等到下一分钟档；后段降频，十分钟截止。
+func personIngestPollSchedule() []time.Duration {
+	var waits []time.Duration
+	for at := 10 * time.Second; at <= 2*time.Minute; at += 10 * time.Second {
+		waits = append(waits, at)
+	}
+	for at := 150 * time.Second; at <= 10*time.Minute; at += 30 * time.Second {
+		waits = append(waits, at)
+	}
+	return waits
+}
 
 // personAfterScrapeMax 一个任务最多带多少部片目（整理后刮削偶尔一次几百部，超出的交给定时任务）
 const personAfterScrapeMax = 200
@@ -75,7 +88,11 @@ func personTargetsTitle(ts []personTarget) string {
 // enqueuePersonAfterScrape 刮削任务结束时调用。开关没开 / 没配 Emby 返回 ok=false。
 // 排着的还没开始就并进去（片目取并集），在跑的不受影响
 func enqueuePersonAfterScrape(h *Handler, targets []personTarget) (job model.TaskJob, ok bool, err error) {
-	if !h.loadPersonFillCfg().AfterScrape {
+	return enqueuePersonAfterScrapeWithAudit(h, targets, false)
+}
+
+func enqueuePersonAfterScrapeWithAudit(h *Handler, targets []personTarget, audit bool) (job model.TaskJob, ok bool, err error) {
+	if !audit && !h.loadPersonFillCfg().AfterScrape {
 		return job, false, nil
 	}
 	targets = mergePersonTargets(nil, targets)
@@ -122,7 +139,7 @@ func embyTitlesByTmdb(base, key string, t personTarget) ([]embyTitleItem, error)
 		page.Items = items
 	} else if err := embyGetJSON(base, key, "/Items", url.Values{
 		"Recursive": {"true"}, "IncludeItemTypes": {typ}, "AnyProviderIdEquals": {"tmdb." + id},
-		"Fields": {"ProviderIds,People,Path"}, "EnableUserData": {"false"}, "Limit": {"20"},
+		"Fields": {"ProviderIds,People,Path,ProductionYear"}, "EnableUserData": {"false"}, "Limit": {"20"},
 	}, &page); err != nil {
 		return nil, err
 	}
@@ -161,11 +178,17 @@ func personWaitUntil(at time.Time) bool {
 func execPersonTargets(r *personRunner, job *model.TaskJob, targets []personTarget) (jobOutcome, error) {
 	start := time.Now()
 	log.Printf("[演职人员] ▶ 刮削后补全：%d 部片目（等 Emby 读完 NFO 再查，记账中暂缓 %d 个人物）", len(targets), len(r.skip))
+	preloads := startPersonPreloads(targets, r.tc)
+	log.Printf("[演职人员] 资料预载已启动（并发上限 2），与 Emby 入库等待并行")
 	pending := targets
 	titles := 0
 	stopped, capped := false, false
 	var lastErr error
-	for i, at := range personAfterScrapeWaits {
+	waits := personAfterScrapeWaits
+	if job.Source == "web" {
+		waits = []time.Duration{0} // 手动点名的是已有作品，无需等待刮削入库。
+	}
+	for i, at := range waits {
 		if len(pending) == 0 || stopped || capped {
 			break
 		}
@@ -174,7 +197,7 @@ func execPersonTargets(r *personRunner, job *model.TaskJob, targets []personTarg
 			stopped = true
 			break
 		}
-		last := i == len(personAfterScrapeWaits)-1
+		last := i == len(waits)-1
 		var rest []personTarget
 		for j, tg := range pending {
 			if personLane.stopRequested() || stopRequestedGlobal() {
@@ -202,7 +225,9 @@ func execPersonTargets(r *personRunner, job *model.TaskJob, targets []personTarg
 				continue
 			}
 			titles++
+			log.Printf("[演职人员] 《%s》入库已就绪，等待 %s，开始补全", tg.Title, time.Since(start).Round(time.Second))
 			for _, it := range items {
+				r.usePersonPreload(tg, it, preloads)
 				personLane.set("补全片目", titles, len(targets), it.Name)
 				if s, c := r.runTitle(it); s || c {
 					stopped, capped = s, c

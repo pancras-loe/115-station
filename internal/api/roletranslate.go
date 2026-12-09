@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]strin
 	seenNeed := map[string]bool{}
 	seenChar := map[string]bool{}
 	for _, n := range needs {
-		if n.Character == "" || hasHan(n.Character) {
+		if n.Character == "" || vicetkRoleIsChinese(n.Character) {
 			continue // 空角色名或已是中文的不翻
 		}
 		k := strconv.Itoa(n.TmdbID) + "\x00" + n.Character
@@ -128,7 +129,7 @@ func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]strin
 		byChar := map[string]model.VicetkRoleMeta{} // character → 行（ETK 语义：翻译按原文文本缓存）
 		for _, r := range rows {
 			cached[strconv.Itoa(r.TmdbID)+"\x00"+r.Character] = r
-			if r.ZhRole != "" {
+			if vicetkRoleIsChinese(r.ZhRole) {
 				byChar[r.Character] = r
 			}
 		}
@@ -142,10 +143,10 @@ func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]strin
 			}
 			if ok {
 				switch {
-				case c.ZhRole != "":
+				case vicetkRoleIsChinese(c.ZhRole):
 					out[n.Character] = c.ZhRole
 					hit[n.Character] = true
-				case time.Since(c.FetchedAt) < vicetkRoleRetry:
+				case c.ZhRole == "" && time.Since(c.FetchedAt) < vicetkRoleRetry:
 					st.Backoff++ // 查过但失败，退避期内不重试
 				default:
 					still = append(still, n) // 退避过期，重新试
@@ -171,7 +172,7 @@ func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]strin
 	if st.Batches > 1 {
 		log.Printf("  ➜ [角色名翻译] %s数据量较大，已自动分块。共 %d 个词条，分为 %d 个批次，每批最多 %d 个。", ctxLabel(ctx), st.Submit, st.Batches, vicetkRoleBatch)
 	} else {
-		log.Printf("  ➜ [角色名翻译] %s开始处理 %d 个词条...", ctxLabel(ctx), st.Submit)
+		vlog("  ➜ [角色名翻译] %s开始处理 %d 个词条...", ctxLabel(ctx), st.Submit)
 	}
 	for i := 0; i < len(pending); i += vicetkRoleBatch {
 		end := i + vicetkRoleBatch
@@ -195,11 +196,10 @@ func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]strin
 // vicetkLogRoleStats 打印四项统计（排版照 ETK tasks/helpers.py 的「翻译统计汇总」）
 func vicetkLogRoleStats(ctx string, st vicetkRoleStats) {
 	skip := st.Blank + st.Same + st.NoHan
-	log.Printf("  ➜ [角色名翻译] 翻译统计汇总%s", ctxTail(ctx))
-	log.Printf("  ➜ 待翻词条: 角色 %d", st.Pending)
-	log.Printf("  ➜ 缓存命中: 角色 %d | 退避中 %d", st.CacheHit, st.Backoff)
-	log.Printf("  ➜ 实际提交: 角色 %d（%d 个批次）", st.Submit, st.Batches)
-	log.Printf("  ➜ 翻译结果: 成功 %d | 跳过 %d | 请求失败 %d", st.Filled, skip, st.Failed)
+	vlog("[角色名翻译]%s 词条 %d，缓存 %d，退避 %d，提交 %d/%d批，成功 %d，跳过 %d，失败 %d", ctxTail(ctx), st.Pending, st.CacheHit, st.Backoff, st.Submit, st.Batches, st.Filled, skip, st.Failed)
+	if st.Failed > 0 {
+		log.Printf("[角色名翻译]%s 请求失败 %d 个，未完成词条保留待补", ctxTail(ctx), st.Failed)
+	}
 	if skip > 0 {
 		log.Printf("  ➜ 跳过明细: 回空 %d | 与原文相同 %d | 无汉字 %d", st.Blank, st.Same, st.NoHan)
 	}
@@ -268,7 +268,7 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string, st *vic
 		return
 	}
 	// AI 原样回复只进详细日志（ETK 同款：原始文本 debug 级）
-	vlog("  ➜ [角色名翻译] ○ AI 回复（%d 词条）: %.300s", len(items), strings.TrimSpace(reply))
+	logTrace("  ➜ [角色名翻译] ○ AI 回复（%d 词条）: %.300s", len(items), strings.ReplaceAll(strings.TrimSpace(reply), "\n", " "))
 
 	// 解析 AI 的 JSON 回复（容忍 ```json 包裹）；解析失败时按 ETK 的做法尝试提取修复
 	reply = strings.TrimSpace(reply)
@@ -306,9 +306,9 @@ func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string, st *vic
 		case zh == n.Character:
 			st.Same++
 			reason = "结果与原文相同 (未变)"
-		case !hasHan(zh):
+		case !vicetkRoleIsChinese(zh):
 			st.NoHan++ // AI 回了但不含汉字——排查 AI 偶发英文回复
-			reason = fmt.Sprintf("'%s' 不含汉字", zh)
+			reason = fmt.Sprintf("'%s' 未通过中文角色校验", zh)
 		default:
 			out[n.Character] = zh
 			st.Filled++
@@ -367,21 +367,24 @@ func applyVicetkZhRoles(actors []nfoActor) []nfoActor {
 				id = v
 			}
 		}
-		needs = append(needs, vicetkRoleNeed{TmdbID: id, Character: a.Role})
+		needs = append(needs, vicetkRoleNeed{TmdbID: id, Character: vicetkRoleContent(a.Role, prefix)})
 	}
 	zh := vicetkZhRolesFor(needs)
-	if len(zh) == 0 {
-		return actors
-	}
 	changed := 0
 	for i := range actors {
-		if z, ok := zh[actors[i].Role]; ok && z != "" {
-			actors[i].Role = vicetkWithRolePrefix(z, prefix)
+		original := actors[i].Role
+		if z := zh[vicetkRoleContent(original, prefix)]; z != "" {
+			actors[i].Role = z
+		}
+		if vicetkRoleIsChinese(actors[i].Role) {
+			actors[i].Role = vicetkWithRolePrefix(actors[i].Role, prefix)
+		}
+		if actors[i].Role != original {
 			changed++
 		}
 	}
 	if changed > 0 {
-		log.Printf("  ➜ [角色名翻译] 翻译完成并已回填：本片 %d 条角色名已中文化（共 %d 条演员）。", changed, len(actors))
+		vlog("  ➜ [角色名翻译] 翻译完成并已回填：本片 %d 条角色名已中文化（共 %d 条演员）。", changed, len(actors))
 	}
 	return actors
 }
@@ -447,7 +450,48 @@ func vicetkWithRolePrefix(role, prefix string) string {
 	if role == "" || role == "演员" || role == "配音" {
 		return role
 	}
+	role = vicetkRoleContent(role, prefix)
+	if role == "" || role == "演员" || role == "配音" {
+		return role
+	}
 	return prefix + " " + role
+}
+
+// vicetkRoleIsChinese 校验角色正文，避免「配 Wild Knuckles」仅凭一个汉字通过。
+// 中文角色可带 Q、007 等短代号；完整外文单词仍须翻译。
+func vicetkRoleIsChinese(role string) bool {
+	role = vicetkRoleContent(role, "")
+	if !hasHan(role) || role == "演员" || role == "配音" || role == "配" {
+		return false
+	}
+	for _, word := range roleLatinWords.FindAllString(role, -1) {
+		if len(word) > 2 || word != strings.ToUpper(word) {
+			return false
+		}
+	}
+	return true
+}
+
+var roleLatinWords = regexp.MustCompile(`[A-Za-z]+`)
+
+// vicetkRoleContent 去掉当前显示前缀后再判断/翻译正文，兼容旧版默认前缀。
+func vicetkRoleContent(role, prefix string) string {
+	role = strings.TrimSpace(role)
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		prefix = "饰"
+	}
+	for {
+		before := role
+		for _, p := range []string{prefix, "饰"} {
+			if strings.HasPrefix(role, p+" ") {
+				role = strings.TrimSpace(strings.TrimPrefix(role, p+" "))
+			}
+		}
+		if before == role {
+			return role
+		}
+	}
 }
 
 // vicetkExtractJSON ETK 兜底（ai_translator.py 同款）：回复不是纯 JSON 时，

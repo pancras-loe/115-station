@@ -30,6 +30,12 @@ func vicetkCacheScrapedNFO(mediaType string, tmdbID int, path string, body []byt
 	vicetkNFOmu.Lock()
 	defer vicetkNFOmu.Unlock()
 	vicetkNFOcache[key] = vicetkNFOEntry{path: path, body: append([]byte(nil), body...)}
+	for i, existing := range vicetkNFOorder {
+		if existing == key {
+			vicetkNFOorder = append(vicetkNFOorder[:i], vicetkNFOorder[i+1:]...)
+			break
+		}
+	}
 	vicetkNFOorder = append(vicetkNFOorder, key)
 	for len(vicetkNFOorder) > 50 {
 		old := vicetkNFOorder[0]
@@ -39,9 +45,8 @@ func vicetkCacheScrapedNFO(mediaType string, tmdbID int, path string, body []byt
 }
 
 // vicetkLatestScrapedNFO 拿一部片最近刮削的 NFO（无缓存返回空 path）
-func vicetkLatestScrapedNFO(tmdbID int) vicetkNFOEntry {
+func vicetkLatestScrapedNFO(tmdbID int, mediaType string) vicetkNFOEntry {
 	vicetkNFOmu.Lock()
 	defer vicetkNFOmu.Unlock()
-	return vicetkNFOcache["movie:"+strconv.Itoa(tmdbID)]
+	return vicetkNFOcache[mediaType+":"+strconv.Itoa(tmdbID)]
 }
-

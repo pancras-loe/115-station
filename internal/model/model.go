@@ -486,6 +486,20 @@ type VicetkRoleMeta struct {
 // VicetkTranslatedMark VICETK：片目级「已翻译」标记（api/vicetktransmark.go）。
 // NFO 带中文角色名落盘成功后写一条；再刮削时命中即跳过 AI 角色翻译（防重复烧 Token，
 // 对齐 ETK processed_log）。深度模式清空全表重翻。
+// MediaAudit 保存片目复核的实际缺项与修复任务；不以已翻译标记代替内容检查。
+type MediaAudit struct {
+	Fingerprint string    `json:"fingerprint" gorm:"size:64"` // 已通过复核的输入版本；变化后重新检查。
+	Key         string    `json:"key" gorm:"primaryKey;size:160"`
+	ItemID      string    `json:"item_id" gorm:"index"`
+	Name        string    `json:"name"`
+	Scope       string    `json:"scope" gorm:"index"`
+	Issues      string    `json:"issues" gorm:"type:text"`
+	State       string    `json:"state" gorm:"index"`
+	Jobs        string    `json:"jobs"`
+	CheckedAt   time.Time `json:"checked_at"`
+	TriedAt     time.Time `json:"tried_at"`
+}
+
 type VicetkTranslatedMark struct {
 	TmdbID    int       `json:"tmdb_id" gorm:"primaryKey;autoIncrement:false"`
 	MediaType string    `json:"media_type" gorm:"primaryKey;size:20"` // movie / tv
@@ -507,9 +521,9 @@ type VicetkTextMeta struct {
 // IMDbID 主键（frodo 按 imdb 反查豆瓣 subject）；CastJSON = 演员中文名→角色中文名；
 // 空串 = 拉取失败记退避（7 天），免得每轮刮削都撞豆瓣速率限制。
 type VicetkDoubanCast struct {
-	IMDbID     string    `json:"imdb_id" gorm:"primaryKey;size:20"`
-	CastJSON   string    `json:"cast_json" gorm:"type:text"`
-	FetchedAt  time.Time `json:"fetched_at"`
+	IMDbID    string    `json:"imdb_id" gorm:"primaryKey;size:20"`
+	CastJSON  string    `json:"cast_json" gorm:"type:text"`
+	FetchedAt time.Time `json:"fetched_at"`
 }
 
 // EmbyPersonMark 演职人员补全对 Emby 人物条目的记账（按 Emby 人物 id）。
@@ -530,22 +544,22 @@ type EmbyPersonMark struct {
 // 只存文本（编号 / 标题 / 年份 / 类型 / 演员 / 简介 / 路径 / 集数），图片与媒体文件不落库。
 // 海报墙、自动整理确认、元数据补全、演员信息、媒体库统计都读这张表，不再每次去 Emby 分页拉
 type EmbyMeta struct {
-	ItemID     string    `json:"item_id" gorm:"primaryKey;size:64"` // Emby 条目 id（Movie / Series）
-	Type       string    `json:"type" gorm:"size:20;index"`        // movie / tv
-	Name       string    `json:"name" gorm:"size:512"`             // Emby 条目名
-	TmdbID     string    `json:"tmdb_id" gorm:"size:32;index"`     // ProviderIds.Tmdb（空 = Emby 没认出）
-	ImdbID     string    `json:"imdb_id" gorm:"size:24"`
-	Year       int       `json:"year"`
-	GenresJSON string    `json:"genres_json" gorm:"size:512"`   // 类型（JSON 数组）
-	PeopleJSON string    `json:"people_json" gorm:"type:text"`  // 演职人员（JSON：name/character/role/tmdb_person_id）
-	Overview   string    `json:"overview" gorm:"type:text"`     // 简介
-	Path       string    `json:"path" gorm:"size:1024;index"`   // Emby 条目路径（换算本地用）
-	LocalKey   string    `json:"local_key" gorm:"size:512;index"` // 对上的台账片目 key（对不上为空）
-	CommunityRating float64 `json:"community_rating"`
-	RuntimeMin  int       `json:"runtime_min"`
-	HasPoster  bool      `json:"has_poster"` // Emby 里有主图（图片本身不下载，只记有无）
-	HasBackdrop bool     `json:"has_backdrop"`
-	SyncedAt   time.Time `json:"synced_at" gorm:"index"`
+	ItemID          string    `json:"item_id" gorm:"primaryKey;size:64"` // Emby 条目 id（Movie / Series）
+	Type            string    `json:"type" gorm:"size:20;index"`         // movie / tv
+	Name            string    `json:"name" gorm:"size:512"`              // Emby 条目名
+	TmdbID          string    `json:"tmdb_id" gorm:"size:32;index"`      // ProviderIds.Tmdb（空 = Emby 没认出）
+	ImdbID          string    `json:"imdb_id" gorm:"size:24"`
+	Year            int       `json:"year"`
+	GenresJSON      string    `json:"genres_json" gorm:"size:512"`     // 类型（JSON 数组）
+	PeopleJSON      string    `json:"people_json" gorm:"type:text"`    // 演职人员（JSON：name/character/role/tmdb_person_id）
+	Overview        string    `json:"overview" gorm:"type:text"`       // 简介
+	Path            string    `json:"path" gorm:"size:1024;index"`     // Emby 条目路径（换算本地用）
+	LocalKey        string    `json:"local_key" gorm:"size:512;index"` // 对上的台账片目 key（对不上为空）
+	CommunityRating float64   `json:"community_rating"`
+	RuntimeMin      int       `json:"runtime_min"`
+	HasPoster       bool      `json:"has_poster"` // Emby 里有主图（图片本身不下载，只记有无）
+	HasBackdrop     bool      `json:"has_backdrop"`
+	SyncedAt        time.Time `json:"synced_at" gorm:"index"`
 }
 
 // EmbyPlayEvent Link 2.0 事件通道（api/link_events.go）：Emby 行为事件一行一条。
@@ -559,7 +573,7 @@ type EmbyMeta struct {
 // 本表以 (item_guid, event, occurred_at) 唯一键兜插件重试补发的重放
 type EmbyPlayEvent struct {
 	ID                 uint      `json:"id" gorm:"primaryKey"`
-	Event              string    `json:"event" gorm:"size:40;uniqueIndex:idx_emby_play_dedup,priority:1"` // playback.start/pause/halfway/stop / item.rate
+	Event              string    `json:"event" gorm:"size:40;uniqueIndex:idx_emby_play_dedup,priority:1"`     // playback.start/pause/halfway/stop / item.rate
 	ItemGUID           string    `json:"item_guid" gorm:"size:64;uniqueIndex:idx_emby_play_dedup,priority:2"` // Emby 对外 id（Guid N 格式 32 hex）
 	OccurredAt         time.Time `json:"occurred_at" gorm:"uniqueIndex:idx_emby_play_dedup,priority:3"`
 	ItemID             string    `json:"item_id" gorm:"size:32;index"` // Emby 内部 id（long 的字符串形态），做条目关联键
@@ -965,6 +979,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&EmbyPersonMark{},
 		&VicetkRoleMeta{},
 		&VicetkTranslatedMark{},
+		&MediaAudit{},
 		&VicetkTextMeta{},
 		&VicetkDoubanCast{},
 		&MetaFillMark{},
