@@ -1215,10 +1215,11 @@ func embyPathStrictlyUnder(embyPath string, libs []embyMediaFolder) bool {
 // 官方 VirtualFolders/Query 返回 Locations 与 ItemId；MediaFolders 的 BaseItemDto
 // 没有 Locations，按它匹配会把所有媒体库都当成路径映射错误。
 type embyMediaFolder struct {
-	ID        string   `json:"Id"`
-	ItemID    string   `json:"ItemId"`
-	Name      string   `json:"Name"`
-	Locations []string `json:"Locations"`
+	LibraryOptions scrapeLocale `json:"LibraryOptions"`
+	ID             string       `json:"Id"`
+	ItemID         string       `json:"ItemId"`
+	Name           string       `json:"Name"`
+	Locations      []string     `json:"Locations"`
 }
 
 func embyMediaFolders(cfg embyRefreshCfg) []embyMediaFolder {

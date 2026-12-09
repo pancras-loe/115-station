@@ -45,9 +45,12 @@ type mediaNotifEntry struct {
 	Quality  string  // 画质：2160P HDR BLURAY（整理侧）
 	Files    string  // 1 个文件 · 27.4 GB（整理侧）
 	Episodes string  // E01-E12（全）（整理侧）/ 集号文本（Emby 侧）
-	// Season 剧集季号（>0 才按季成卡）。Emby 一整季入库会为每一集推一条
-	// library.new，按「剧+季」聚成一张卡才不会一集一张（见 notifseason.go）
-	Season int
+	// Season 剧集季号，队列先按「剧+季」累积 library.new 集号，
+	// 发送前再把同剧同批的所有季合成一张卡（见 notifseries.go）。
+	Season      int
+	Seasons     seriesEpisodes
+	WholeSeries bool
+	Countries   []string
 	// Eps 这一季已经通知过的集号。同一季的多条事件并进来时累加，
 	// 渲染成 S01E01-E27（连续区间合并）
 	Eps         []int
@@ -79,10 +82,8 @@ type mediaNotifEntry struct {
 // mergeKey 同一部影视的合并键。
 //
 // 剧集：不带年份（整理侧拿的是首播年，Emby 单集事件给的是这一集的年份，
-// 带上年份反而合不到一起），但要带季号 —— Emby 一整季入库会为每集推一条
-// library.new，不带季号时同一部剧的多季会被并成一张「S01-S02」的大卡，
-// 用户要的是「第一季一张、第二季一张」（2026-12-05）。季号未知（0）时
-// 仍按片名成卡，Emby 的 Series 事件就落在这里
+// 带上年份反而合不到一起）。队列内保留季号以正确累计各季集数，
+// 冲刷时再按同一部剧合并本批多季。季号未知（0）的 Series 事件按剧名入队。
 func (e mediaNotifEntry) mergeKey() string {
 	t := strings.ToLower(strings.TrimSpace(e.Title))
 	if t == "" {
@@ -120,11 +121,14 @@ func (e mediaNotifEntry) seasonKeyPrefix() string {
 	return "tv:" + t + "|s"
 }
 
-// headline 卡片标题。剧集带季时写成「异人之下 第一季」——
-// 一张卡就是一季，标题里必须能看出是哪一季（2026-12-05 用户要求）
+// headline 首次整剧显示剧名与年份，单季追加显示本批季名。
 func (e mediaNotifEntry) headline() string {
-	if e.Kind == "剧集" && e.Season > 0 {
-		return e.Title + " " + seasonLabelCN(e.Season)
+	if e.Kind == "剧集" && e.Season > 0 && !e.WholeSeries {
+		t := e.Title
+		if e.Year != "" {
+			t += "（" + e.Year + "）"
+		}
+		return t + "，" + seasonLabelCN(e.Season)
 	}
 	if e.Year != "" {
 		return e.Title + "（" + e.Year + "）"
@@ -147,6 +151,9 @@ func (e *mediaNotifEntry) addEpisodes(eps ...int) {
 // 这一集的剧情、评分是这一集的评分、封面是这一集的剧照，拿它当整季的说明是错的；
 // 剧级条目（Emby 的 Series 事件 / 整理侧的 TMDB 详情）才是整部剧的口径
 func (e *mediaNotifEntry) mergeSeriesInfo(o mediaNotifEntry) {
+	if len(o.Countries) > 0 {
+		e.Countries = o.Countries
+	}
 	if o.Overview != "" {
 		e.Overview = o.Overview
 	}
@@ -241,6 +248,21 @@ func (e mediaNotifEntry) summary() string {
 // mergeFrom 把另一条来源补进这张卡片：已有的字段不覆盖，
 // 封面与详情链接偏向 Emby（评分、海报都是刮削完的成品）
 func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
+	if e.Seasons == nil {
+		e.Seasons = seriesEpisodes{}
+	}
+	if len(e.Seasons) == 0 {
+		e.Seasons.merge(e.Season, e.Eps, nil)
+	}
+	if len(o.Seasons) > 0 {
+		e.Seasons.merge(0, nil, o.Seasons)
+	} else {
+		e.Seasons.merge(o.Season, o.Eps, nil)
+	}
+	e.WholeSeries = e.WholeSeries || o.WholeSeries
+	if len(e.Countries) == 0 {
+		e.Countries = o.Countries
+	}
 	if e.Year == "" {
 		e.Year = o.Year
 	}
@@ -362,35 +384,52 @@ var mediaNotif struct {
 // 顺序不保证：Series 事件可能先到（那时队列里还没有季卡），也可能后到。
 // 这里在处理阶段统一收口，所以两种顺序结果一致
 func collapseSeriesCards(items []mediaNotifEntry) []mediaNotifEntry {
-	hasSeason := map[string]bool{}
+	var out []mediaNotifEntry
+	indices := map[string]int{}
 	for _, e := range items {
-		if e.Kind == "剧集" && e.Season > 0 {
-			hasSeason[strings.ToLower(strings.TrimSpace(e.Title))] = true
-		}
-	}
-	if len(hasSeason) == 0 {
-		return items
-	}
-	// 同一部剧的剧级信息：后到的覆盖先到的（Emby 的 Series 事件比整理侧全）
-	seriesInfo := map[string]mediaNotifEntry{}
-	for _, e := range items {
-		if e.Kind == "剧集" && e.Season == 0 {
-			seriesInfo[strings.ToLower(strings.TrimSpace(e.Title))] = e
-		}
-	}
-	out := make([]mediaNotifEntry, 0, len(items))
-	for _, e := range items {
-		t := strings.ToLower(strings.TrimSpace(e.Title))
-		if e.Kind == "剧集" && e.Season == 0 && hasSeason[t] {
-			vlog("[通知] ○ 剧级条目并入季卡（不再单独发）: %s", e.headline())
+		if e.Kind != "剧集" {
+			out = append(out, e)
 			continue
 		}
-		if e.Kind == "剧集" && e.Season > 0 {
-			if si, ok := seriesInfo[t]; ok {
-				e.mergeSeriesInfo(si)
+		key := strings.ToLower(strings.TrimSpace(e.Title))
+		if e.Seasons == nil {
+			e.Seasons = seriesEpisodes{}
+		}
+		if len(e.Seasons) == 0 {
+			e.Seasons.merge(e.Season, e.Eps, nil)
+		}
+		for _, vf := range e.orgVideos {
+			p := parseVideoInDir(vf, nil, nil)
+			s := p.Season
+			if s <= 0 {
+				s = 1
+			}
+			if e.orgMedia != nil && e.orgMedia.SeasonNum > 0 {
+				s = e.orgMedia.SeasonNum
+			}
+			e.Seasons.merge(s, []int{p.Episode}, nil)
+		}
+		if i, ok := indices[key]; ok {
+			out[i].mergeFrom(e)
+			if e.WholeSeries {
+				out[i].mergeSeriesInfo(e)
+			}
+		} else {
+			indices[key] = len(out)
+			out = append(out, e)
+		}
+	}
+	for i := range out {
+		if out[i].Kind != "剧集" {
+			continue
+		}
+		if out[i].WholeSeries || len(out[i].Seasons) > 1 {
+			out[i].Season = 0
+		} else {
+			for s := range out[i].Seasons {
+				out[i].Season = s
 			}
 		}
-		out = append(out, e)
 	}
 	return out
 }
@@ -399,6 +438,7 @@ const mediaNotifSentWindow = 10 * time.Minute
 
 // QueueMediaNotif 入队入库通知（15 秒防抖；累计超 105 秒立即冲刷）
 func QueueMediaNotif(e mediaNotifEntry) {
+	e.fillMediaTypes()
 	if e.Title == "" {
 		return
 	}
@@ -411,11 +451,21 @@ func QueueMediaNotif(e mediaNotifEntry) {
 		}
 	}
 	key := e.mergeKey()
+	// 剧集按本批实际集号去重，同季后续新增集数仍应通知。
+	echoKeys := e.notificationEchoKeys()
 	// 整理卡片通常先发，Emby 扫描完成可能几十秒乃至几分钟后才回 webhook。
 	// 队列内合并管不到已经发出的卡片，因此只把迟到的 Emby 回声拦掉；新的整理动作
 	// 仍允许再次通知，避免同一部剧稍后追加新集时被十分钟窗口误吞。
 	if e.Source == "emby" && key != "" {
-		if at, ok := mediaNotif.sent[key]; ok && now.Sub(at) <= mediaNotifSentWindow {
+		allSent := len(echoKeys) > 0
+		for _, k := range echoKeys {
+			at, ok := mediaNotif.sent[k]
+			if !ok || now.Sub(at) > mediaNotifSentWindow {
+				allSent = false
+				break
+			}
+		}
+		if allSent {
 			logTrace("[通知] ○ 跳过已发送片目的延迟 Emby 入库事件: %s", e.headline())
 			return
 		}
@@ -567,7 +617,7 @@ func FlushMediaNotif() {
 	}
 	now := time.Now()
 	for _, e := range items {
-		if key := e.mergeKey(); key != "" {
+		for _, key := range e.notificationEchoKeys() {
 			mediaNotif.sent[key] = now
 		}
 		// 电影再记一条不含年份的键：之后迟到的那条 library.new 常缺 ProductionYear
@@ -616,7 +666,7 @@ func sendMediaNotifSingle(cfg *MessageConfig, e mediaNotifEntry) {
 			via = "poster-url"
 			go sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 		default:
-			go sendTelegram(cfg.TG, caption)
+			go sendTelegramHTML(cfg.TG, caption)
 		}
 		log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
 	}
@@ -670,7 +720,7 @@ func sendMediaNotifBatch(cfg *MessageConfig, items []mediaNotifEntry) {
 					err = sendTelegramPhotoHTML(cfg.TG, caption, e.PosterURL)
 				default:
 					via = "text"
-					err = sendTelegram(cfg.TG, caption)
+					err = sendTelegramHTML(cfg.TG, caption)
 				}
 				log.Printf("[通知] ○ TG 卡片《%s》图源=%s", e.headline(), via)
 				if err != nil {
@@ -819,6 +869,10 @@ func lineListOf(items []mediaNotifEntry) []string {
 // sendTelegramPhotoData 以文件上传方式发 TG 图片（内网图片字节直传，
 // 解决 TG 服务器拉不到内网 URL 的问题）；失败退回纯文本
 func sendTelegramPhotoData(cfg TGConfig, caption string, photo []byte) error {
+	photo = scaleToTelegramCard(photo)
+	if len(photo) == 0 {
+		return sendTelegramHTML(cfg, caption)
+	}
 	client := &http.Client{Timeout: 20 * time.Second}
 	if proxyURL := getProxyURL(); proxyURL != "" {
 		if pu, err := parseProxyURL(proxyURL); err == nil {
@@ -836,18 +890,18 @@ func sendTelegramPhotoData(cfg TGConfig, caption string, photo []byte) error {
 	}
 	w.Close()
 	if err != nil {
-		return sendTelegram(cfg, caption)
+		return sendTelegramHTML(cfg, caption)
 	}
 	resp, err := client.Post(fmt.Sprintf("https://api.telegram.org/bot%s/sendPhoto", cfg.Token), w.FormDataContentType(), &buf)
 	if err != nil {
 		log.Printf("Telegram 图片上传失败（退回文本）: %v", err)
-		return sendTelegram(cfg, caption)
+		return sendTelegramHTML(cfg, caption)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(resp.Body)
 		log.Printf("Telegram 图片上传失败: HTTP %d %s（退回文本）", resp.StatusCode, truncateStr(string(body), 120))
-		return sendTelegram(cfg, caption)
+		return sendTelegramHTML(cfg, caption)
 	}
 	log.Printf("Telegram 图片上传成功")
 	return nil
@@ -882,6 +936,7 @@ func fetchHTTPBytes(url string, timeout time.Duration) ([]byte, error) {
 // 格式用 HTML 模式（<b> 粗体 / <code> 等宽）而非 MarkdownV2——HTML 转义只 &lt;&gt;&amp; 三字符，
 // 对外部元数据（片名/剧情里的标点）远比 MarkdownV2 的 18 字符转义稳。
 func tgIngestCaptionHTML(e mediaNotifEntry) string {
+	e.fillMediaTypes()
 	head := e.headline()
 	icon := "🎬"
 	if e.Kind == "剧集" {
@@ -890,7 +945,10 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 	var b strings.Builder
 	// 第 1 行：图标 + 粗体标题 + 粗体入库成功（用户要求：入库成功也粗体）
 	b.WriteString(icon + " <b>" + tgEscape(head) + " ✨ 入库成功</b>\n")
-	// 集数行（剧集才有，与 ETK 🎞️ *集数* 同位）：本季集范围 / 多季范围
+	if e.Kind == "剧集" {
+		b.WriteString("🏷 <b>类型</b>: " + tgEscape(seriesTypeLine(e.Countries, e.Genres)) + "\n")
+	}
+	// 集数行：本批次实际季集范围。
 	if e.Kind == "剧集" {
 		if s := e.seasonRange(); s != "" {
 			b.WriteString("🎞️ <b>集数</b>: <code>" + tgEscape(s) + "</code>\n")
@@ -899,12 +957,19 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 	// 时间行（ETK：⏰ *时间*）
 	b.WriteString("⏰ <b>时间</b>: <code>" + time.Now().Format("2006/01/02 15:04:05") + "</code>\n")
 	// 主演行（用户 2026-12-05 要求：片名/入库状态/时间/主演/类型/剧情 六段）
-	if s := e.actorLine(); s != "" {
+	if s := e.actorLine(); s != "" && e.Kind != "剧集" {
 		b.WriteString("🌟 <b>主演</b>: " + tgEscape(s) + "\n")
 	}
 	// 类型行
-	if s := e.genreLine(); s != "" {
-		b.WriteString("🏷 <b>类型</b>: " + tgEscape(s) + "\n")
+	if s := e.genreLine(); (s != "" || len(e.Countries) > 0) && e.Kind != "剧集" {
+		parts := append([]string(nil), e.Countries...)
+		if e.Kind != "" {
+			parts = append(parts, e.Kind)
+		}
+		if s != "" {
+			parts = append(parts, s)
+		}
+		b.WriteString("🏷 <b>类型</b>: " + tgEscape(strings.Join(parts, "，")) + "\n")
 	}
 	// 剧情行（ETK：📝 *剧情*，200 字）。与上面几行之间空一行（用户 2026-12-05 要求）：
 	// 剧情是一段长文本，紧贴「类型」会读成一整块
@@ -912,7 +977,7 @@ func tgIngestCaptionHTML(e mediaNotifEntry) string {
 	if ov == "" && e.orgMedia != nil {
 		ov = e.orgMedia.Overview
 	}
-	if ov != "" {
+	if ov != "" && (e.Kind != "剧集" || e.WholeSeries || (e.Season == 0 && len(e.Seasons) == 0)) {
 		r := []rune(ov)
 		if len(r) > 200 {
 			r = r[:200]
@@ -958,6 +1023,9 @@ func (e mediaNotifEntry) genreLine() string {
 // 优先用 Emby 事件累积出来的集号（Eps）：一整季 40 条 library.new 并进一张卡后，
 // 这里给出的是这一季真正的集范围，而不是某一集的集号
 func (e mediaNotifEntry) seasonRange() string {
+	if len(e.Seasons) > 0 {
+		return e.Seasons.label()
+	}
 	if e.Season > 0 && len(e.Eps) > 0 {
 		return fmt.Sprintf("S%02d%s", e.Season, epSpanLabel(e.Eps))
 	}
@@ -1043,11 +1111,20 @@ func sendTelegramHTML(cfg TGConfig, caption string) error {
 // sendTelegramPhotoHTML TG 入库卡片发送：拉图→缩放 431x242（用户模版规格）→
 // 字节直传；拉取/缩放失败退 URL 直发（TG 服务器自己拉）；再退文本
 func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
-	if data, err := fetchHTTPBytes(photoURL, 12*time.Second); err == nil && len(data) > 0 {
-		if scaled := scaleToTelegramCard(data); len(scaled) > 0 {
-			log.Printf("[通知] ○ 卡片首图 %s → 431x242 裁切（%d KB）", truncateStr(photoURL, 120), len(scaled)/1024)
-			return sendTelegramPhotoData(cfg, caption, scaled)
+	// TMDB 图片复用现有代理与镜像回退；普通下载只认环境代理，会绕过系统配置。
+	fetchPhoto := func() ([]byte, error) {
+		if u, err := url.Parse(photoURL); err == nil {
+			if i := strings.LastIndex(u.Path, "/t/p/"); i >= 0 {
+				parts := strings.SplitN(u.Path[i+5:], "/", 2)
+				if len(parts) == 2 && tmdbImageSizes[parts[0]] && validTMDBPath("/"+parts[1]) {
+					return fetchTMDBImage(parts[0], "/"+parts[1])
+				}
+			}
 		}
+		return fetchHTTPBytes(photoURL, 12*time.Second)
+	}
+	if data, err := fetchPhoto(); err == nil && len(data) > 0 {
+		// 字节发送入口统一处理缩放，避免两次 JPEG 编码。
 		return sendTelegramPhotoData(cfg, caption, data)
 	}
 	client := &http.Client{Timeout: 20 * time.Second}
@@ -1064,17 +1141,17 @@ func sendTelegramPhotoHTML(cfg TGConfig, caption, photoURL string) error {
 	}
 	resp, err := client.PostForm(fmt.Sprintf("https://api.telegram.org/bot%s/sendPhoto", cfg.Token), form)
 	if err != nil {
-		return sendTelegram(cfg, caption)
+		return sendTelegramHTML(cfg, caption)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return sendTelegram(cfg, caption)
+		return sendTelegramHTML(cfg, caption)
 	}
 	return nil
 }
 
 // scaleToTelegramCard 入库卡片首图：431x242（VICETK 用户模版规格）。
-// 原图裁中缩放（cover）保横向比例；JPEG 输出
+// 原图等比完整缩放（contain），居中留黑边，不裁切；JPEG 输出
 func scaleToTelegramCard(data []byte) []byte {
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -1088,14 +1165,14 @@ func scaleToTelegramCard(data []byte) []byte {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	scale := float64(w) / float64(sw)
-	if hs := float64(h) / float64(sh); hs > scale {
+	if hs := float64(h) / float64(sh); hs < scale {
 		scale = hs
 	}
-	cropW := int(float64(w) / scale)
-	cropH := int(float64(h) / scale)
-	x0 := bounds.Min.X + (sw-cropW)/2
-	y0 := bounds.Min.Y + (sh-cropH)/2
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, image.Rect(x0, y0, x0+cropW, y0+cropH), xdraw.Over, nil)
+	fitW := max(1, min(w, int(float64(sw)*scale+0.5)))
+	fitH := max(1, min(h, int(float64(sh)*scale+0.5)))
+	x0 := (w - fitW) / 2
+	y0 := (h - fitH) / 2
+	xdraw.CatmullRom.Scale(dst, image.Rect(x0, y0, x0+fitW, y0+fitH), src, bounds, xdraw.Over, nil)
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
 		return nil

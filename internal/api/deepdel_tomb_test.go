@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"115-station/internal/config"
 	"115-station/internal/model"
 
 	"github.com/gin-gonic/gin"
@@ -73,6 +75,80 @@ func TestDeepDelLocalMirrorDeletesWithoutPan(t *testing.T) {
 	}
 }
 
+// 两片共享演员时，删除片目只清该片副本；人物缓存、翻译和另一片头像应可继续复用。
+func TestDeepDelPreservesSharedPeople(t *testing.T) {
+	root := deepDelTestTree(t, "影视/keep")
+	gone, kept := "影视/电影/A{tmdb=101}", "影视/电影/B{tmdb=102}"
+	row := model.SyncedFile{FileID: "delete-a", RelPath: gone + "/a.strm", Kind: "video"}
+	h := eventTestHandler(t, root, []model.SyncedFile{row, {FileID: "keep-b", RelPath: kept + "/b.strm", Kind: "video"}})
+	for _, record := range []any{
+		&model.PersonMeta{TmdbID: 31, Name: "Tom Hanks", ZhName: "汤姆·汉克斯", ProfilePath: "/tom.jpg", FetchedAt: time.Now()},
+		&model.VicetkRoleMeta{TmdbID: 31, Character: "Doctor", ZhRole: "医生", FetchedAt: time.Now()},
+		&model.EmbyPersonMark{PersonID: "shared-person", TmdbID: 31, Name: "汤姆·汉克斯", State: "no_zh"},
+	} {
+		if err := h.DB.Save(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{row.RelPath, gone + "/.actors/汤姆·汉克斯.jpg", kept + "/b.strm", kept + "/.actors/汤姆·汉克斯.jpg"} {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("retained-content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previousConfig := notifyConfigSource
+	notifyConfigSource = &config.Config{DataDir: t.TempDir(), ConfigDir: t.TempDir()}
+	t.Cleanup(func() { notifyConfigSource = previousConfig })
+	fetches := 0
+	fetchAvatar := func() ([]byte, error) {
+		fetches++
+		return []byte("shared-avatar"), nil
+	}
+	if _, err := cachedPersonImage("tmdb", "h632/tom.jpg", fetchAvatar); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runLocalMirrorDelete([]model.SyncedFile{row}, reasonEmbyWebhook); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(gone))); !os.IsNotExist(err) {
+		t.Fatalf("目标片目未删除: %v", err)
+	}
+	for _, rel := range []string{kept + "/b.strm", kept + "/.actors/汤姆·汉克斯.jpg"} {
+		if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); err != nil || string(data) != "retained-content" {
+			t.Fatalf("共享演员的另一片副本受损: %s %v", rel, err)
+		}
+	}
+	if data, err := personTMDBImage("h632", "/tom.jpg"); err != nil || string(data) != "shared-avatar" || fetches != 1 {
+		t.Fatalf("删除后未复用全局头像缓存: %q fetches=%d err=%v", data, fetches, err)
+	}
+	var keptFile model.SyncedFile
+	if err := h.DB.First(&keptFile, "file_id = ?", "keep-b").Error; err != nil || keptFile.RelPath != kept+"/b.strm" {
+		t.Fatalf("另一片同步记录受损: %+v %v", keptFile, err)
+	}
+	var person model.PersonMeta
+	if err := h.DB.First(&person, "tmdb_id = ?", 31).Error; err != nil || person.ProfilePath != "/tom.jpg" {
+		t.Fatalf("人物缓存丢失: %+v %v", person, err)
+	}
+	var role model.VicetkRoleMeta
+	if err := h.DB.First(&role, "tmdb_id = ? AND character = ?", 31, "Doctor").Error; err != nil || role.ZhRole != "医生" {
+		t.Fatalf("翻译缓存丢失: %+v %v", role, err)
+	}
+	var mark model.EmbyPersonMark
+	if err := h.DB.First(&mark, "person_id = ?", "shared-person").Error; err != nil {
+		t.Fatal(err)
+	}
+	if names := cachedZhNames([]int{31}); names[31] != "汤姆·汉克斯" {
+		t.Fatalf("新影片不能复用中文名: %v", names)
+	}
+	// 命中人物缓存时，即使没有可用 TMDB 客户端也应直接返回。
+	if cached, err := loadPersonMeta(nil, 31, func() { t.Error("删除影片后重新请求人物资料") }); err != nil || cached.ZhName != person.ZhName {
+		t.Fatalf("新影片未复用人物资料: %+v %v", cached, err)
+	}
+}
+
 // 墓碑三类命中：目录前缀、文件全等、以及不该命中的兄弟文件
 func TestDeepDelTombstoneHit(t *testing.T) {
 	set := tombstoneSet{
@@ -81,14 +157,14 @@ func TestDeepDelTombstoneHit(t *testing.T) {
 	}
 	for rel, want := range map[string]bool{
 		"影视/剧集/伟大的长征(2026){tmdb=297253}/伟大的长征.S01E01.strm": true,
-		"影视/剧集/伟大的长征(2026){tmdb=297253}/S01/x.strm":         true,
-		"影视/剧集/伟大的长征(2026){tmdb=297253}":                    true,
+		"影视/剧集/伟大的长征(2026){tmdb=297253}/S01/x.strm":        true,
+		"影视/剧集/伟大的长征(2026){tmdb=297253}":                   true,
 		// 同前缀的另一部剧不能被连带（「…297253」是「…2972530」的前缀）
 		"影视/剧集/伟大的长征(2026){tmdb=2972530}/a.strm": false,
-		"影视/电影/A/a.strm":                        true,
+		"影视/电影/A/a.strm":                         true,
 		// 文件墓碑要求完全相等，同目录的别的集照常生成
-		"影视/电影/A/b.strm":                        false,
-		"影视/电影/A/a.strm.bak":                    false,
+		"影视/电影/A/b.strm":     false,
+		"影视/电影/A/a.strm.bak": false,
 	} {
 		if got := set.hit(rel); got != want {
 			t.Errorf("hit(%q) = %v，预期 %v", rel, got, want)

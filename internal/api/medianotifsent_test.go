@@ -165,6 +165,10 @@ func TestSentPathEndToEndViaWebhook(t *testing.T) {
 			},
 		}
 	}
+ // 从未发送过的手动入库即使有移动标记，也必须能建立首张卡。
+ resetEmbyChangeMarks()
+ t.Cleanup(resetEmbyChangeMarks)
+ markEmbyRenamed("/media/电影/国际机场 (1970)/国际机场.strm")
 	// 第一波：建卡入队
 	h.queueEmbyAddedNotif(payload())
 	mediaNotif.mu.Lock()

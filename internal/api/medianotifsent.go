@@ -147,6 +147,10 @@ func markSentPaths(paths []string) {
 // 或落在台账路径之下；反过来（事件路径比台账浅）不算，那会覆盖同一目录下的
 // 其他片，真来了新片会被误吞
 func embySentPathEcho(localPath string) bool {
+	return sentPathEcho(localPath, false)
+}
+
+func sentPathEcho(localPath string, exact bool) bool {
 	key := normalizeSentPath(localPath)
 	if len(key) == 0 || key[0] == "" {
 		return false
@@ -156,11 +160,46 @@ func embySentPathEcho(localPath string) bool {
 	loadSentPathsLocked()
 	pruneSentPathsLocked(time.Now())
 	for p := range sentPaths.m {
-		if key[0] == p || strings.HasPrefix(key[0], p+"/") {
+		if key[0] == p || (!exact && strings.HasPrefix(key[0], p+"/")) {
 			return true
 		}
 	}
 	return false
+}
+
+func seriesPreviouslyNotified(root string) bool {
+	keys := normalizeSentPath(root)
+	if len(keys) == 0 {
+		return false
+	}
+	sentPaths.Lock()
+	defer sentPaths.Unlock()
+	loadSentPathsLocked()
+	pruneSentPathsLocked(time.Now())
+	for p := range sentPaths.m {
+		if p == keys[0] || strings.HasPrefix(p, keys[0]+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// forgetSentPaths permits a genuine removal followed by re-ingestion at the same path.
+func forgetSentPaths(localPath string) {
+	keys := normalizeSentPath(localPath)
+	if len(keys) == 0 {
+		return
+	}
+	sentPaths.Lock()
+	defer sentPaths.Unlock()
+	loadSentPathsLocked()
+	for p := range sentPaths.m {
+		if p == keys[0] || strings.HasPrefix(p, keys[0]+"/") || strings.HasPrefix(keys[0], p+"/") {
+			delete(sentPaths.m, p)
+		}
+	}
+	sentPaths.savedAt = time.Time{}
+	saveSentPathsLocked(time.Now())
 }
 
 // pruneSentPathsLocked 过期裁剪（必须持锁调用）

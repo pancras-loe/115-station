@@ -80,11 +80,11 @@ func TestSeasonCardCaption(t *testing.T) {
 		Title: "异人之下", Year: "2023", Kind: "剧集", Season: 1,
 		Eps: seqInts(1, 27), Overview: "剧集简介",
 	}
-	if got := e.headline(); got != "异人之下 第一季" {
+	if got := e.headline(); got != "异人之下（2023），第一季" {
 		t.Fatalf("标题应带季名，实得 %q", got)
 	}
 	s := tgIngestCaptionHTML(e)
-	if !strings.Contains(s, "📺 <b>异人之下 第一季 ✨ 入库成功</b>") {
+	if !strings.Contains(s, "📺 <b>异人之下（2023），第一季 ✨ 入库成功</b>") {
 		t.Fatalf("标题行: %q", s)
 	}
 	if !strings.Contains(s, "🎞️ <b>集数</b>: <code>S01E01-E27</code>") {
@@ -92,7 +92,7 @@ func TestSeasonCardCaption(t *testing.T) {
 	}
 	// 第二季同理，季号跟卡片走
 	e2 := mediaNotifEntry{Title: "异人之下", Kind: "剧集", Season: 2, Eps: seqInts(1, 13)}
-	if got := tgIngestCaptionHTML(e2); !strings.Contains(got, "异人之下 第二季") ||
+	if got := tgIngestCaptionHTML(e2); !strings.Contains(got, "异人之下，第二季") ||
 		!strings.Contains(got, "<code>S02E01-E13</code>") {
 		t.Fatalf("第二季卡片: %q", got)
 	}
@@ -104,7 +104,7 @@ func TestSeasonCardCaption(t *testing.T) {
 }
 
 // 剧级条目（Emby 的 Series 事件）并进季卡后不再单独发。
-// 否则一部剧会先收「异人之下」再收「异人之下 第一季」，还是重复
+// 否则一部剧会先收「异人之下」再收「异人之下（2023），第一季」，还是重复
 func TestCollapseSeriesCards(t *testing.T) {
 	items := []mediaNotifEntry{
 		{Title: "异人之下", Year: "2023", Kind: "剧集", Overview: "整剧简介",
@@ -114,13 +114,11 @@ func TestCollapseSeriesCards(t *testing.T) {
 		{Title: "别的剧", Year: "2020", Kind: "剧集"}, // 没有季卡：照常出一张剧卡
 	}
 	out := collapseSeriesCards(items)
-	if len(out) != 3 {
-		t.Fatalf("应剩 2 张季卡 + 1 张别的剧卡，实得 %d 张: %+v", len(out), out)
+	if len(out) != 2 {
+		t.Fatalf("同批多季应合成一张剧卡，加上另一部剧共两张，实得 %d: %+v", len(out), out)
 	}
-	for _, e := range out {
-		if e.Title == "异人之下" && e.Season == 0 {
-			t.Fatal("有季卡时不该再出现这部剧的剧卡")
-		}
+	if got := out[0].seasonRange(); got != "S01-S02，S01E01-E27、S02E01-E13" {
+		t.Fatalf("多季范围=%q", got)
 	}
 	// 剧级信息要覆盖到每一季：整剧简介优先于单集简介，评分/主演/海报一起下来
 	for _, e := range out {

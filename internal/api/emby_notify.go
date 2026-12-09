@@ -130,7 +130,12 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 		if ip := getNested([]string{"Item"}, []string{"Path"}); ip != "" {
 			go embyLateIngestHit(ip)
 		}
-		log.Printf("[Emby Webhook] Emby 入库事件: %s", itemName)
+		itemType := getNested([]string{"Item", "Metadata"}, []string{"Type", "type"})
+		if strings.EqualFold(itemType, "Episode") {
+			logTrace("[Emby Webhook] 单集入库明细: %s", itemName)
+		} else {
+			log.Printf("[Emby Webhook] Emby 入库事件: %s", itemName)
+		}
 		c.JSON(http.StatusOK, gin.H{"message": "ok（已进入入库通知队列）"})
 		return
 	}
@@ -143,10 +148,11 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 	if category == "deleted" {
 		itemPath := getNested([]string{"Item"}, []string{"Path"})
 		itemType := getNested([]string{"Item"}, []string{"Type"})
-		log.Printf("[Emby Webhook] 删除事件: event=%s type=%s path=%s", event, itemType, itemPath)
-		// 原始载荷只在详细日志里打：字段形态已经实测清楚（见 DEEP-DELETE-PLAN.md §8），
-		// 常驻打整包会把实时日志页淹掉——Overview 一个字段就上千字
-		vlog("[Emby Webhook] 删除事件原始载荷: %s", truncateStr(string(body), 2000))
+		if strings.EqualFold(filepath.Ext(itemPath), ".strm") {
+			log.Printf("[Emby Webhook] 删除Strm: %s", deleteLogRelativePath(itemPath))
+		} else {
+			log.Printf("[Emby Webhook] 删除事件: %s（%s）", itemName, itemType)
+		}
 
 		// STRM 改名迁移之后 Emby 扫库清掉旧路径条目的回声：不深删、不通知。
 		// 只对原生 library.deleted 生效 —— 神医 deep.delete 是用户在 Emby 里主动删的，照常处理
@@ -203,10 +209,28 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 				card.Note = panDeleteNoteText
 			}
 		}
-		key := getNested([]string{"Item"}, []string{"Id"})
-		if key == "" {
-			key = itemPath
+		if card != nil && card.Root != "" {
+			card.Root = h.mapFromEmbyPath(card.Root)
 		}
+		forgetSentPaths(h.mapFromEmbyPath(itemPath))
+		if card != nil {
+			mediaNotif.mu.Lock()
+			prefix := "tv:" + strings.ToLower(strings.TrimSpace(card.Title))
+			if card.Kind == "剧集" {
+				for k := range mediaNotif.sent {
+					if k == prefix || strings.HasPrefix(k, prefix+"|") {
+						delete(mediaNotif.sent, k)
+					}
+				}
+			} else {
+				delete(mediaNotif.sent, (mediaNotifEntry{Title: card.Title, Year: card.Year, Kind: card.Kind}).mergeKey())
+				delete(mediaNotif.sent, (mediaNotifEntry{Title: card.Title, Kind: card.Kind}).looseKey())
+			}
+			mediaNotif.mu.Unlock()
+		}
+		// 同一文件可能由原生Webhook（数字ID）与插件（GUID）各报一次。
+		// 路径比条目ID跨通道稳定；文件路径不按TMDB合并，保留不同版本独立删除。
+		key := embyDeleteNoticeKey(itemPath, getNested([]string{"Item"}, []string{"Id"}))
 		trackEmbyDeleteCard(key, title, content, card, func() deepDelOutcome {
 			out := h.deepDelOnEmbyDelete(payload, deepEvent)
 			if !h.loadDeepDelCfg().notify() {
@@ -361,6 +385,30 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		}
 		return ""
 	}
+	// webhook 可能裁掉 Type；先用条目 ID 回查权威类型，再选择电影/剧集 TMDB 端点。
+	if str(item, "Type") == "" && str(item, "Id") != "" {
+		if cfg, ok := loadEmbyRefreshCfg(); ok {
+			var page struct {
+				Items []map[string]any `json:"Items"`
+			}
+			if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", url.Values{"Ids": {str(item, "Id")}, "Fields": {"ProviderIds,Genres,People,Overview,ProductionYear"}}, &page); err == nil && len(page.Items) > 0 {
+				copyItem := make(map[string]interface{}, len(item)+len(page.Items[0]))
+				for k, v := range page.Items[0] {
+					copyItem[k] = v
+				}
+				for k, v := range item {
+					if v == nil {
+						continue
+					}
+					if s, ok := v.(string); ok && s == "" {
+						continue
+					}
+					copyItem[k] = v
+				}
+				item = copyItem
+			}
+		}
+	}
 	// deferredPath 这条事件的本地路径（事件没带 Path 或被回声分支拦下时为空）。
 	// 在下面的 itemPath 块里赋值、到建卡处挂到 entry.Paths —— 分两步是因为
 	// defer 闭包声明的位置在 entry 声明之前，闭包引用不到它
@@ -376,13 +424,13 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		// 网盘上改个名、挪个位置，增量同步跟着重建 STRM，Emby 扫完推回一条
 		// library.new —— 片子还是原来那部，报「入库」是假消息。
 		// 同窗口内这条路径下真有新增内容时不会命中（见 embyRenameEcho）
-		if embyRenameEcho(localPath) || strmMigrateEcho(localPath) {
+		if (embyRenameEcho(localPath) && sentPathEcho(localPath, str(item, "Type") == "Episode")) || strmMigrateEcho(localPath) {
 			logTrace("[Emby Webhook] ○ 本站改名/移动的回声，跳过入库通知: %s", itemPath)
 			return
 		}
 		// 演职人员中文化刚写过 NFO / Emby People，同样会让 Emby 重新识别条目并推
 		// library.new —— 片子早在库里，重复推就是「相同影片又一次入库」（2026-12-05）
-		if embyMetaEcho(localPath) {
+		if embyMetaEcho(localPath) && sentPathEcho(localPath, str(item, "Type") == "Episode") {
 			// 这类「本来就该跳过」的判定每天成百上千条，混在日志里会把真正的
 			// 入库/通知事件淹掉 —— 降到调试档（log-level=debug 才输出）
 			logTrace("[Emby Webhook] ○ 本站刚写过该条目的元数据（NFO/演职人员），跳过入库回声: %s", itemPath)
@@ -391,7 +439,7 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		// 这部片的入库卡 7 天内已经发过了（Emby 重启扫库会对「最近添加」整批重推，
 		// 间隔远超 mergeKey 的 10 分钟窗口，2026-12-06 现场：一波片被推三遍）。
 		// 命中就拦；真新增（新片/新集）有新路径，台账里没有，自然放行
-		if embySentPathEcho(localPath) {
+		if sentPathEcho(localPath, str(item, "Type") == "Episode") {
 			logTrace("[Emby Webhook] ○ 该片目已发送过入库通知，跳过 Emby 重推: %s", itemPath)
 			return
 		}
@@ -404,6 +452,10 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	}
 	// 剧集条目用剧集名（单集标题没有辨识度）
 	itemType := str(item, "Type")
+	if itemType == "" {
+		log.Printf("[Emby Webhook] ○ 入库条目类型暂不可查，跳过通知: id=%s name=%s", str(item, "Id"), str(item, "Name"))
+		return
+	}
 	// 容器类条目不是「一部片」，不能推入库卡片。Emby 会给分类目录也推 library.new
 	// （2026-12-05 现场：中文电视剧/大陆TV 这个分类目录被当成一部「电影」入库，
 	// 卡片标题就叫「大陆TV」）。真正的影片/剧集各有自己的 Movie / Series 条目，
@@ -436,7 +488,14 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		if itemType == "Series" {
 			ep.Season, ep.Ep = 0, 0
 		}
-		fromPath := parseEpFromStrmPath(h.mapFromEmbyPath(str(item, "Path")))
+		local := h.mapFromEmbyPath(str(item, "Path"))
+		fromPath := parseEpFromStrmPath(local)
+		if pn := parseFileName(baseNameOfPath(seriesRoot(local))); pn != nil && pn.Title != "" {
+			fromPath.Series, fromPath.Year = pn.Title, pn.Year
+		}
+		if itemType == "Series" {
+			fromPath.Season, fromPath.Ep = 0, 0
+		}
 		if ep.Series == "" {
 			ep.Series = fromPath.Series
 		}
@@ -467,7 +526,10 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	if itemType == "Episode" || itemType == "Series" || itemType == "Season" {
 		typeLabel = "剧集"
 	}
-	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby", Season: ep.Season}
+	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby", Season: ep.Season, WholeSeries: itemType == "Series"}
+	if typeLabel == "剧集" && deferredPath != "" {
+		entry.WholeSeries = !seriesPreviouslyNotified(seriesRoot(deferredPath))
+	}
 	// 事件带本地路径且没被任何回声分支拦下：挂到卡上，发卡时进台账。
 	// deferredPath 在最上面的 itemPath 块里赋值；这里只会走到「建卡」这条线
 	if deferredPath != "" {
@@ -498,10 +560,20 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	// 拼 w780（与整理侧同源同规格）。
 	// ⚠ 必须同步取：此前写在 goroutine 里改 entry，而 QueueMediaNotif(entry) 是值拷贝，
 	// 拷贝早就发生了 —— 卡片永远落回 PosterData（竖版海报），这就是「图片还是竖的」根因
-	extra := embyItemExtras(item)
+	extraItem := item
+	if seriesID := str(item, "SeriesId"); typeLabel == "剧集" && seriesID != "" {
+		extraItem = map[string]interface{}{"Id": seriesID}
+	}
+	extra := embyItemExtras(extraItem)
+	entry.Countries = extra.Countries
 	if extra.Tmdb > 0 {
 		// 一次详情同时拿 backdrop / 剧简介 / 评分：季卡只查一次，不再逐集重复
 		if d := tmdbMediaOf(extra.Tmdb, typeLabel == "剧集"); d != nil {
+			countries, genres := notificationMediaTypes(d)
+			if len(countries) > 0 {
+				entry.Countries = countries
+			}
+			entry.Genres = genres
 			if d.BackdropPath != "" {
 				entry.BackdropURL = tmdbImageBase() + "/t/p/w780" + d.BackdropPath
 			}
@@ -551,14 +623,27 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 			if apiKey != "" {
 				qs = "?" + embyAuthQuery(nil, apiKey).Encode()
 			}
-			imgURL := base + "/Items/" + id + "/Images/Primary" + qs
+			// 整剧背景图也能在 TMDB 不可用时提供横版卡片。
+			imageID := id
+			if seriesID := str(item, "SeriesId"); typeLabel == "剧集" && seriesID != "" {
+				imageID = seriesID
+			}
+			if entry.BackdropURL == "" {
+				backdrop := base + "/Items/" + imageID + "/Images/Backdrop/0" + qs
+				if data, err := fetchHTTPBytes(backdrop, 8*time.Second); err == nil && len(data) > 0 {
+					entry.PosterData = data
+				}
+			}
+			imgURL := base + "/Items/" + imageID + "/Images/Primary" + qs
 			entry.PosterAlt = imgURL
 			entry.Link = base + "/web/index.html#!/item?id=" + id
 			if isJellyfinAt(base) {
 				entry.Link = base + "/web/#/details?id=" + id
 			}
-			if data, err := fetchHTTPBytes(imgURL, 8*time.Second); err == nil && len(data) > 0 {
-				entry.PosterData = data
+			if len(entry.PosterData) == 0 {
+				if data, err := fetchHTTPBytes(imgURL, 8*time.Second); err == nil && len(data) > 0 {
+					entry.PosterData = data
+				}
 			}
 		}
 	}
@@ -752,24 +837,34 @@ func multipartJSONPart(body []byte) ([]byte, bool) {
 	return part, true
 }
 
-// embyItemTmdbID Emby webhook 载荷 Item.ProviderIds.Tmdb（字符串数字）
+// embyItemTmdbID 优先使用 ProviderIds，兼容不同 webhook 的键名和数字格式；
+// 刚入库及删除事件常缺 ProviderIds，路径里的显式标签仍可恢复影片身份。
 func embyItemTmdbID(item map[string]interface{}) int {
 	ids, _ := item["ProviderIds"].(map[string]interface{})
-	if ids == nil {
-		return 0
+	for key, value := range ids {
+		if strings.EqualFold(key, "Tmdb") {
+			if n := atoiAny(value); n > 0 {
+				return n
+			}
+		}
 	}
-	v, _ := ids["Tmdb"].(string)
-	n, _ := strconv.Atoi(strings.TrimSpace(v))
-	return n
+	for _, field := range []string{"Path", "Name"} {
+		value, _ := item[field].(string)
+		if id, _ := extractTmdbID(value); id > 0 {
+			return id
+		}
+	}
+	return 0
 }
 
 // embyItemExtra 入库卡片要、但 webhook 载荷里常缺的几项（Emby 只推 ImageTags）
 type embyItemExtra struct {
-	Tmdb     int
-	Year     int
-	Genres   []string
-	Actors   []string
-	Overview string
+	Countries []string
+	Tmdb      int
+	Year      int
+	Genres    []string
+	Actors    []string
+	Overview  string
 }
 
 // embyItemExtras 补齐卡片的 Tmdb / 类型 / 主演 / 剧情：
@@ -779,15 +874,16 @@ type embyItemExtra struct {
 // 拿不到 Tmdb 时返回 0（卡片退回 Emby 封面分支，不再发请求）
 func embyItemExtras(item map[string]interface{}) embyItemExtra {
 	out := embyItemExtra{
-		Tmdb:   embyItemTmdbID(item),
-		Year:   atoiAny(item["ProductionYear"]),
-		Genres: jsonStringList(item["Genres"]),
-		Actors: embyActorsOf(item),
+		Tmdb:      embyItemTmdbID(item),
+		Year:      atoiAny(item["ProductionYear"]),
+		Genres:    jsonStringList(item["Genres"]),
+		Actors:    embyActorsOf(item),
+		Countries: jsonStringList(item["ProductionLocations"]),
 	}
 	if ov, _ := item["Overview"].(string); ov != "" {
 		out.Overview = ov
 	}
-	if out.Tmdb > 0 && out.Year > 0 && len(out.Genres) > 0 && len(out.Actors) > 0 && out.Overview != "" {
+	if out.Tmdb > 0 && out.Year > 0 && len(out.Genres) > 0 && len(out.Actors) > 0 && len(out.Countries) > 0 && out.Overview != "" {
 		return out
 	}
 	cfg, ok := loadEmbyRefreshCfg()
@@ -803,13 +899,16 @@ func embyItemExtras(item map[string]interface{}) embyItemExtra {
 	}
 	q := url.Values{
 		"Ids":            {itemID},
-		"Fields":         {"ProviderIds,Genres,People,Overview,ProductionYear"},
+		"Fields":         {"ProviderIds,Genres,People,Overview,ProductionYear,ProductionLocations"},
 		"EnableUserData": {"false"},
 	}
 	if err := embyGetJSONAny(cfg.ServerURL, cfg.APIKey, "/Items", q, &page); err != nil || len(page.Items) == 0 {
 		return out
 	}
 	full := page.Items[0]
+	if len(out.Countries) == 0 {
+		out.Countries = jsonStringList(full["ProductionLocations"])
+	}
 	if out.Tmdb == 0 {
 		out.Tmdb = embyItemTmdbID(full)
 	}

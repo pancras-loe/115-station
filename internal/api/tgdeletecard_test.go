@@ -7,6 +7,13 @@ import (
 )
 
 // TestDeleteCardOf 片名 / 年份 / Tmdb 从目录名标签里取（Emby 的 Folder 删除事件 ProviderIds 为空）
+func TestDeleteMovieCaptionHasCountryAndGenres(t *testing.T) {
+	text := tgDeleteCaptionHTML(deleteCard{Title: "测试", Kind: "电影", Countries: []string{"韩国"}, Genres: []string{"悬疑", "恐怖"}})
+	if !strings.Contains(text, "韩国，电影，悬疑、恐怖") {
+		t.Fatal(text)
+	}
+}
+
 func TestDeleteCardOf(t *testing.T) {
 	payload := map[string]interface{}{
 		"Item": map[string]interface{}{
@@ -39,6 +46,31 @@ func TestDeleteCardOf(t *testing.T) {
 	})
 	if c2.Year != "1999" || c2.Kind != "电影" {
 		t.Fatalf("ProductionYear/类型: %+v", c2)
+	}
+}
+
+func TestNotificationTmdbFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item map[string]interface{}
+		want int
+	}{
+		{"路径标签", map[string]interface{}{"Path": "/电影/影片 (2013) {tmdb=184125}/影片.mkv"}, 184125},
+		{"Windows 剧集路径", map[string]interface{}{"Path": `D:\剧集\某剧 {tmdb=123}\Season 01\S01E01.strm`}, 123},
+		{"小写编号", map[string]interface{}{"ProviderIds": map[string]interface{}{"tmdb": "184125"}}, 184125},
+		{"数字编号", map[string]interface{}{"ProviderIds": map[string]interface{}{"TMDB": float64(184125)}}, 184125},
+		{"载荷优先", map[string]interface{}{"ProviderIds": map[string]interface{}{"Tmdb": "7"}, "Path": "/影片 {tmdb=8}/影片.mkv"}, 7},
+		{"没有编号", map[string]interface{}{"Path": "/电影/2025/影片.mkv"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := embyItemTmdbID(tc.item); got != tc.want {
+				t.Fatalf("编号=%d，期望 %d", got, tc.want)
+			}
+		})
+	}
+	c := deleteCardOf("影片", "Movie", "/电影/影片 (2013) {tmdb=184125}/影片.mkv", nil)
+	if c == nil || c.Tmdb != 184125 {
+		t.Fatalf("删除事件应从路径补编号: %+v", c)
 	}
 }
 

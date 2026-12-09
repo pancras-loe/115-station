@@ -26,6 +26,8 @@ import (
 // deep.delete 与 library.deleted 到达只差几毫秒但顺序不保证，
 // 深删开关关着时第一条可能在第二条到之前就处理完了
 var embyDelGrace = 3 * time.Second
+var embySeriesDelGrace = 15 * time.Second
+var embyDelCardSend = notifyDeleteCard
 
 // 同一条目的事件在这段时间内都算同一次删除（原 embyDeleteDuplicate 的窗口）
 const embyDelWindow = 2 * time.Minute
@@ -149,6 +151,24 @@ func embyDeleteContent(payload map[string]interface{}, itemName, event string) s
 // trackEmbyDelete 登记一条删除事件并跑它的深删（run），同一 key 的事件合成一条通知。
 // title 为空表示这次删除本身不推通知。key 为空（拿不到条目 id 与路径）时单独成一份，
 // 宁可重复通知，也不要把两次真实删除吃掉一次
+// 日志仅显示片库内路径，不影响删除目标、去重键或实际磁盘操作。
+func deleteLogRelativePath(p string) string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	for _, category := range []string{"电影", "剧集", "电视剧", "动漫", "纪录片", "综艺"} {
+		if i := strings.Index(p, "/"+category+"/"); i >= 0 {
+			return p[i+1:]
+		}
+	}
+	return baseNameOfPath(p)
+}
+
+func embyDeleteNoticeKey(path, id string) string {
+	if key := embyDelKey(path); key != "" {
+		return "path:" + key
+	}
+	return id
+}
+
 func trackEmbyDelete(key, title, content string, run func() deepDelOutcome) {
 	trackEmbyDeleteCard(key, title, content, nil, run)
 }
@@ -156,6 +176,11 @@ func trackEmbyDelete(key, title, content string, run func() deepDelOutcome) {
 // trackEmbyDeleteCard 同上，但带卡片素材：TG 收到的是图片 + HTML 排版，
 // 其它渠道还是纯文本 title+content（卡片只影响 TG）
 func trackEmbyDeleteCard(key, title, content string, card *deleteCard, run func() deepDelOutcome) {
+	grace := embyDelGrace
+	if card != nil && card.Kind == "剧集" && card.Root != "" {
+		key = "tv:" + embyDelKey(card.Root)
+		grace = embySeriesDelGrace
+	}
 	embyDelMu.Lock()
 	now := time.Now()
 	for k, n := range embyDelNotices {
@@ -164,7 +189,26 @@ func trackEmbyDeleteCard(key, title, content string, card *deleteCard, run func(
 		}
 	}
 	n := embyDelNotices[key]
-	if n == nil || (n.sent && now.Sub(n.at) > embyDelWindow) {
+	newEpisodes := false
+	// 已发送的整剧删除覆盖其下所有季集；迟到的子项即使没有登记过集号，
+	// 在去重窗口内仍属于整剧回声。部分集删除才按新集号开启下一批。
+	if n != nil && n.sent && card != nil && card.Kind == "剧集" && n.card != nil && !n.card.WholeSeries {
+		for season, eps := range card.Seasons {
+			for _, ep := range eps {
+				found := false
+				for _, old := range n.card.Seasons[season] {
+					if old == ep {
+						found = true
+						break
+					}
+				}
+				if !found {
+					newEpisodes = true
+				}
+			}
+		}
+	}
+	if n == nil || newEpisodes || (n.sent && now.Sub(n.at) > embyDelWindow) {
 		n = &embyDelNotice{title: title, content: content, card: card, at: now}
 		if key != "" {
 			embyDelNotices[key] = n
@@ -174,6 +218,16 @@ func trackEmbyDeleteCard(key, title, content string, card *deleteCard, run func(
 	} else if n.card == nil && card != nil {
 		// 先到的那条没素材（自产回声），后到的带条目信息就补上
 		n.card = card
+	}
+	if !n.sent && n.card != nil && card != nil && n.card != card && card.Kind == "剧集" {
+		if n.card.Seasons == nil {
+			n.card.Seasons = seriesEpisodes{}
+		}
+		n.card.Seasons.merge(0, nil, card.Seasons)
+		n.card.WholeSeries = n.card.WholeSeries || card.WholeSeries
+		if n.card.Note == "" {
+			n.card.Note = card.Note
+		}
 	}
 	late := n.sent
 	n.pending++
@@ -197,7 +251,7 @@ func trackEmbyDeleteCard(key, title, content string, card *deleteCard, run func(
 		}
 		n.out = mergeDeepDelOutcome(n.out, out)
 		if n.pending == 0 {
-			n.timer = time.AfterFunc(embyDelGrace, func() { flushEmbyDelete(n) })
+			n.timer = time.AfterFunc(grace, func() { flushEmbyDelete(n) })
 		}
 	}()
 }
@@ -230,7 +284,7 @@ func flushEmbyDelete(n *embyDelNotice) {
 	if card != nil {
 		c := *card
 		c.Extras = append(c.Extras, lines...)
-		go notifyDeleteCard(c, title, content)
+		go embyDelCardSend(c, title, content)
 		return
 	}
 	embyDelSend(title, content)
