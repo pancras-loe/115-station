@@ -210,6 +210,10 @@ func (s *stubIncrDeps) applyResults(videos, assets []remoteFile, localPath, doma
 func newIncrTestEnv(t *testing.T, dbName string) (*Handler, *stubIncrDeps, incrParams) {
 	t.Helper()
 	newTestDB(t, dbName)
+	// 正常片目边界依赖真实分类定义，不能把无布局当作允许遍历任意目录。
+	model.DB.Create(&model.CategoryRule{Name: "剧集", MediaType: "tv"})
+	model.DB.Create(&model.CategoryRule{Name: "电影", MediaType: "movie"})
+	model.DB.Create(&model.CategoryRule{Name: "番剧", MediaType: "tv"})
 
 	d := newStubDeps()
 	d.names["lib"] = "媒体库"

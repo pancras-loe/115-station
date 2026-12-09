@@ -539,7 +539,13 @@ func (h *Handler) runJob(job *model.TaskJob, l *jobLane) {
 	elapsed := finished.Sub(started).Truncate(time.Second)
 	switch status {
 	case jobSuccess:
-		log.Printf("[队列] ✓ 完成（%s）：%s", elapsed, job.Title)
+		if job.Kind == "incr" {
+			log.Printf("[队列] ○ 本轮同步结束（%s）：%s；%s", elapsed, job.Title, out.Message)
+		} else if job.Kind == jobKindMetaFill {
+			log.Printf("[队列] ○ 检查与提交结束（%s）：%s；实际补全结果请查看后续刮削/挂载探测记录", elapsed, job.Title)
+		} else {
+			log.Printf("[队列] ✓ 完成（%s）：%s", elapsed, job.Title)
+		}
 	case jobPartial:
 		log.Printf("[队列] ⚠ 部分失败（%s）：%s - %s", elapsed, job.Title, msg)
 	case jobCanceled:

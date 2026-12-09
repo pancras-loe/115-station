@@ -37,6 +37,10 @@ import (
 //     探测不另记账，EmbyExtractMark 本来就管着。
 // 挑选顺序：最近入库的片目在前。补过的会落账（刮削）或记了尝试（探测），下一次自然轮到后面的。
 
+func metaFillProbeSummary(normal, mounted int) string {
+	return fmt.Sprintf("发现缺媒体信息 %d 个视频：常规探测候选 %d 个，挂载直探候选 %d 个（已请求入队，重复项去重；异步执行，尚未确认写入）", normal+mounted, normal, mounted)
+}
+
 const jobKindMetaFill = "metafill"
 
 func init() { jobExecutors[jobKindMetaFill] = execMetaFillJob }
@@ -211,7 +215,8 @@ func execMetaFillJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	}
 
 	msg := fmt.Sprintf("看了 %d 部片目；", len(titles)) + strings.Join(msgs, "；")
-	log.Printf("[媒体信息补全] ■ %s", msg)
+	msg += "；本轮仅完成检查与任务提交，实际刮削/探测结果由执行队列报告"
+	log.Printf("[媒体信息补全] ○ 检查阶段结束：%s", msg)
 	queued := len(res.FollowJobs) > 0
 	if !queued && len(res.Problems) > 0 {
 		return jobOutcome{Result: res}, errors.New(strings.Join(res.Problems, "；"))
@@ -331,11 +336,8 @@ func (h *Handler) metaFillProbe(job *model.TaskJob, cfg metaFillCfg, root string
 		res.Problems = append(res.Problems, "读取 Emby 失败："+err.Error())
 		return "读取 Emby 失败：" + err.Error()
 	}
-	res.ProbeLack, res.ProbeHeld = lack, held
-	head := fmt.Sprintf("Emby 里缺媒体信息 %d 个视频", lack)
-	if dualQueued > 0 {
-		head += fmt.Sprintf("（其中 %d 个走挂载库直探）", dualQueued)
-	}
+	res.ProbeLack, res.ProbeHeld = lack+dualQueued, held
+	head := metaFillProbeSummary(lack, dualQueued)
 	if held > 0 {
 		head += fmt.Sprintf("（%d 个自动探测次数已用完、24 小时内请求过或已忽略，不再自动探）", held)
 	}

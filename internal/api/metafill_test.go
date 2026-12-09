@@ -13,6 +13,15 @@ import (
 	"115-station/internal/model"
 )
 
+func TestMetaFillSummaryIncludesMountedPending(t *testing.T) {
+	got := metaFillProbeSummary(0, 208)
+	for _, want := range []string{"缺媒体信息 208 个", "常规探测候选 0 个", "挂载直探候选 208 个", "尚未确认写入"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %s in %s", want, got)
+		}
+	}
+}
+
 // 挑补刮的片目：刮全的、本地没了的不要；补刮过、缺的没变的冷却期内不要；缺的变了或过了冷却期照补。
 // 最近入库的在前，超出上限的留到下次
 func TestPlanMetaFillScrape(t *testing.T) {

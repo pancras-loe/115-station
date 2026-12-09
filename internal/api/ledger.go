@@ -299,12 +299,36 @@ func (l libCategoryLayout) titleOf(relPath string) (key, titleDir, category, med
 		if ok && len(lib.colls) > 0 {
 			return descendCollections(segs, n, lib.colls, key, titleDir, category, mediaType)
 		}
+		if !ok {
+			for i := n; i < len(segs)-1; i++ {
+				if id, kind := extractTmdbID(segs[i]); id > 0 {
+					tagged := strings.Join(segs[:i+1], "/")
+					if !l.isCollectionKey(tagged) {
+						return tagged, segs[i], strings.Join(segs[n:i], "/"), kind, true
+					}
+				}
+			}
+		}
 		return key, titleDir, category, mediaType, ok
 	}
 	if depth, self := l.selfDepth(segs[0]); self && len(segs) > 1 {
 		return selfTitleOf(segs, depth)
 	}
-	return catTitleOf(segs, []int{1, 0}, l.catType)
+	key, titleDir, category, mediaType, ok = catTitleOf(segs, []int{1, 0}, l.catType)
+	if ok {
+		return
+	}
+	// 自定义分类中的显式片目标记：与增量边界共用来源，避免已同步却无法排刮削。
+	for i, seg := range segs[:len(segs)-1] {
+		if id, kind := extractTmdbID(seg); id > 0 {
+			key = strings.Join(segs[:i+1], "/")
+			titleDir = seg
+			category = strings.Join(segs[:i], "/")
+			mediaType = kind
+			return key, titleDir, category, mediaType, true
+		}
+	}
+	return "", "", "", "", false
 }
 
 // descendCollections 按层级 / 分类认出的片目是用户标记的合集目录时，往下再认一层（可以套好几层）：

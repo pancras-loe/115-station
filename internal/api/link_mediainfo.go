@@ -519,7 +519,7 @@ func mediaInfoChannelLayout(ch int) string {
 func mediaInfoLogCall(t mediaInfoTarget, embyPath string, resp mediaInfoResp, d time.Duration) {
 	switch t.Mode {
 	case mediaInfoModeProbe:
-		vlog("[媒体信息] ✔ probe %s → %s（%s，%.1fms）",
+		logTrace("[媒体信息] ✔ probe %s → %s（%s，%.1fms）",
 			path2Base(embyPath), mountPathShort(t.ProbePath), t.LibSyncMode, float64(d.Microseconds())/1000)
 	case mediaInfoModeCached:
 		vlog("[媒体信息] ✔ cached %s → %d 条轨道（%s，%.1fms）",

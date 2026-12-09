@@ -296,14 +296,16 @@ func (d *realIncrDeps) applyResults(videos, assets []remoteFile, localPath, doma
 	return applySyncResults(d.h.DB, d.ops, videos, assets, localPath, domain, format, keepExt, skipExist, dirLabel, buildTombstoneSet(d.h.DB))
 }
 
-func (d *realIncrDeps) notifyRefresh(base string) { d.h.notifyEmbyRefresh(base) }
+func (d *realIncrDeps) notifyRefreshBatch(paths []string) {
+	notifyEmbyIncremental(dedupeStrings(paths), embyRefreshAdded, false)
+}
+
+func (d *realIncrDeps) notifyRefresh(base string) {
+	notifyEmbyIncremental([]string{base}, embyRefreshAdded, false)
+}
 
 func (d *realIncrDeps) notifyDeleted(pan bool, paths ...string) {
-	if pan {
-		notifyEmbyPanDeleted(paths...)
-		return
-	}
-	notifyEmbyDeleted(paths...)
+	notifyEmbyIncremental(paths, embyRefreshDeleted, pan)
 }
 
 func (d *realIncrDeps) autoScrape(strmRels []string, refresh string) bool {

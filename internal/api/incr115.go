@@ -613,9 +613,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	//     不是它的父目录 cid —— 改造前目录改名回退遍历的是父目录，
 	//     父目录要是分类目录甚至库根，一次改名就等于全库重扫。
 	type fallbackTarget struct {
-		cid    string
-		deep   bool
-		reason string // 溯源：哪条事件把它带进来的
+		cid          string
+		deep         bool
+		newDirectory bool   // 只有纯new_folder可在结构边界仅建目录、不遍历
+		reason       string // 溯源：哪条事件把它带进来的
 	}
 	dirSet := map[string]*fallbackTarget{}
 	// 零遍历清单：事件自带 pick_code 时直接用事件数据生成 strm，
@@ -637,11 +638,12 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			return
 		}
 		if t := dirSet[cid]; t != nil {
+			t.newDirectory = t.newDirectory && ev.Type == evNewFolder
 			t.deep = t.deep || deep // 同一目录既有文件级又有目录级事件：按深的算
 			return
 		}
 		dirSet[cid] = &fallbackTarget{
-			cid: cid, deep: deep,
+			cid: cid, deep: deep, newDirectory: ev.Type == evNewFolder,
 			reason: fmt.Sprintf("%s/%s%s", ev.Type, ev.FileName, why),
 		}
 	}
@@ -1017,6 +1019,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		return orRootLabel(t.base)
 	}
 	var targets []targetDir
+	boundaryLayout := loadLibCategoryLayout()
 	for cid, ft := range dirSet {
 		// 定位本身就要打 115（缓存没命中时一次一秒），同样要能让路
 		if sum.Interrupted || yieldNow("定位受影响目录") {
@@ -1044,6 +1047,21 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.DirsOutside++
 			lg.infof("○ 目录不在媒体库内，不处理（cid=%s 网盘路径=%s 媒体库=%s 来源=%s）",
 				cid, orUnknownPath(d.absPath(cid)), libs.absList(), ft.reason)
+			continue
+		}
+		if !incrTitleBoundary(boundaryLayout, path.Join(lib.name, base)) {
+			if ft.newDirectory {
+				if err := prepareSyncLibraryRoot(p.LocalPath, path.Join(lib.name, base)); err != nil {
+					sum.DirsSkipped++
+					lg.infof("⚠ 新建目录镜像失败：%s: %v", path.Join(lib.name, base), err)
+				} else {
+					sum.Structural++
+					lg.infof("○ 新建结构目录已镜像：%s（不遍历，影片由独立事件处理）", path.Join(lib.name, base))
+				}
+				continue
+			}
+			sum.DirsSkipped++
+			lg.infof("⚠ 增量边界拒绝遍历库根/分类/未识别目录：%s；需配置片目布局，不扩大扫描（来源=%s）", path.Join(lib.name, base), ft.reason)
 			continue
 		}
 		targets = append(targets, targetDir{lib: lib, cid: cid, base: base, deep: ft.deep, reason: ft.reason})
@@ -1299,12 +1317,24 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	// 刷新与通知跟消费判定无关 —— 已经落盘的内容要让 Emby 看见，
 	// 哪怕这一轮是被让路中断的
 	var refreshBases []string
-	for _, rel := range shallowest {
+	for _, rel := range dedupeStrings(newStrms) {
 		refreshBases = append(refreshBases, filepath.Join(p.LocalPath, filepath.FromSlash(rel)))
 	}
 	sort.Strings(refreshBases)
-	if len(refreshBases) == 0 {
-		refreshBases = []string{p.LocalPath}
+	// 移动片目也应进入“只补缺失”的后处理；只用目标片目key，不新增STRM、不扩扫分类。
+	if len(relocatedRels) > 0 {
+		var movedTitles []string
+		layout := loadLibCategoryLayout()
+		for _, rel := range dedupeStrings(relocatedRels) {
+			if strings.HasSuffix(strings.ToLower(rel), ".strm") {
+				movedTitles = append(movedTitles, rel)
+			} else if incrTitleBoundary(layout, rel) {
+				movedTitles = append(movedTitles, path.Join(rel, "__moved_title__.strm"))
+			}
+		}
+		if len(movedTitles) > 0 {
+			d.autoScrape(dedupeStrings(movedTitles), "")
+		}
 	}
 	// 同步后自动刮削开着时，刷新尽量交给刮削任务：刮完只刷一次（与整理后刮削同一套交接）。
 	// 刮削任务只接一个刷新目录：这一轮动了几个库时自己刷
@@ -1317,8 +1347,12 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		handedOff = d.autoScrape(dedupeStrings(newStrms), rb) && rb != ""
 	}
 	if sum.StrmCreated+sum.AssetsDownloaded > 0 && !handedOff {
-		for _, rb := range refreshBases {
-			d.notifyRefresh(rb)
+		if batch, ok := d.(interface{ notifyRefreshBatch([]string) }); ok {
+			batch.notifyRefreshBatch(refreshBases)
+		} else {
+			for _, rb := range refreshBases {
+				d.notifyRefresh(rb)
+			}
 		}
 	}
 	// 目录整体搬迁没有重新生成 STRM，也需要让 Emby 发现新位置。
@@ -1351,9 +1385,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	// 封面 / 角标数字跟着变：只重画本轮命中的媒体库（incrcover.go）。
 	// 定时增量会把事件先吃掉，流水线的 ② 阶段就只剩空转、⑧ 永远报「无变动」，
 	// 所以这一步必须由增量轮自己做；流水线跑的时候让路给它的 ⑧（p.NoCoverTail）
-	if acct == acctMain && !p.NoCoverTail {
-		h.noteIncrCoverChanged(sum.ChangedPaths)
-	}
+	// 增量只处理片目变化，不触发媒体库级海报重绘。
 
 	sum.Elapsed = time.Since(incrStart).Truncate(time.Second).String()
 
@@ -1423,7 +1455,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		if sum.Ignored > 0 {
 			ignoredNote = fmt.Sprintf("（另有 %d 条整理目录内变动已忽略）", sum.Ignored)
 		}
-		lg.infof("✓ 增量同步完成：%s%s。用时 %s", detail, ignoredNote, sum.Elapsed)
+		lg.infof("○ 本地增量同步阶段结束：%s%s。用时 %s；后续刮削、Emby入库与通知按各自进度确认", detail, ignoredNote, sum.Elapsed)
 	}
 	// 整理自产的变更单独报一行：它们的 STRM 在整理时就已经落好，这里跳过是正常的，
 	// 不说清楚会让人以为增量把变更漏了

@@ -60,7 +60,13 @@ func QueueDualProbe(embyPath, label string) {
 		return
 	}
 	q.seen[embyPath] = true
-	q.items = append(q.items, dualProbeItem{EmbyPath: embyPath, Label: label})
+	item := dualProbeItem{EmbyPath: embyPath, Label: label}
+	if err := persistDualProbe(item, false); err != nil {
+		log.Printf("[挂载库探测] 持久化失败，不启动以免丢任务: %v", err)
+		delete(q.seen, embyPath)
+		return
+	}
+	q.items = append(q.items, item)
 	if !q.started {
 		q.started = true
 		go dualProbeWorker()
@@ -83,7 +89,18 @@ func dualProbeWorker() {
 		q.items = q.items[1:]
 		q.mu.Unlock()
 
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
 		dualProbeOne(it)
+		if err := persistDualProbe(it, true); err != nil {
+			log.Printf("[挂载库探测] 保存消费状态失败，将在重启后重试: %v", err)
+		}
+		q.mu.Lock()
+		delete(q.seen, it.EmbyPath)
+		q.mu.Unlock()
 		time.Sleep(500 * time.Millisecond)
 	}
 }
@@ -120,12 +137,12 @@ func dualProbeOne(it dualProbeItem) {
 		log.Printf("[挂载库探测] ✗ %s：Emby 未配置，无法定位 link-service", label)
 		return
 	}
-	et := vicetkLinkToken()
+	et := linkServiceEventToken()
 	if et == "" {
 		log.Printf("[挂载库探测] ✗ %s：link-service 令牌未配置（setting vicetk.link_token，抄 link-service state.json 的 push_token）", label)
 		return
 	}
-	url := vicetkLinkServiceURL(cfg.ServerURL)
+	url := strings.TrimRight(cfg.ServerURL, "/")
 	if url == "" {
 		log.Printf("[挂载库探测] ✗ %s：link-service 地址无法确定（setting vicetk.link_service_url 为空且 Emby 地址不是 host:port 形态）", label)
 		return
@@ -135,9 +152,10 @@ func dualProbeOne(it dualProbeItem) {
 		"Path":      it.EmbyPath,
 		"ProbePath": mountFile,
 	})
-	req, _ := http.NewRequest(http.MethodPost, url+"/api/forward/mediaInfo", bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, url+"/api/link/mediaInfo", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Link-Token", et)
+	req.Header.Set("X-Emby-Token", cfg.APIKey)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	t0 := time.Now()
@@ -154,7 +172,7 @@ func dualProbeOne(it dualProbeItem) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != 200 || out.Status != "ok" {
-		log.Printf("[挂载库探测] ✗ %s：插件返回 %d（%s）", label, resp.StatusCode, out.Status)
+		log.Printf("[挂载库探测] ✗ %s：插件接口 /api/link/mediaInfo 返回 HTTP %d，状态=%s，详情=%s", label, resp.StatusCode, out.Status, out.Detail)
 		return
 	}
 	// 轨道刚写进条目：Emby 会重新识别并回推一条 library.new —— 片子早在库里，
@@ -278,8 +296,9 @@ func filepath2Slash(p string) string {
 
 func mountPathShort(p string) string {
 	p = filepath2Slash(p)
-	if len(p) > 42 {
-		return "…" + p[len(p)-40:]
+	chars := []rune(p)
+	if len(chars) > 42 {
+		return "…" + string(chars[len(chars)-40:])
 	}
 	return p
 }

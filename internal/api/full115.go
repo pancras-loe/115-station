@@ -545,6 +545,11 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 		seenName[libLocalKey(r.name)] = cid
 	}
 
+	if r.name != "" {
+		if err := prepareSyncLibraryRoot(p.LocalPath, r.name); err != nil {
+			return r, err
+		}
+	}
 	log.Printf("[同步] ▶ 全量同步开始（媒体库 %s cid=%s → %s）", firstNonEmpty(r.name, "?"), cid, p.LocalPath)
 	// 整理工作区不参与同步（见 orgSkipCids）；打印各槽位配置情况，配错配漏一眼可见。
 	// 工作区都在主号上，附加账号的库不用排除
@@ -1157,7 +1162,6 @@ func rename115IsParamError(msg string) bool {
 	msg = strings.ToLower(strings.TrimSpace(msg))
 	return strings.Contains(msg, "参数") || strings.Contains(msg, "param") || strings.Contains(msg, "argument")
 }
-
 
 // forceRewriteStrm VICETK：本次全量同步是否强制重写 STRM（内容一致也写）。
 // 全量同步开始时置位、完成/失败复位；同步任务队列串行执行，包级变量安全。

@@ -176,9 +176,11 @@ func execIncrJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	msg := fmt.Sprintf("事件 %d，视频 %d，新增 STRM %d（已存在 %d），附属下载 %d（%s）",
 		sum.EventsTotal, sum.Videos, sum.StrmCreated, sum.StrmExisting, sum.AssetsDownloaded, sum.Elapsed)
 	if sum.EventsTotal == 0 {
-		msg += incrQueuedRoundsNote(roundHist.busySince(job.CreatedAt), sum.Round)
+		msg = "本轮未发现新变动；" + msg
 	}
-	return jobOutcome{Message: msg}, nil
+	msg += incrQueuedRoundsNote(roundHist.busySince(job.CreatedAt), sum.Round)
+	msg += "；此结果仅代表事件拉取与本地同步阶段，Emby入库及通知状态另行确认"
+	return jobOutcome{Message: msg, Result: sum}, nil
 }
 
 // incrParamsWithConfig 入队参数与「全量同步」配置合并：请求里给了就以请求为准，

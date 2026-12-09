@@ -18,6 +18,26 @@ import (
 	"strings"
 )
 
+func prepareSyncLibraryRoot(root, rel string) error {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(rel) == "" || filepath.IsAbs(rel) {
+		return fmt.Errorf("无效的媒体库本地目录")
+	}
+	for _, s := range strings.Split(strings.ReplaceAll(rel, "\\", "/"), "/") {
+		if s == ".." {
+			return fmt.Errorf("媒体库目录不能包含上级路径")
+		}
+	}
+	local := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(local, 0755); err != nil {
+		return fmt.Errorf("准备媒体库目录失败: %w", err)
+	}
+	f, err := os.Open(local)
+	if err != nil {
+		return fmt.Errorf("媒体库目录不可读: %w", err)
+	}
+	return f.Close()
+}
+
 const mirrorMaxDepth = 6
 
 // mirrorEmptyDirs 递归列网盘目录树（cid 起），把所有目录 mkdirAll 到 localRoot/<相对路径>。
