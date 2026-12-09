@@ -39,15 +39,16 @@ import (
 
 // localTitle 一张卡片
 type localTitle struct {
-	Key       string `json:"key"` // 台账片目 key（含库名前缀）：刮削提交的就是它
-	Title     string `json:"title"`
-	Year      string `json:"year,omitempty"`
-	TmdbID    int    `json:"tmdb_id,omitempty"`
-	MediaType string `json:"media_type"`
-	Category  string `json:"category"`
-	Videos    int    `json:"videos"`
-	HasNFO    bool   `json:"has_nfo"`
-	HasPoster bool   `json:"has_poster"`
+	Key        string `json:"key"` // 台账片目 key（含库名前缀）：刮削提交的就是它
+	Title      string `json:"title"`
+	Year       string `json:"year,omitempty"`
+	TmdbID     int    `json:"tmdb_id,omitempty"`
+	MediaType  string `json:"media_type"`
+	Category   string `json:"category"`
+	Videos     int    `json:"videos"`
+	Translated bool   `json:"translated"`
+	HasNFO     bool   `json:"has_nfo"`
+	HasPoster  bool   `json:"has_poster"`
 	// Status ok = 必需产物（各级 NFO、海报、背景图）都在；partial = 缺一部分；miss = 一样都没有
 	Status string `json:"status"`
 	// Lack 缺的必需产物（「背景图」「3 集 NFO」…），卡片角标直接写它
@@ -433,6 +434,10 @@ func (h *Handler) ListLocalTitles(c *gin.Context) {
 		if t.Missing {
 			missing++
 		}
+	}
+	// 请求时读取标记，避免海报缓存使翻译完成状态长期不更新。
+	for i := offset; i < end; i++ {
+		list[i].Translated = localTitleTranslationVerified(root, list[i].Key)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"configured": true, "root": root,

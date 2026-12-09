@@ -22,6 +22,7 @@ export interface LocalTitle {
   media_type: 'movie' | 'tv'
   category: string
   videos: number
+  translated?: boolean
   has_nfo: boolean
   has_poster: boolean
   status: LocalTitleStatus

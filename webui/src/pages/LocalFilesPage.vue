@@ -720,6 +720,7 @@ onBeforeUnmount(() => {
                     <Clapperboard v-else :size="28" />
                   </div>
                   <img v-if="(t.poster || t.emby_poster) && posterW" :src="posterSrc(t)" :alt="t.title" loading="lazy" @error="onPosterError" />
+                  <span v-if="t.translated" class="translation-badge" title="中文化复核已通过" aria-label="已完成翻译">译</span>
                   <span
                     v-if="t.status !== 'ok' && t.status !== 'pending'"
                     class="badge"
@@ -1026,6 +1027,23 @@ onBeforeUnmount(() => {
 }
 .title-card.active:not(.checked) {
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 45%, transparent);
+}
+.translation-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
 }
 .poster-wrap {
   position: relative;

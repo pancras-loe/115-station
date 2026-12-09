@@ -21,6 +21,50 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func TestCoverSelectExactLibraryWithoutFallback(t *testing.T) {
+	libs := []coverLib{{ItemID: "a", Name: "电影"}, {ItemID: "b", Name: "新库"}}
+	got := selectCoverLibraries(libs, []string{"b"})
+	if len(got) != 1 || got[0].Name != "新库" {
+		t.Fatal(got)
+	}
+	if len(selectCoverLibraries(libs, []string{"missing"})) != 0 {
+		t.Fatal("unknown ID must not generate all libraries")
+	}
+	if len(selectCoverLibraries(libs, nil)) != 2 {
+		t.Fatal("legacy manual run must stay compatible")
+	}
+}
+
+func TestCoverLibraryListDoesNotLoadPostersOrHideExcluded(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/Library/VirtualFolders" {
+			t.Errorf("库名列表不应请求条目或图片：%s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, `[{"Name":"电影","ItemId":"1"},{"Name":"忽略库","ItemId":"2"}]`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	h := &Handler{Config: &config.Config{ConfigDir: dir, DataDir: dir}}
+	setting, _ := json.Marshal(map[string]string{"server_url": server.URL, "api_key": "test-key"})
+	if err := h.Config.SaveSetting("emby", string(setting)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.saveCoverGenCfg(coverGenCfg{ExcludeLibs: []string{"忽略库"}}); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.GET("/libraries", h.CoverGenLibraries)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/libraries", nil))
+	if w.Code != http.StatusOK || w.Body.String() != `{"libraries":["电影","忽略库"]}` || requests != 1 {
+		t.Fatalf("库列表错误：status=%d body=%s requests=%d", w.Code, w.Body.String(), requests)
+	}
+}
+
 // 全量同步没有 MediaLibrary 台账也必须能生成；上传目标必须是实际库 ID。
 func TestCoverFromEmbyWithoutLedger(t *testing.T) {
 	var poster bytes.Buffer
@@ -75,8 +119,24 @@ func TestCoverFromEmbyWithoutLedger(t *testing.T) {
 			if err := h.saveCoverGenCfg(coverGenCfg{Style: "editorial_c", Strategy: "rating", Blacklist: "排除库"}); err != nil {
 				t.Fatal(err)
 			}
+			if uploadStatus == 204 {
+				// 关闭定时仍应为新库生成首次封面，第二次检查不能重复上传。
+				h.ensureMissingLibraryCovers(h.loadCoverGenCfg())
+				if !pushed {
+					t.Fatal("关闭定时导致新库封面未生成")
+				}
+				pushed = false
+				h.ensureMissingLibraryCovers(h.loadCoverGenCfg())
+				if pushed {
+					t.Fatal("有缓存的库不应重复重绘")
+				}
+			}
 			n, _, warnings, err := h.runCoverGen()
-			if err != nil || n != 1 || !pushed {
+			if uploadStatus == 403 {
+				if err == nil || n != 0 || !pushed {
+					t.Fatalf("上传拒绝不得报告成功: %d %v %v", n, pushed, err)
+				}
+			} else if err != nil || n != 1 || !pushed {
 				t.Fatalf("生成失败：%d %v %v", n, pushed, err)
 			}
 			if (len(warnings) > 0) != (uploadStatus == 403) {

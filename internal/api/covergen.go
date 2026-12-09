@@ -199,7 +199,13 @@ func coverTitle(name, raw string) (string, string) {
 	return zh, en
 }
 
-func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
+type coverFolder struct {
+	Name, ItemID, CollectionType string
+	Locations                    []string
+}
+
+// 库名列表不依赖条目查询、图片下载或预览渲染，也不隐藏已忽略的库。
+func (h *Handler) coverFolders() ([]coverFolder, error) {
 	base, key, ok := h.embyServerInfo()
 	if !ok || key == "" {
 		return nil, nil
@@ -212,13 +218,40 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("获取 Emby 媒体库失败：HTTP %d", resp.StatusCode)
 	}
-	var folders []struct {
-		Name, ItemID, CollectionType string
-		Locations                    []string
-	}
+	var folders []coverFolder
 	if json.NewDecoder(resp.Body).Decode(&folders) != nil {
 		return nil, fmt.Errorf("Emby 媒体库响应无法解析")
 	}
+	return folders, nil
+}
+
+func (h *Handler) CoverGenLibraries(c *gin.Context) {
+	folders, err := h.coverFolders()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	names := []string{}
+	if _, key, ok := h.embyServerInfo(); !ok || key == "" {
+		for _, lib := range h.coverCollectLibs(coverGenCfg{}) {
+			names = append(names, lib.Name)
+		}
+	} else {
+		for _, f := range folders {
+			if f.Name != "" && f.ItemID != "" {
+				names = append(names, f.Name)
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"libraries": names})
+}
+
+func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
+	folders, err := h.coverFolders()
+	if err != nil {
+		return nil, err
+	}
+	base, key, _ := h.embyServerInfo()
 	libs := []coverLib{}
 	for _, f := range folders {
 		if f.Name == "" || f.ItemID == "" || !coverAllowed(f.Name, cfg) {
@@ -1181,6 +1214,28 @@ func coverLibNames(libs []coverLib) string {
 
 // runCoverGenScoped 生成媒体库海报。changed 非空 = 只处理这些变动路径命中的库（+合集）
 func (h *Handler) runCoverGenScoped(changed []string) (int, []string, []string, error) {
+	return h.runCoverGenSelected(changed, nil)
+}
+
+// 显式库ID筛选只影响目标集合，样式始终读取已保存配置。
+func selectCoverLibraries(libs []coverLib, ids []string) []coverLib {
+	if len(ids) == 0 {
+		return libs
+	}
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var out []coverLib
+	for _, lib := range libs {
+		if wanted[lib.ItemID] {
+			out = append(out, lib)
+		}
+	}
+	return out
+}
+
+func (h *Handler) runCoverGenSelected(changed, ids []string) (int, []string, []string, error) {
 	if !coverRunMu.TryLock() {
 		return 0, nil, nil, fmt.Errorf("媒体库海报正在生成，请稍候")
 	}
@@ -1190,8 +1245,9 @@ func (h *Handler) runCoverGenScoped(changed []string) (int, []string, []string, 
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	libs = selectCoverLibraries(libs, ids)
 	if len(libs) == 0 {
-		return 0, nil, nil, fmt.Errorf("没有可用媒体库，请检查包含/排除设置与 Emby 配置")
+		return 0, nil, nil, fmt.Errorf("没有可用媒体库，请检查目标库ID、包含/排除设置与 Emby 配置")
 	}
 	if len(changed) > 0 {
 		picked, _ := filterCoverLibs(libs, changed)
@@ -1231,6 +1287,7 @@ func (h *Handler) runCoverGenScoped(changed []string) (int, []string, []string, 
 		}
 		if err := h.coverPushEmby(lib.Name, lib.ItemID, data); err != nil {
 			skipped = append(skipped, lib.Name+"："+err.Error())
+			continue
 		}
 		done = append(done, lib.Name)
 	}
@@ -1238,6 +1295,37 @@ func (h *Handler) runCoverGenScoped(changed []string) (int, []string, []string, 
 		return 0, done, skipped, fmt.Errorf("未生成任何海报：%s", strings.Join(skipped, "；"))
 	}
 	return len(done), done, skipped, nil
+}
+
+// 新库尚未生成过封面时使用保存配置补齐；不依赖增量同步收尾，也不扫描影片文件。
+func (h *Handler) ensureMissingLibraryCovers(cfg coverGenCfg) {
+	libs, err := h.coverLibraries(cfg)
+	if err != nil {
+		plogCoverGen.Printf("检查待生成封面失败: %v", err)
+		return
+	}
+	var ids []string
+	for _, lib := range libs {
+		if lib.ItemID == "" || (len(lib.Items) == 0 && len(lib.PosterIDs) == 0) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(coverOutDir(h.Config.DataDir), coverSafeName(lib.Name)+".png")); os.IsNotExist(err) {
+			ids = append(ids, lib.ItemID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	n, names, skipped, err := h.runCoverGenSelected(nil, ids)
+	if err != nil {
+		if strings.Contains(err.Error(), "没有可用海报") {
+			logTrace("[媒体库海报] 新库封面等待素材（不代表同步入库失败）: %v", err)
+		} else {
+			plogCoverGen.Printf("新库封面生成失败，稍后重试: %v", err)
+		}
+		return
+	}
+	plogCoverGen.Printf("新库封面已按保存样式生成 %d 个：%s；%v", n, strings.Join(names, "、"), skipped)
 }
 
 func StartCoverGenScheduler(h *Handler) {
@@ -1251,6 +1339,8 @@ func StartCoverGenScheduler(h *Handler) {
 				return
 			}
 			cfg := h.loadCoverGenCfg()
+			// Enabled 是定时全量重绘开关；新库首次封面不受定时开关影响。
+			h.ensureMissingLibraryCovers(cfg)
 			if !cfg.Enabled || cfg.Cron == "" || !CronMatch(cfg.Cron, time.Now()) {
 				continue
 			}
@@ -1294,7 +1384,18 @@ func (h *Handler) CoverGenSaveConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已保存"})
 }
 func (h *Handler) CoverGenRun(c *gin.Context) {
-	n, names, skipped, err := h.runCoverGen()
+	var ids []string
+	if c.Request.ContentLength != 0 {
+		var req struct {
+			LibraryIDs []string `json:"library_ids"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "参数无效"})
+			return
+		}
+		ids = req.LibraryIDs
+	}
+	n, names, skipped, err := h.runCoverGenSelected(nil, ids)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

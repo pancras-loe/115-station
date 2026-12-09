@@ -124,6 +124,19 @@ const liveOn = ref(false)
 const liveImage = ref('')
 const liveLib = ref<string | null>(null)
 const liveLibs = ref<string[]>([])
+const librariesLoading = ref(false)
+const librariesError = ref('')
+async function loadLibraries() {
+  librariesLoading.value = true
+  librariesError.value = ''
+  try {
+    liveLibs.value = (await pluginsApi.coverGenLibraries()).libraries ?? []
+  } catch (e) {
+    librariesError.value = e instanceof Error ? e.message : '媒体库列表加载失败'
+  } finally {
+    librariesLoading.value = false
+  }
+}
 
 /** VICETK（ETK 并入）：勾选忽略的库（exclude_libraries） */
 function toggleExcludeLib(lib: string, on: boolean) {
@@ -159,16 +172,10 @@ async function loadLive() {
     const d = await pluginsApi.coverGenSample({ config: form.value, live: true, library: liveLib.value ?? '' })
     if (seq !== liveSeq) return
     liveImage.value = d.image ?? ''
-    liveLibs.value = d.libraries ?? []
     liveLib.value = d.library ?? liveLib.value
   } catch (e) {
     if (seq !== liveSeq) return
     liveImage.value = ''
-    // 400 的错误体里也带 libraries（如「电视节目」空库没海报）——勾选框要用
-    if (e && typeof e === 'object' && 'libraries' in (e as Record<string, unknown>)) {
-      const libs = (e as { libraries?: string[] }).libraries
-      if (libs?.length) liveLibs.value = libs
-    }
     liveErr.value = e instanceof Error ? e.message : '预览失败'
   } finally {
     if (seq === liveSeq) liveLoading.value = false
@@ -244,6 +251,7 @@ onMounted(async () => {
   liveOn.value = false
   liveImage.value = ''
   liveErr.value = ''
+  void loadLibraries()
   try {
     const d = await pluginsApi.coverGenConfig()
     const c = d.data ?? {}
@@ -253,8 +261,6 @@ onMounted(async () => {
   }
   void loadSamples()
   void loadCovers()
-  // 「标题与范围」页签的忽略勾选框要库列表——打开弹窗就拉一次，不等用户切预览
-  void loadLive()
   // 上传字体列表（分类名称 / 角标数字可选字体）
   void loadFonts()
   // 已选样式可能排在列表后面，打开时把它滚进可视区。
@@ -429,7 +435,12 @@ defineExpose({ loadCovers })
                 />
                 <span>{{ lib }}</span>
               </div>
-              <p v-if="!liveLibs.length" class="muted">还没读到媒体库列表（先配置 Emby 或等库同步）。</p>
+              <p v-if="librariesLoading" class="muted">正在读取媒体库列表…</p>
+              <template v-else-if="librariesError">
+                <span class="muted">{{ librariesError }}</span>
+                <HButton size="sm" variant="ghost" @click="loadLibraries">重试</HButton>
+              </template>
+              <p v-else-if="!liveLibs.length" class="muted">暂无媒体库，请先配置 Emby 或同步媒体库。</p>
             </div>
           </FieldRow>
           <p class="muted libs">将生成：{{ activeLibs.join('、') || '（无）' }}</p>
@@ -437,7 +448,7 @@ defineExpose({ loadCovers })
 </template>
 <template v-if="tab === 'run'">
         <div class="pane">
-          <FieldRow label="定时生成" wide tip="到点重新生成全部封面并推送 Emby。关闭后仍可在插件卡片上手动生成。">
+          <FieldRow label="定时生成" wide tip="到点重新生成全部封面并推送 Emby。关闭只停止定时重绘；新媒体库仍按保存样式自动补齐首次封面，也可手动生成。">
             <SchedulePicker v-model="form.cron" v-model:enabled="form.enabled" toggle placeholder="0 0 * * *" />
           </FieldRow>
           <FieldRow label="海报选取策略">

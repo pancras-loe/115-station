@@ -167,6 +167,21 @@ func cachedImage(dataDir, ns, key string, ttl time.Duration, fetch func() ([]byt
 	return call.data, call.err
 }
 
+// cachedPersonImage 人物头像独立于片目保存，删片后相同人物仍可复用已下载的图片。
+// 未装配运行配置时直接下载，避免测试或工具入口意外写入工作目录。
+func cachedPersonImage(ns, key string, fetch func() ([]byte, error)) ([]byte, error) {
+	if notifyConfigSource == nil || notifyConfigSource.DataDir == "" {
+		return fetch()
+	}
+	return cachedImage(notifyConfigSource.DataDir, ns, key, 0, fetch)
+}
+
+func personTMDBImage(size, path string) ([]byte, error) {
+	return cachedPersonImage("tmdb", size+path, func() ([]byte, error) {
+		return fetchTMDBImage(size, path)
+	})
+}
+
 // imgCacheIdle 缓存文件多久没人用就清掉。刮削换了海报、Emby 换了封面、本地缩略图随 mtime 换了键，
 // 旧文件都不会再被读到，不清的话缓存目录只涨不跌
 const imgCacheIdle = 60 * 24 * time.Hour
