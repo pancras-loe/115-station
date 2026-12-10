@@ -151,6 +151,17 @@ type incrParams struct {
 	ImageExt  []string
 	DataExt   []string
 	Limit     int
+	// NoCoverTail 别在轮末补一次「媒体库封面 / 角标数字」的定向重画。
+	// 「同步媒体库」流水线用得上：它的 ⑧ 阶段本来就干这个，且拿得到整轮汇总的
+	// ChangedPaths，两边都画等于同一个库一轮画两遍（incrcover.go）
+	NoCoverTail bool
+}
+
+// harmlessIncrEvents 115 生活事件流里与媒体库无关、可静默消费的事件类型。
+// upload_image_file = 网页版图床/聊天/相册的图片上传（logo.gif、勋章这类素材图），
+// 一逛图墙就是几十条，逐条打日志是纯噪音。
+var harmlessIncrEvents = map[string]bool{
+	"upload_image_file": true,
 }
 
 // incrSummary 增量同步结果摘要
@@ -175,6 +186,11 @@ type incrSummary struct {
 	Suppressed       int    `json:"suppressed"` // 整理自己产生、已由整理落盘的变更，本轮跳过
 	Elapsed          string `json:"elapsed"`
 
+	// ChangedPaths 本轮真正动过的本地绝对路径（新增的最浅目录、删除、整目录搬迁）。
+	// 下游（同步媒体库流水线的库刷新 / 媒体库海报 / 挂载探测）据此只处理受影响的
+	// 媒体库与目录，不再整库全量重来（用户 2026-12-05 要求）
+	ChangedPaths []string `json:"changed_paths,omitempty"`
+
 	// ---- 回退目录遍历的账（排查「为什么这一轮跑了十几分钟」）----
 	DirsShallow int `json:"dirs_shallow"` // 浅遍历目标数（只列本层）
 	DirsDeep    int `json:"dirs_deep"`    // 深遍历目标数（递归整棵子树）
@@ -192,6 +208,9 @@ type incrSummary struct {
 	DirsOutside  int `json:"dirs_outside"`   // 永久：目录不在媒体库内，本工具不管
 	DirsGone     int `json:"dirs_gone"`      // 永久：目录已在网盘上删除
 	DirsNoParent int `json:"dirs_no_parent"` // 永久：事件没带父目录，定位不了
+	// DirsWaiting 临时：目录事件到了、内容还没落地（115 侧复制/转存还在排队），
+	// 扫出来是个空目录。等下一轮再看，同样阻止消费（见 incrempty.go）
+	DirsWaiting int `json:"dirs_waiting"`
 
 	// ---- 本轮结局 ----
 	Interrupted bool   `json:"interrupted"`          // 被让路中断（整理等着用锁）
@@ -306,8 +325,11 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		Existing  string `json:"existing"`
 		Redundant string `json:"redundant"`
 	}
-	if err := json.Unmarshal([]byte(d.setting("org-basic")), &orgCfgRaw); err != nil {
-		lg.infof("○ 整理配置解析失败（使用默认值）: %v", err)
+	// 空配置（还没进过自动整理页保存）直接走默认值，别拿空串喂 Unmarshal 刷「unexpected end of JSON input」
+	if raw := d.setting("org-basic"); strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &orgCfgRaw); err != nil {
+			lg.infof("○ 整理配置解析失败（使用默认值）: %v", err)
+		}
 	}
 	var shareCfgRaw struct {
 		Folder string `json:"folder"`
@@ -457,12 +479,59 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	// localRelOf 网盘绝对路径 → 本地相对路径（含库名前缀）；不在任何库内返回 false
 	localRelOf := libs.localRelOf
 
+	// ---- 「移出媒体库」判定用的 Emby 媒体库目录（2026-12-05）----
+	//
+	// 网盘上的「媒体库」有两套口径：incrLibSet 是**同步根**（VICETK 只挂一个 /ESrtm，
+	// 动漫电影 / 中文电视剧 是它下面的一级分类），Emby 里的媒体库才是后者。
+	// 按同步根判，「动漫电影/某片 → 根目录」永远算「库内改名」：本地 STRM 跟着搬到根目录、
+	// Emby 条目当改名清掉、TG 一句删除都没有，封面也不重画（2026-12-05 现场：星河战队：入侵）。
+	// 所以这里问 Emby 要媒体库目录：旧位置在某个库里、新位置一个都不在 = 移出媒体库。
+	// Emby 没配 / 一个库都取不到时返回 ok=false，调用方回退到同步根口径（老行为）
+	var (
+		embyLibFolders []embyMediaFolder
+		embyLibLoaded  bool
+	)
+	embyLibOf := func(localAbs string) (string, bool) {
+		cfg, ok := loadEmbyRefreshCfg()
+		if !ok || !cfg.enabled() {
+			return "", false
+		}
+		if !embyLibLoaded {
+			embyLibLoaded = true
+			embyLibFolders = embyMediaFolders(cfg) // 一轮最多一次，且只有目录搬家时才会走到
+		}
+		if len(embyLibFolders) == 0 {
+			return "", false // 取不到库列表：判不了，别乱判
+		}
+		return embyLibNameOf(embyPathOf(cfg, localAbs), embyLibFolders)
+	}
+	// movedOutOfLibrary 目录从 oldPanAbs 搬到 newPanAbs 后，是不是搬出了所有 Emby 媒体库
+	movedOutOfLibrary := func(oldPanAbs, newPanAbs string) bool {
+		if oldPanAbs == "" || newPanAbs == "" {
+			return false
+		}
+		oldRel, ok1 := localRelOf(oldPanAbs)
+		newRel, ok2 := localRelOf(newPanAbs)
+		if !ok1 || !ok2 || oldRel == "" || newRel == "" || libs.isRoot(oldRel) {
+			return false
+		}
+		oldLib, oldOK := embyLibOf(filepath.Join(p.LocalPath, filepath.FromSlash(oldRel)))
+		newLib, newOK := embyLibOf(filepath.Join(p.LocalPath, filepath.FromSlash(newRel)))
+		if !oldOK || !newOK {
+			return false // 判不了，交给调用方按同步根口径兜底
+		}
+		return oldLib != "" && newLib == ""
+	}
+
 	// 删除与移动旧路径单独收集，避免新增目录或同步根覆盖实际清理范围。
 	// 网盘上真删掉的（panDeleted）与改名 / 移动清掉的旧位置（deletedPaths）分开：
 	// 前者要让用户收到删除通知，后者只是同一份内容换了地方
 	var deletedPaths []string
 	var panDeleted []string
 	var relocatedPaths []string
+	// relocatedRels 是 relocatedPaths 的本地相对路径版（含库名）：
+	// 整目录搬过来之后重建的 STRM 要按它排除掉，别当成新片交给自动刮削
+	var relocatedRels []string
 	// 库内改名/移动命中台账的 fid：这些文件在库里本来就有，重建出来的 STRM
 	// 只是换了个名字，Emby 随后推回来的 library.new 不是新片入库
 	renameEchoFids := map[string]bool{}
@@ -487,6 +556,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		newAbs := filepath.Join(p.LocalPath, filepath.FromSlash(newRel))
 		deletedPaths = append(deletedPaths, filepath.Join(p.LocalPath, filepath.FromSlash(oldRel)))
 		relocatedPaths = append(relocatedPaths, newAbs)
+		relocatedRels = append(relocatedRels, newRel)
 		// 目录只是换了名字/位置，里面还是原来那批片子：现在就打标记，
 		// 免得 Emby 的实时监控抢在本轮收尾之前把 library.new 推回来
 		markEmbyRenamed(newAbs)
@@ -543,9 +613,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	//     不是它的父目录 cid —— 改造前目录改名回退遍历的是父目录，
 	//     父目录要是分类目录甚至库根，一次改名就等于全库重扫。
 	type fallbackTarget struct {
-		cid    string
-		deep   bool
-		reason string // 溯源：哪条事件把它带进来的
+		cid          string
+		deep         bool
+		newDirectory bool   // 只有纯new_folder可在结构边界仅建目录、不遍历
+		reason       string // 溯源：哪条事件把它带进来的
 	}
 	dirSet := map[string]*fallbackTarget{}
 	// 零遍历清单：事件自带 pick_code 时直接用事件数据生成 strm，
@@ -567,11 +638,12 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			return
 		}
 		if t := dirSet[cid]; t != nil {
+			t.newDirectory = t.newDirectory && ev.Type == evNewFolder
 			t.deep = t.deep || deep // 同一目录既有文件级又有目录级事件：按深的算
 			return
 		}
 		dirSet[cid] = &fallbackTarget{
-			cid: cid, deep: deep,
+			cid: cid, deep: deep, newDirectory: ev.Type == evNewFolder,
 			reason: fmt.Sprintf("%s/%s%s", ev.Type, ev.FileName, why),
 		}
 	}
@@ -723,6 +795,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 				if removed := h.removeSyncedItemIn(d, ev, libs, p.LocalPath, true, false); removed != "" {
 					panDeleted = append(panDeleted, removed)
 					sum.Deleted++
+				} else if removed := h.followByTitleName(d, ev, libs, p.LocalPath); removed != "" {
+					// 第四条路：按目录名定位 + 115 反向确认（incrdeldir.go）
+					panDeleted = append(panDeleted, removed)
+					sum.Deleted++
 				} else {
 					sum.Ignored++
 					// 删文件静默就行（库外的删除天天有）；删目录要说一声，
@@ -736,6 +812,42 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			}
 			sum.Structural++
 		case evMove, evMoveImage, evRename:
+			// 移动 / 改名 = 删除旧位置 > 新增新位置。
+			//
+			// 先处理「删除」那一半。新位置落在库外（搬进「冗余」「已存在」、普通目录，
+			// 或者干脆搬到同步根这种所有媒体库之外的地方）时根本没有「新增」可言，
+			// 只剩删除：本地旧树整棵收掉。
+			// 不做的话，把库里一部剧搬到冗余目录后，海报墙会一直显示它、
+			// 失效 STRM 检测也找不到它（台账还在、本地文件也还在），只能手删
+			//
+			// 新位置是不是「库外」有两套口径（见上面 movedOutOfLibrary）：
+			// 同步根之外（老口径）+ 所有 Emby 媒体库之外（VICETK 单根部署下才算得准）
+			newPanAbs := strings.TrimSuffix(d.absPath(ev.Cid), "/") + "/" + ev.FileName
+			outOfLib := ev.FileCat == "0" && movedFrom != "" &&
+				(scopeOf(ev.Cid) != "library" || movedOutOfLibrary(movedFrom, newPanAbs))
+			if outOfLib {
+				if oldRel, ok := localRelOf(movedFrom); ok && oldRel != "" && !libs.isRoot(oldRel) && scopeOfAbs(movedFrom) == "library" {
+					if removed, done := h.removeSyncedDir(p.LocalPath, oldRel); done {
+						if removed != "" {
+							// 移出媒体库 = 库里少了这部片（用户在网盘上把它挪去 云下载/冗余/根目录）。
+							// 按「网盘删除」通知：此前记在 deletedPaths（改名回声那一类），
+							// 用户把整部片挪走，TG 上一句都没有（2026-12-05 现场：入侵华尔街、星河战队：入侵）
+							panDeleted = append(panDeleted, removed)
+							sum.Moved++
+						}
+						lg.infof("○ 网盘上「%s」被移出媒体库（现在在 %s），本地旧目录已跟着收掉",
+							path.Base(oldRel), strings.TrimSuffix(d.absPath(ev.Cid)+"/"+ev.FileName, "/"))
+						sum.Structural++
+						continue
+					}
+				}
+			}
+			if ev.FileCat == "0" && movedFrom == "" && scopeOf(ev.Cid) != "library" {
+				// 旧位置认不出（路径缓存里没有这个目录），新位置又在库外：不能猜，
+				// 但要说一声，否则本地会静默留一颗幽灵
+				lg.infof("○ 网盘上的目录「%s」被移到了库外，但认不出它原来在库里的位置（路径缓存里没有这个目录），本地可能残留旧 STRM；"+
+					"全量同步的失效 STRM 检测能找出它", ev.FileName)
+			}
 			// 目录整体移动：本地目录直接搬过去 + 台账换前缀，零 115 请求。
 			// 台账按 file_id 存的是文件行，目录的 fid 不在里面，
 			// 走 removeSyncedItem 永远清不掉旧树（改造前就是这样）
@@ -805,6 +917,13 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.Structural++
 		default:
 			sum.Structural++
+			// VICETK：已知无害的事件（115 网页素材/图床/聊天图片上传等，与媒体库
+			// 无关）静默消费：连 vlog 都不打——网页版逛一下图墙就是几十条，纯噪音。
+			// 账单里用 Ignored 计数汇总；别的未知类型保留逐条日志（真有新事件类型时能看到）。
+			if harmlessIncrEvents[ev.Type] {
+				sum.Ignored++
+				continue
+			}
 			lg.vlogf("○ 未处理的事件: 类型=%s 文件=%s", ev.Type, ev.FileName)
 		}
 	}
@@ -900,6 +1019,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		return orRootLabel(t.base)
 	}
 	var targets []targetDir
+	boundaryLayout := loadLibCategoryLayout()
 	for cid, ft := range dirSet {
 		// 定位本身就要打 115（缓存没命中时一次一秒），同样要能让路
 		if sum.Interrupted || yieldNow("定位受影响目录") {
@@ -927,6 +1047,21 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.DirsOutside++
 			lg.infof("○ 目录不在媒体库内，不处理（cid=%s 网盘路径=%s 媒体库=%s 来源=%s）",
 				cid, orUnknownPath(d.absPath(cid)), libs.absList(), ft.reason)
+			continue
+		}
+		if !incrTitleBoundary(boundaryLayout, path.Join(lib.name, base)) {
+			if ft.newDirectory {
+				if err := prepareSyncLibraryRoot(p.LocalPath, path.Join(lib.name, base)); err != nil {
+					sum.DirsSkipped++
+					lg.infof("⚠ 新建目录镜像失败：%s: %v", path.Join(lib.name, base), err)
+				} else {
+					sum.Structural++
+					lg.infof("○ 新建结构目录已镜像：%s（不遍历，影片由独立事件处理）", path.Join(lib.name, base))
+				}
+				continue
+			}
+			sum.DirsSkipped++
+			lg.infof("⚠ 增量边界拒绝遍历库根/分类/未识别目录：%s；需配置片目布局，不扩大扫描（来源=%s）", path.Join(lib.name, base), ft.reason)
 			continue
 		}
 		targets = append(targets, targetDir{lib: lib, cid: cid, base: base, deep: ft.deep, reason: ft.reason})
@@ -1044,8 +1179,56 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			sum.DirsSkipped++
 			continue
 		}
+		// 可疑空目录：深遍历只列了它自己、一个视频/附属都没扫到。
+		// 115 的目录类事件（copy_folder / 整目录转存）常常**早于内容落地**，
+		// 这时把它当「这个目录没东西」消费掉，里面的内容就再也补不回来了
+		// （2026-12-05《异人之下》整部剧丢失）。详见 incrempty.go
+		if emptyDirSuspicious(t.deep, len(videos), len(assets), ctl.pages) {
+			waiting, waited := waitEmptyDir(d, t.cid)
+			if waiting {
+				sum.DirsWaiting++
+				lg.infof("⏳ %s 还是空的（网盘那边多半还在复制/转存，已等 %s），事件保留，下轮再看",
+					label(t), waited.Truncate(time.Second))
+				continue
+			}
+			advice := "到这个目录点「同步 STRM」补一次"
+			if eq, ok := d.(dirSyncEnqueuer); ok {
+				if e := eq.enqueueDirSync(t.cid, emptyDirName(t.base)); e != nil {
+					advice = fmt.Sprintf("自动补同步没排上（%v），请手动点「同步 STRM」", e)
+				} else {
+					advice = "已自动排一个「同步 STRM」任务兜底"
+				}
+			}
+			lg.infof("⚠ %s 等满 %s 一直是空的，按空目录处理。如果网盘上明明有内容，%s",
+				label(t), waited.Truncate(time.Second), advice)
+		} else {
+			clearEmptyWait(d, t.cid)
+		}
+		// 移动 / 改名 = 删除旧位置 > 新增新位置。落盘前记一份台账路径，
+		// 落盘后同一批 fid 的 rel_path 变了，旧位置就是「删除」那一半（incrmove.go）。
+		// 这一步不依赖路径缓存：目录改名、跨分类搬片、整季挪位置，
+		// 只要缓存对不上就会有旧树残留，而它们全是同一个 fid 换了路径
+		batchFids := fidsOf(videos, assets)
+		relsBefore := h.ledgerRelsOf(batchFids)
 		st := d.applyResults(videos, assets, p.LocalPath, domain, format, keepExt, skipExist, t.base)
-		newStrms = append(newStrms, st.Written...)
+		if len(relsBefore) > 0 {
+			relsAfter := h.ledgerRelsOf(batchFids)
+			staleDeleted, movedFiles, _ := h.cleanStaleAfterMove(p.LocalPath, libName, relsBefore, relsAfter)
+			if movedFiles > 0 {
+				// 内容只是换了地方：不推「网盘删除」，只让 Emby 把旧位置的条目移除
+				deletedPaths = append(deletedPaths, staleDeleted...)
+				sum.Moved += movedFiles
+				lg.infof("○ 旧位置已清理：%d 个文件搬到了新路径（同名同 fid，属于移动/改名）", movedFiles)
+			}
+		}
+		// 整目录搬过来的新位置里重建的 STRM 不是新片（台账 rel_path 已被
+		// relocateLocalDir 换过，echo 认不出来，按搬过的目录补这一刀）
+		for _, rel := range st.Written {
+			if underAnyDir(rel, relocatedRels) {
+				continue
+			}
+			newStrms = append(newStrms, rel)
+		}
 		if st.StrmCreated > 0 {
 			markEmbyFreshAdded(filepath.Join(p.LocalPath, filepath.FromSlash(path.Join(libName, t.base))))
 		}
@@ -1094,6 +1277,9 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	switch {
 	case sum.DirsSkipped > 0:
 		sum.NotConsumed = fmt.Sprintf("%d 个网盘目录暂时读不到", sum.DirsSkipped)
+	case sum.DirsWaiting > 0:
+		// 目录事件到了、内容还没落地。等下一轮（有上限，见 incrempty.go）
+		sum.NotConsumed = fmt.Sprintf("%d 个目录内容还没同步到位（网盘复制/转存中）", sum.DirsWaiting)
 	case sum.Interrupted:
 		sum.NotConsumed = "给 " + sum.YieldedTo + " 让路，本轮没跑完"
 	default:
@@ -1131,12 +1317,24 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	// 刷新与通知跟消费判定无关 —— 已经落盘的内容要让 Emby 看见，
 	// 哪怕这一轮是被让路中断的
 	var refreshBases []string
-	for _, rel := range shallowest {
+	for _, rel := range dedupeStrings(newStrms) {
 		refreshBases = append(refreshBases, filepath.Join(p.LocalPath, filepath.FromSlash(rel)))
 	}
 	sort.Strings(refreshBases)
-	if len(refreshBases) == 0 {
-		refreshBases = []string{p.LocalPath}
+	// 移动片目也应进入“只补缺失”的后处理；只用目标片目key，不新增STRM、不扩扫分类。
+	if len(relocatedRels) > 0 {
+		var movedTitles []string
+		layout := loadLibCategoryLayout()
+		for _, rel := range dedupeStrings(relocatedRels) {
+			if strings.HasSuffix(strings.ToLower(rel), ".strm") {
+				movedTitles = append(movedTitles, rel)
+			} else if incrTitleBoundary(layout, rel) {
+				movedTitles = append(movedTitles, path.Join(rel, "__moved_title__.strm"))
+			}
+		}
+		if len(movedTitles) > 0 {
+			d.autoScrape(dedupeStrings(movedTitles), "")
+		}
 	}
 	// 同步后自动刮削开着时，刷新尽量交给刮削任务：刮完只刷一次（与整理后刮削同一套交接）。
 	// 刮削任务只接一个刷新目录：这一轮动了几个库时自己刷
@@ -1149,8 +1347,12 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		handedOff = d.autoScrape(dedupeStrings(newStrms), rb) && rb != ""
 	}
 	if sum.StrmCreated+sum.AssetsDownloaded > 0 && !handedOff {
-		for _, rb := range refreshBases {
-			d.notifyRefresh(rb)
+		if batch, ok := d.(interface{ notifyRefreshBatch([]string) }); ok {
+			batch.notifyRefreshBatch(refreshBases)
+		} else {
+			for _, rb := range refreshBases {
+				d.notifyRefresh(rb)
+			}
 		}
 	}
 	// 目录整体搬迁没有重新生成 STRM，也需要让 Emby 发现新位置。
@@ -1166,6 +1368,24 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	if len(panDeleted) > 0 {
 		d.notifyDeleted(true, dedupeStrings(panDeleted)...)
 	}
+
+	// 本轮真正动过的路径（新增的最浅目录 / 删除 / 整目录搬迁）：
+	// 给流水线用它判断「哪些媒体库受影响」。空转轮次留空 = 下游可以整段跳过。
+	// ⚠ 不能用上面的 refreshBases：它在没有变动时被兜底成库根，
+	// 而库根会让下游把「所有库」都判成命中，等于回到全量
+	changed := make([]string, 0, len(shallowest)+len(relocatedPaths)+len(deletedPaths)+len(panDeleted))
+	for _, rel := range shallowest {
+		changed = append(changed, filepath.Join(p.LocalPath, filepath.FromSlash(rel)))
+	}
+	changed = append(changed, relocatedPaths...)
+	changed = append(changed, deletedPaths...)
+	changed = append(changed, panDeleted...)
+	sum.ChangedPaths = dedupeStrings(changed)
+
+	// 封面 / 角标数字跟着变：只重画本轮命中的媒体库（incrcover.go）。
+	// 定时增量会把事件先吃掉，流水线的 ② 阶段就只剩空转、⑧ 永远报「无变动」，
+	// 所以这一步必须由增量轮自己做；流水线跑的时候让路给它的 ⑧（p.NoCoverTail）
+	// 增量只处理片目变化，不触发媒体库级海报重绘。
 
 	sum.Elapsed = time.Since(incrStart).Truncate(time.Second).String()
 
@@ -1190,10 +1410,10 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 				n, sum.DirsOutside, sum.DirsGone, sum.DirsNoParent)
 		}
 		bill := fmt.Sprintf("本轮账单：事件 拉取%d/新增%d/处理%d · 直推 %d · 回退目录 %d（深%d 浅%d，访问 %d 个，列目录 %d 次）"+
-			" · 删 %d · 移改 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
+			" · 删 %d · 移改 %d · 无关 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
 			sum.EventsTotal, sum.EventsFresh, sum.EventsPending, preciseDone,
 			sum.DirsShallow+sum.DirsDeep, sum.DirsDeep, sum.DirsShallow, sum.DirsVisited, sum.ListCalls,
-			sum.Deleted, sum.Moved, sum.StrmCreated, sum.StrmExisting,
+			sum.Deleted, sum.Moved, sum.Ignored, sum.StrmCreated, sum.StrmExisting,
 			sum.AssetsDownloaded, sum.AssetsSkipped, sum.AssetsFailed, perm,
 			sum.Elapsed, outcome, sum.PendingLeft)
 		// 平平无奇的轮次（全是整理自产、或本来就无关的事件）只在详细日志里留账：
@@ -1235,7 +1455,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		if sum.Ignored > 0 {
 			ignoredNote = fmt.Sprintf("（另有 %d 条整理目录内变动已忽略）", sum.Ignored)
 		}
-		lg.infof("✓ 增量同步完成：%s%s。用时 %s", detail, ignoredNote, sum.Elapsed)
+		lg.infof("○ 本地增量同步阶段结束：%s%s。用时 %s；后续刮削、Emby入库与通知按各自进度确认", detail, ignoredNote, sum.Elapsed)
 	}
 	// 整理自产的变更单独报一行：它们的 STRM 在整理时就已经落好，这里跳过是正常的，
 	// 不说清楚会让人以为增量把变更漏了

@@ -451,6 +451,10 @@ func transferJobActive(db *gorm.DB) bool {
 
 func (w *transferWatch) tick(h *Handler) {
 	now := time.Now()
+	// Strm 管理模块禁用：转存守望者管的是网盘目录（下载完成 → 整理 → strm），一并跳过
+	if h.strmModuleDisabled() {
+		return
+	}
 	if now.Before(w.pauseUntil) || now.Before(w.retryAfter) || transferJobActive(h.DB) {
 		return // 熔断 / 冷却中，或上一个还没跑完
 	}

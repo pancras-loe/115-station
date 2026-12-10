@@ -117,6 +117,9 @@ type syncJobParams struct {
 	Mode      string           `json:"mode,omitempty"`
 	// AcctOnly 全量只同步附加账号的库（acctlibs.go）
 	AcctOnly bool `json:"acct_only,omitempty"`
+	// SkipEmby 这次同步结束不通知 Emby 刷新（「同步建库」按钮：只按网盘目录在本地建目录 + 写 STRM，
+	// Emby 媒体库由用户在 Emby 后台自己加）。缺省 false = 照 setting 的开关走
+	SkipEmby bool `json:"skip_emby,omitempty"`
 }
 
 func decodeJobParams(job *model.TaskJob) jobParams {
@@ -536,7 +539,13 @@ func (h *Handler) runJob(job *model.TaskJob, l *jobLane) {
 	elapsed := finished.Sub(started).Truncate(time.Second)
 	switch status {
 	case jobSuccess:
-		log.Printf("[队列] ✓ 完成（%s）：%s", elapsed, job.Title)
+		if job.Kind == "incr" {
+			log.Printf("[队列] ○ 本轮同步结束（%s）：%s；%s", elapsed, job.Title, out.Message)
+		} else if job.Kind == jobKindMetaFill {
+			log.Printf("[队列] ○ 检查与提交结束（%s）：%s；实际补全结果请查看后续刮削/挂载探测记录", elapsed, job.Title)
+		} else {
+			log.Printf("[队列] ✓ 完成（%s）：%s", elapsed, job.Title)
+		}
 	case jobPartial:
 		log.Printf("[队列] ⚠ 部分失败（%s）：%s - %s", elapsed, job.Title, msg)
 	case jobCanceled:

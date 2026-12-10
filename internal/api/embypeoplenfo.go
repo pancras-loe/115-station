@@ -2,9 +2,12 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"html"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -54,6 +57,7 @@ var (
 	reNFOActorID    = regexp.MustCompile(`<tmdbid>\s*(\d+)\s*</tmdbid>`)
 	reNFOActorType  = regexp.MustCompile(`(?s)<type>(.*?)</type>`)
 	reNFOActorThumb = regexp.MustCompile(`(?s)<thumb[^>]*>(.*?)</thumb>`)
+	reNFOActorRole  = regexp.MustCompile(`(?s)<role>(.*?)</role>`)
 	reNFOCrew       = regexp.MustCompile(`(?s)<(director|credits)>(.*?)</(?:director|credits)>`)
 )
 
@@ -75,7 +79,20 @@ func xmlText(s string) string {
 }
 
 // rewriteNFOPeople 换掉 NFO 里演员、导演、编剧的名字（纯函数）。返回新文本与演员列表（按 NFO 里的顺序）
+//
+// VICETK（2026-12-02）：actor 块里的英文 <role>（角色名）也一并换中文——
+// roleZh 按人物 TmdbID + 角色原文查 vicetk_role_meta 缓存，未命中的批量送 AI
+// （复用 roletranslate.go 的 vicetkZhRolesFor，含退避与缓存写入）。
+// 「演职中文化」按钮此前只换演员名不换角色名，Emby 里角色仍是英文的根因就在这。
 func rewriteNFOPeople(src string, namer nfoNamer) (string, []nfoPerson) {
+	return rewriteNFOPeopleRole(src, namer, nil)
+}
+
+// roleZhLookup 角色名查询：tmdbID + 原文 → 中文（空 = 不改）。由调用方注入缓存/AI 实现
+type roleZhLookup func(tmdbID int, character string) string
+
+// rewriteNFOPeopleRole rewriteNFOPeople 的完整版：roleZh 非空时角色名也中文化
+func rewriteNFOPeopleRole(src string, namer nfoNamer, roleZh roleZhLookup) (string, []nfoPerson) {
 	var actors []nfoPerson
 	out := reNFOActor.ReplaceAllStringFunc(src, func(block string) string {
 		m := reNFOActorName.FindStringSubmatchIndex(block)
@@ -98,6 +115,17 @@ func rewriteNFOPeople(src string, namer nfoNamer) (string, []nfoPerson) {
 		if n := namer(p.TmdbID, orig, typ); n != "" && n != orig {
 			p.Name = n
 			block = block[:m[2]] + xmlText(n) + block[m[3]:]
+		}
+		// VICETK：角色名（<role>）也换中文——英文角色名在 Emby 里全程英文的根因
+		if roleZh != nil && (typ == "Actor" || typ == "GuestStar") {
+			if rm := reNFOActorRole.FindStringSubmatchIndex(block); rm != nil {
+				roleOrig := strings.TrimSpace(html.UnescapeString(block[rm[2]:rm[3]]))
+				if roleOrig != "" {
+					if zh := roleZh(p.TmdbID, roleOrig); zh != "" && zh != roleOrig {
+						block = block[:rm[2]] + xmlText(zh) + block[rm[3]:]
+					}
+				}
+			}
 		}
 		if orig != "" && (typ == "Actor" || typ == "GuestStar") {
 			actors = append(actors, p)
@@ -213,7 +241,13 @@ func (r *personRunner) nfoNamerFor(t embyTitleItem) nfoNamer {
 	if id, _ := strconv.Atoi(providerID(t.ProviderIds, "Tmdb")); id > 0 {
 		cred = r.credits[t.Type+":"+strconv.Itoa(id)] // 只用已经取过的，不为改 NFO 多发请求
 	}
+	cels := r.doubanOf(t)
 	return func(tmdbID int, name, typ string) string {
+		if r.cfg.ZhName {
+			if c, ok := vicetkMatchDouban(cels, name); ok && hasHan(c.Name) && (typ != "Actor" && typ != "GuestStar" || doubanActorNameUsable(c)) {
+				return c.Name
+			}
+		}
 		if !r.cfg.ZhName || name == "" || hasHan(name) {
 			return ""
 		}
@@ -225,12 +259,236 @@ func (r *personRunner) nfoNamerFor(t embyTitleItem) nfoNamer {
 				return zh
 			}
 		}
-		return renamed[personNameKey(name)]
+		if zh := renamed[personNameKey(name)]; zh != "" {
+			return zh
+		}
+		if r.cfg.ZhNameAI {
+			return vicetkAiText("name", name)
+		}
+		return ""
 	}
+}
+
+// nfoRoleNeeds 预扫 NFO 里的英文角色名，作为「一次批量翻译」的输入。
+// 同一角色名只留一条（<actor> 里多集重复很常见）；tmdbid 只用于落缓存，
+// 取不到给 0，照样翻 —— 缓存按 (tmdb_id, character) 认，0 行不影响演员行命中。
+func nfoRoleNeeds(src string) []vicetkRoleNeed {
+	_, prefix := vicetkPeopleRoleCfg()
+	return nfoRoleNeedsWithPrefix(src, prefix)
+}
+
+func nfoRoleNeedsWithPrefix(src, prefix string) []vicetkRoleNeed {
+	seen := map[string]bool{}
+	out := make([]vicetkRoleNeed, 0, 16)
+	for _, block := range reNFOActor.FindAllString(src, -1) {
+		if ty := reNFOActorType.FindStringSubmatch(block); ty != nil && strings.TrimSpace(ty[1]) != "" && strings.TrimSpace(ty[1]) != "Actor" && strings.TrimSpace(ty[1]) != "GuestStar" {
+			continue
+		}
+		rm := reNFOActorRole.FindStringSubmatch(block)
+		if rm == nil {
+			continue
+		}
+		role := vicetkRoleContent(html.UnescapeString(rm[1]), prefix)
+		if role == "" || vicetkRoleIsChinese(role) || seen[role] {
+			continue
+		}
+		seen[role] = true
+		id := 0
+		if m := reNFOActorID.FindStringSubmatch(block); m != nil {
+			id, _ = strconv.Atoi(m[1])
+		}
+		out = append(out, vicetkRoleNeed{TmdbID: id, Character: role})
+	}
+	return out
+}
+
+// seedTMDBNFO 按 TMDB 基础表恢复演员，已有块原样保留，再由并集流程执行数量与豆瓣排序。
+func seedTMDBNFO(src string, credits *titleCredits) string {
+	if credits == nil || len(credits.cast) == 0 {
+		return src
+	}
+	var people []any
+	for _, block := range reNFOActor.FindAllString(src, -1) {
+		typ := "Actor"
+		if m := reNFOActorType.FindStringSubmatch(block); m != nil && strings.TrimSpace(m[1]) != "" {
+			typ = strings.TrimSpace(m[1])
+		}
+		m := reNFOActorName.FindStringSubmatch(block)
+		if (typ != "Actor" && typ != "GuestStar") || m == nil || strings.TrimSpace(m[1]) == "" {
+			continue
+		}
+		p := map[string]any{"Name": html.UnescapeString(m[1]), "Type": typ, "block": block}
+		if id := reNFOActorID.FindStringSubmatch(block); id != nil {
+			p["ProviderIds"] = map[string]any{"Tmdb": id[1]}
+		}
+		people = append(people, p)
+	}
+	selected := seedTMDBPeople(people, credits)
+	var actors strings.Builder
+	for _, value := range selected {
+		p := value.(map[string]any)
+		if block, ok := p["block"].(string); ok {
+			actors.WriteString(block)
+			continue
+		}
+		name, _ := p["Name"].(string)
+		role, _ := p["Role"].(string)
+		id := ""
+		if ids, ok := p["ProviderIds"].(map[string]any); ok {
+			id, _ = ids["Tmdb"].(string)
+		}
+		actors.WriteString("<actor><name>" + xmlText(name) + "</name><role>" + xmlText(role) + "</role><type>Actor</type>")
+		if id != "" {
+			actors.WriteString("<tmdbid>" + xmlText(id) + "</tmdbid>")
+		}
+		actors.WriteString("</actor>")
+	}
+	first := true
+	out := reNFOActor.ReplaceAllStringFunc(src, func(block string) string {
+		typ := reNFOActorType.FindStringSubmatch(block)
+		name := reNFOActorName.FindStringSubmatch(block)
+		if (typ != nil && strings.TrimSpace(typ[1]) != "" && typ[1] != "Actor" && typ[1] != "GuestStar") || name == nil || strings.TrimSpace(name[1]) == "" {
+			return block
+		}
+		if first {
+			first = false
+			return actors.String()
+		}
+		return ""
+	})
+	if !first {
+		return out
+	}
+	for _, tag := range []string{"</movie>", "</tvshow>"} {
+		if strings.Contains(src, tag) {
+			return strings.Replace(src, tag, actors.String()+tag, 1)
+		}
+	}
+	return src
+}
+
+// unionDoubanNFO 保留现有演员块的扩展字段，只给剩余名额补入豆瓣演员。
+func unionDoubanNFO(src string, cels []vicetkDoubanCelebrity, limit int, roles bool) string {
+	if len(cels) == 0 {
+		return src
+	}
+	blocks := reNFOActor.FindAllString(src, -1)
+	var cast []tmdbCastMember
+	protected := map[string]int{}
+	for i, block := range blocks {
+		typ := "Actor"
+		if m := reNFOActorType.FindStringSubmatch(block); m != nil && strings.TrimSpace(m[1]) != "" {
+			typ = strings.TrimSpace(m[1])
+		}
+		m := reNFOActorName.FindStringSubmatch(block)
+		if (typ != "Actor" && typ != "GuestStar") || m == nil || strings.TrimSpace(html.UnescapeString(m[1])) == "" {
+			protected[block]++
+			continue
+		}
+		cast = append(cast, tmdbCastMember{ID: i + 1, Name: html.UnescapeString(m[1])})
+	}
+	selected, _ := mergeCastSources(cast, cels, limit)
+	var out strings.Builder
+	for _, p := range selected {
+		if p.ID > 0 {
+			out.WriteString(blocks[p.ID-1])
+			continue
+		}
+		c, ok := vicetkMatchDouban(cels, p.Name)
+		if !ok {
+			continue
+		}
+		role := ""
+		if roles {
+			role = vicetkCleanDoubanRole(c.Character)
+		}
+		out.WriteString("<actor><name>" + xmlText(c.Name) + "</name><role>" + xmlText(role) + "</role><type>Actor</type><thumb>" + xmlText(doubanAvatar(c)) + "</thumb></actor>")
+	}
+	if len(blocks) > 0 {
+		first := true
+		result := reNFOActor.ReplaceAllStringFunc(src, func(block string) string {
+			if protected[block] > 0 {
+				protected[block]--
+				return block
+			}
+			if first {
+				first = false
+				return out.String()
+			}
+			return ""
+		})
+		if !first {
+			return result
+		}
+		src = result
+
+	}
+	for _, tag := range []string{"</movie>", "</tvshow>"} {
+		if strings.Contains(src, tag) {
+			return strings.Replace(src, tag, out.String()+tag, 1)
+		}
+	}
+	return src
+}
+
+func mergeDoubanNFO(src string, cels []vicetkDoubanCelebrity, cfg personFillCfg) string {
+	src = unionDoubanNFO(src, cels, cfg.MaxCast, cfg.RoleTranslate)
+	return reNFOActor.ReplaceAllStringFunc(src, func(block string) string {
+		if ty := reNFOActorType.FindStringSubmatch(block); ty != nil && strings.TrimSpace(ty[1]) != "" && strings.TrimSpace(ty[1]) != "Actor" && strings.TrimSpace(ty[1]) != "GuestStar" {
+			return block
+		}
+		m := reNFOActorName.FindStringSubmatch(block)
+		if m == nil {
+			return block
+		}
+		c, ok := vicetkMatchDouban(cels, html.UnescapeString(m[1]))
+		if !ok {
+			return block
+		}
+		if cfg.ZhName && doubanActorNameUsable(c) {
+			block = reNFOActorName.ReplaceAllStringFunc(block, func(string) string { return "<name>" + xmlText(c.Name) + "</name>" })
+		}
+		if role := vicetkCleanDoubanRole(c.Character); cfg.RoleTranslate && vicetkRoleIsChinese(role) {
+			if reNFOActorRole.MatchString(block) {
+				block = reNFOActorRole.ReplaceAllStringFunc(block, func(string) string { return "<role>" + xmlText(role) + "</role>" })
+			} else {
+				block = strings.Replace(block, "</actor>", "<role>"+xmlText(role)+"</role></actor>", 1)
+			}
+		}
+		return block
+	})
 }
 
 // syncTitleNFO 把这一部片目的本地 NFO 与 Emby 对齐（见文件头）
 func (r *personRunner) syncTitleNFO(t embyTitleItem) {
+	if r.translationVerified(t) {
+		return
+	}
+	r.syncTitleNFOOnce(t)
+	if r.auditTranslation(t) && !jobStopRequested() {
+		r.syncTitleNFOOnce(t)
+		r.auditTranslation(t)
+	}
+	r.settleSyncAudit(t)
+}
+
+func (r *personRunner) syncTitleNFOOnce(t embyTitleItem) {
+	// Emby 角色补全独立于本地 NFO：挂载媒体、无 NFO 或网盘镜像也可使用豆瓣资料。
+	if r.cfg.ZhName || r.cfg.RoleTranslate || len(r.doubanOf(t)) > 0 {
+		roles := map[string]string{}
+		for _, p := range t.People {
+			if c, ok := vicetkMatchDouban(r.doubanOf(t), p.Name); ok {
+				if role := vicetkCleanDoubanRole(c.Character); r.cfg.RoleTranslate && vicetkRoleIsChinese(role) {
+					name := p.Name
+					if r.cfg.ZhName && hasHan(c.Name) {
+						name = c.Name
+					}
+					roles[name] = role
+				}
+			}
+		}
+		r.syncEmbyPeople(t, roles)
+	}
 	if !r.nfoSync {
 		return
 	}
@@ -250,7 +508,26 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 		vlog("[演职人员] ○ 《%s》的 NFO 是网盘镜像，不改写", t.Name)
 		return
 	}
-	text, actors := rewriteNFOPeople(string(raw), r.nfoNamerFor(t))
+	// 先用已确认作品的豆瓣演职员资料，再将剩余外文角色批量交给 AI。
+	source := seedTMDBNFO(string(raw), r.creditsOf(t))
+	source = mergeDoubanNFO(source, r.doubanOf(t), r.cfg)
+	// VICETK：角色名中文化（roletranslate.go 管线：缓存 → AI → 落缓存）
+	prefix := r.cfg.RolePrefix
+	var roleZh roleZhLookup
+	if r.cfg.RoleTranslate {
+		zh, _ := vicetkZhRolesForStats("《"+t.Name+"》", nfoRoleNeedsWithPrefix(source, prefix))
+		roleZh = func(_ int, character string) string {
+			character = vicetkRoleContent(character, prefix)
+			if vicetkRoleIsChinese(character) {
+				return vicetkWithRolePrefix(character, prefix)
+			}
+			if z := zh[character]; z != "" {
+				return vicetkWithRolePrefix(z, prefix)
+			}
+			return ""
+		}
+	}
+	text, actors := rewriteNFOPeopleRole(source, r.nfoNamerFor(t), roleZh)
 	if text != string(raw) {
 		st0, had := stampOfPath(nfo)
 		uploaded := had && model.DB != nil && uploadStampDone(model.DB, nfo, st0)
@@ -264,11 +541,292 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 			}
 		}
 		r.nfoStat.NFOs++
+		// Emby 的文件监控会扫到 NFO 变化并重新识别这个条目，然后推一条 library.new ——
+		// 片子早在库里的，那是回声不是入库（见 markEmbyMetaRewrite）。
+		// 记目录：Emby 报的可能是影片目录，也可能是里面的 .strm
+		if dir != "" {
+			markEmbyMetaRewrite(dir)
+		} else {
+			markEmbyMetaRewrite(nfo)
+		}
 		vlog("[演职人员] ✓ 《%s》NFO 演职人员名已换成中文", t.Name)
 	}
 	if r.cfg.Image {
 		r.saveActorImages(t, dir, actors)
 	}
+	// VICETK（2026-12-05）：NFO 的中文演员名/角色名同步写进 Emby 影片条目的
+	// People（POST /Items/{影片id} 整 DTO）——刷新（ReplaceAll/Full）只会让 TMDB
+	// 英文 Role 回盖，NFO 读取器也合并不进内嵌 People；DTO 直写是唯一可靠路径
+	// actors 只带名字；角色名从改写后的 NFO 文本直接解析（name→role）。
+	// 无条件幂等触发：存量片目（NFO 早已中文、本轮无改写）的 Emby People
+	// 英文 Role 也靠这里补齐（changed==0 不写，不产生请求）
+	r.syncEmbyPeople(t, nfoRolePairs(text))
+}
+
+// nfoRolePairs 解析 NFO 文本里的 <actor> 段 → {name: role}（中文名与角色都已是改写后的）
+func nfoRolePairs(src string) map[string]string {
+	out := map[string]string{}
+	for _, block := range reNFOActor.FindAllString(src, -1) {
+		if ty := reNFOActorType.FindStringSubmatch(block); ty != nil && strings.TrimSpace(ty[1]) != "" && strings.TrimSpace(ty[1]) != "Actor" && strings.TrimSpace(ty[1]) != "GuestStar" {
+			continue
+		}
+		nm := reNFOActorName.FindStringSubmatch(block)
+		rm := reNFOActorRole.FindStringSubmatch(block)
+		if nm == nil || rm == nil {
+			continue
+		}
+		name := strings.TrimSpace(html.UnescapeString(nm[1]))
+		role := strings.TrimSpace(html.UnescapeString(rm[1]))
+		if name != "" && role != "" {
+			out[name] = role
+		}
+	}
+	return out
+}
+
+// mergeEmbyCast 保留已有人物 DTO 和主创字段，新增人物由 Emby 按姓名建引用。
+func mergeEmbyCast(people []any, cels []vicetkDoubanCelebrity, cfg personFillCfg) []any {
+	if len(cels) == 0 {
+		return people
+	}
+	var cast []tmdbCastMember
+	var crew []any
+	for i, pi := range people {
+		p, ok := pi.(map[string]any)
+		if !ok || (p["Type"] != "Actor" && p["Type"] != "GuestStar") {
+			crew = append(crew, pi)
+			continue
+		}
+		name, _ := p["Name"].(string)
+		cast = append(cast, tmdbCastMember{ID: i + 1, Name: name})
+	}
+	selected, _ := mergeCastSources(cast, cels, cfg.MaxCast)
+	var out []any
+	for _, c := range selected {
+		if c.ID > 0 {
+			out = append(out, people[c.ID-1])
+			continue
+		}
+		p := map[string]any{"Name": c.Name, "Type": "Actor"}
+		if cfg.RoleTranslate && c.Character != "" {
+			p["Role"] = c.Character
+		}
+		out = append(out, p)
+	}
+	return append(out, crew...)
+}
+
+// seedTMDBPeople 恢复完整 TMDB 基础表；唯一匹配沿用已有 DTO，保留 ID、头像及自定义字段。
+func seedTMDBPeople(people []any, credits *titleCredits) []any {
+	if credits == nil || len(credits.cast) == 0 {
+		return people
+	}
+	used := map[int]bool{}
+	ids := make([]int, 0, len(credits.cast))
+	for _, c := range credits.cast {
+		ids = append(ids, c.ID)
+	}
+	zhNames := cachedZhNames(ids)
+	var out []any
+	for _, c := range credits.cast {
+		if strings.TrimSpace(c.Name) == "" {
+			continue
+		}
+		match, count := -1, 0
+		for i, value := range people {
+			p, ok := value.(map[string]any)
+			if !ok || (p["Type"] != "Actor" && p["Type"] != "GuestStar") {
+				continue
+			}
+			name, _ := p["Name"].(string)
+			ids, _ := p["ProviderIds"].(map[string]any)
+			id, _ := ids["Tmdb"].(string)
+			if (c.ID > 0 && id == strconv.Itoa(c.ID)) || personNameKey(name) == personNameKey(c.Name) || (credits.zh[c.ID] != "" && personNameKey(name) == personNameKey(credits.zh[c.ID])) || (zhNames[c.ID] != "" && personNameKey(name) == personNameKey(zhNames[c.ID])) {
+				match, count = i, count+1
+			}
+		}
+		if count > 1 {
+			continue
+		}
+		if count == 1 {
+			if !used[match] {
+				out = append(out, people[match])
+				used[match] = true
+			}
+			continue
+		}
+		p := map[string]any{"Name": c.Name, "Type": "Actor", "Role": vicetkCleanDoubanRole(c.Character)}
+		if c.ID > 0 {
+			p["ProviderIds"] = map[string]any{"Tmdb": strconv.Itoa(c.ID)}
+		}
+		out = append(out, p)
+	}
+	for i, p := range people {
+		if !used[i] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// syncEmbyPeople 把 NFO 的中文角色名写进 Emby 影片条目的 People。
+// t.People 是扫描时带下来的引用列表（含 Role）——按名字对齐 NFO 角色后整条
+// DTO 写回（POST /Items/{影片id}）。幂等：无差异不写。失败仅记日志。
+func (r *personRunner) existingNFORoles(t embyTitleItem) map[string]string {
+	nfo, _ := r.titleNFOPath(t)
+	if nfo == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(nfo)
+	if err != nil {
+		return nil
+	}
+	return nfoRolePairs(string(raw))
+}
+
+func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]string) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("[演职人员] ✗ 《%s》Emby 角色同步异常: %v", t.Name, v)
+		}
+	}()
+	if t.ID == "" || (len(roleByName) == 0 && len(r.doubanOf(t)) == 0 && !r.cfg.RoleTranslate && !r.cfg.ZhName) {
+		return
+	}
+	cfg, ok := loadEmbyRefreshCfg()
+	if !ok {
+		return
+	}
+	base, key := cfg.ServerURL, cfg.APIKey
+	// 读影片完整 DTO（PUT 需要整条：少带字段会被清空）。
+	// /Items?Ids= 形态（与 embyGetPerson 同款：不触发用户视角的按需刷新）
+	var page struct {
+		Items []map[string]any `json:"Items"`
+	}
+	q := url.Values{"Ids": {t.ID}, "Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating"}, "EnableUserData": {"false"}}
+	if err := embyGetJSONAny(base, key, "/Items", q, &page); err != nil || len(page.Items) == 0 {
+		vlog("[演职人员] ○ 《%s》读影片 DTO 失败，跳过角色同步: %v", t.Name, err)
+		return
+	}
+	item := page.Items[0]
+	people, _ := item["People"].([]any)
+	before, _ := json.Marshal(people)
+	people = seedTMDBPeople(people, r.creditsOf(t))
+	people = mergeEmbyCast(people, r.doubanOf(t), r.cfg)
+	item["People"] = people
+	changed := 0
+	namer := r.nfoNamerFor(t)
+	var roleNeeds []vicetkRoleNeed
+	if r.cfg.RoleTranslate {
+		for _, pi := range people {
+			p, _ := pi.(map[string]any)
+			if p == nil || (p["Type"] != "Actor" && p["Type"] != "GuestStar") {
+				continue
+			}
+			name, _ := p["Name"].(string)
+			id := embyPeopleTmdbID(p)
+			translated := roleByName[name]
+			if r.cfg.ZhName {
+				if zh := namer(id, name, "Actor"); zh != "" && roleByName[zh] != "" {
+					translated = roleByName[zh]
+				}
+			}
+			role, _ := p["Role"].(string)
+			if translated != "" {
+				role = translated
+			}
+			role = vicetkRoleContent(role, r.cfg.RolePrefix)
+			if role != "" && !vicetkRoleIsChinese(role) {
+				roleNeeds = append(roleNeeds, vicetkRoleNeed{TmdbID: id, Character: role})
+			}
+		}
+	}
+	zhRoles := vicetkZhRolesFor(roleNeeds)
+	for _, pi := range people {
+		p, _ := pi.(map[string]any)
+		if p == nil || (p["Type"] != "Actor" && p["Type"] != "GuestStar") {
+			continue
+		}
+		name, _ := p["Name"].(string)
+		originalName := name
+		if r.cfg.ZhName {
+			if zh := namer(embyPeopleTmdbID(p), name, "Actor"); zh != "" {
+				name = zh
+				p["Name"] = name
+			}
+		}
+		if r.cfg.RoleTranslate {
+			role, _ := p["Role"].(string)
+			originalRole := role
+			translated := roleByName[name]
+			if translated == "" {
+				translated = roleByName[originalName]
+			}
+			if translated != "" {
+				role = translated
+			}
+			content := vicetkRoleContent(role, r.cfg.RolePrefix)
+			if zh := zhRoles[content]; zh != "" {
+				role = zh
+				content = zh
+			}
+			if vicetkRoleIsChinese(content) {
+				p["Role"] = vicetkWithRolePrefix(role, r.cfg.RolePrefix)
+				if p["Role"] != originalRole {
+					changed++
+				}
+			}
+		}
+	}
+	after, _ := json.Marshal(people)
+	if changed == 0 && bytes.Equal(before, after) {
+		return
+	}
+	body, err := json.Marshal(item)
+	if err != nil {
+		return
+	}
+	resp, err := embyRequest(http.MethodPost, base, key, "/Items/"+url.PathEscape(t.ID), nil, body)
+	if err != nil {
+		log.Printf("[演职人员] ✗ 《%s》Emby 角色同步失败: %v", t.Name, err)
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode >= 400 {
+		log.Printf("[演职人员] ✗ 《%s》Emby 角色同步返回 %d", t.Name, resp.StatusCode)
+		return
+	}
+	log.Printf("[演职人员] ✓ 《%s》演员表已同步 Emby（角色更新 %d 个）", t.Name, changed)
+	// 条目元数据刚被改写：Emby 会重新识别并回推 library.new，标记成本站回声
+	// （路径从写回的 DTO 里取，Emby 路径 → 本地路径再入库，窗口内命中即不推通知）
+	if p, _ := item["Path"].(string); p != "" {
+		markEmbyMetaRewrite(embyPathToLocal(cfg.PathMapping, p))
+	}
+}
+
+func embyPeopleTmdbID(p map[string]any) int {
+	ids, _ := p["ProviderIds"].(map[string]any)
+	for key, value := range ids {
+		if strings.EqualFold(key, "tmdb") {
+			id, _ := strconv.Atoi(fmt.Sprint(value))
+			return id
+		}
+	}
+	return 0
+}
+
+// embyGetJSONAny 通用 GET（map 形态）
+func embyGetJSONAny(base, key, path string, q url.Values, out any) error {
+	resp, err := embyRequest(http.MethodGet, base, key, path, q, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 // saveActorImages 演员头像存进 .actors（只看前 MaxCast 位，与补全同一个范围）
@@ -310,11 +868,17 @@ func (r *personRunner) saveActorImages(t embyTitleItem, dir string, actors []nfo
 					prof = m.ProfilePath
 				}
 			}
-			if prof == "" {
-				continue // Emby 与 TMDB 都没有头像
+			if prof != "" {
+				r.nfoImgLeft--
+				data, _ = personTMDBImage("h632", prof)
 			}
-			r.nfoImgLeft--
-			if data, _ = fetchTMDBImage("h632", prof); data == nil {
+			if data == nil {
+				if c, matched := vicetkMatchDouban(r.doubanOf(t), a.Name, a.Orig); matched && doubanAvatar(c) != "" {
+					r.nfoImgLeft--
+					data, _ = fetchDoubanAvatar(doubanAvatar(c))
+				}
+			}
+			if data == nil {
 				continue
 			}
 		}

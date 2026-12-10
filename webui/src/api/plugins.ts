@@ -126,14 +126,47 @@ export interface CoverGenConfig {
   blur: number
   color_ratio: number
   use_primary: boolean
+  /** VICETK（ETK 并入）：显示媒体数量角标 */
+  show_item_count?: boolean
+  /** 角标样式：badge 徽章 / ribbon 缎带 */
+  badge_style?: string
+  /** 数字大小 0.08–0.20 */
+  badge_size_ratio?: number
+  /** 勾选忽略的媒体库（ETK exclude_libraries） */
+  exclude_libraries?: string[]
+  /** 分类名称（标题）上传字体文件名，空 = 默认内嵌字体 */
+  title_font?: string
+  /** 角标数字上传字体文件名，空 = 默认 WDCH */
+  badge_font?: string
 }
 
+export const coverGenLibraries = () => http.get<{ libraries: string[] }>('/covergen/libraries')
 export const coverGenConfig = () => http.get<{ data?: Partial<CoverGenConfig> }>('/covergen/config')
 export const saveCoverGen = (body: CoverGenConfig) => http.post('/covergen/config', body)
 export const runCoverGen = () => http.post<{ message?: string; warnings?: string[] }>('/covergen/run', undefined, { timeoutMs: 30 * 60_000 })
 export const coverGenList = () =>
   http.get<{ data?: { name: string; time?: string }[] }>('/covergen/list')
 export const cleanCoverGen = () => http.post<{ message?: string }>('/covergen/clean')
+export const uploadCoverFont = (file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return http.upload<{ name: string }>('/covergen/font', form)
+}
+export const coverGenFonts = () => http.get<{ fonts: string[] }>('/covergen/fonts')
+
+/** 同步媒体库一条龙（VICETK vicetkpipeline.go）：整理→strm→刮削→翻译→复查→Emby→媒体库海报→海报墙 */
+export interface PipelineConfig {
+  enabled?: boolean
+  cron?: string
+}
+export const pipelineConfig = () => http.get<{ data?: Partial<PipelineConfig> }>('/pipeline/config')
+export const savePipelineConfig = (body: PipelineConfig) => http.post('/pipeline/config', body)
+export const runPipeline = () => http.post('/pipeline/run', undefined, { timeoutMs: 60 * 60_000 })
+
+/** 同步媒体数据（VICETK vicetkembymeta.go）：Emby 已入库影片/剧集文本元数据拉回库内（图片/媒体文件不下载） */
+export const runEmbyMetaSync = () => http.post('/embymeta/run', undefined, { timeoutMs: 30 * 60_000 })
+export const embyMetaStatus = () =>
+  http.get<{ total: number; movies: number; tvs: number; no_tmdb: number; last_sync: string }>('/embymeta/status')
 
 /** 预览：live=false 返回五种样式的示意图；live=true 用某个库的真实海报按当前（未保存）配置出一张 */
 export interface CoverGenSample {
@@ -166,6 +199,14 @@ export interface PersonFillConfig {
   nfo_sync: boolean
   /** 全库扫描开头合并重复人物（同一个 TMDB 人物在 Emby 里有多个条目） */
   merge_dups: boolean
+  /** VICETK：角色名 AI 翻译开关（写 NFO 时把演员 Role 翻成中文） */
+  role_translate?: boolean
+  /** VICETK：角色名前缀（如「饰」，空 = 不加；动画/纪录自动用「配」） */
+  role_prefix?: string
+  /** VICETK：中文名 AI 翻译（TMDB 中文名为空时用大模型翻演员名） */
+  zh_name_ai?: boolean
+  /** VICETK：中文简介 AI 翻译（TMDB 中文简介为空时用大模型翻英文简介） */
+  zh_bio_ai?: boolean
 }
 export interface PersonFillInfo {
   config: PersonFillConfig

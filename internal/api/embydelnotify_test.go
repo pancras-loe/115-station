@@ -7,6 +7,33 @@ import (
 	"time"
 )
 
+func TestDeleteDifferentChannelIdsMergeByPath(t *testing.T) {
+	got, wait := captureEmbyDel(t)
+	p := "/media/film/a.strm"
+	run := func() deepDelOutcome { return deepDelOutcome{} }
+	trackEmbyDelete(embyDeleteNoticeKey(p, "8913"), "删除", "film", run)
+	trackEmbyDelete(embyDeleteNoticeKey(p, "000000000000000000000000000022d1"), "删除", "film", run)
+	wait()
+	if len(got()) != 1 {
+		t.Fatalf("same file must send once: %v", got())
+	}
+	if embyDeleteNoticeKey(p, "1") == embyDeleteNoticeKey("/media/film/b.strm", "1") {
+		t.Fatal("different versions must stay independent")
+	}
+}
+
+func TestDeleteLogRelativePath(t *testing.T) {
+	tail := "电影/恐怖-惊悚/空军一号(1997){tmdb=9772}/空军一号.strm"
+	for _, p := range []string{"/mnt/share1/ESrtm/" + tail, "C:\\media\\" + strings.ReplaceAll(tail, "/", "\\")} {
+		if got := deleteLogRelativePath(p); got != tail {
+			t.Fatalf("got %q want %q", got, tail)
+		}
+	}
+	if got := deleteLogRelativePath("/private/unknown/a.strm"); got != "a.strm" {
+		t.Fatal(got)
+	}
+}
+
 type sentMsg struct{ title, content string }
 
 // 换掉发送与等待，返回收到的消息与「等全部发完」

@@ -76,6 +76,13 @@ func (h *Handler) processDeepDelEvent(payload map[string]interface{}, deep bool,
 	defer taskMu.Unlock()
 	cfg := h.loadDeepDelCfg()
 	if !cfg.Enabled {
+		// 静默丢弃的真实事故（2026-11-30 滚蛋吧！肿瘤君）：事件进来时开关还没开，
+		// goroutine 等到锁、读到 disabled、一声不吭 return——用户几分钟后打开开关，
+		// 后来的删除正常联动，这一条永远没人管，海报墙从此挂着一张 miss 卡。
+		// 等锁最长等了几分钟，配置完全可能中途变过；丢弃必须留痕
+		log.Printf("[深度删除] ○ 开关没开，事件不联动（%s %s）。刚打开开关的话，"+
+
+			"这条删除已经错过了：到海报墙手动刮削/删除该片，或对它的目录点「同步 STRM」重建", kind, rels)
 		return
 	}
 	if err := h.checkDeepDelScope(kind, rels); err != nil {
@@ -171,7 +178,7 @@ func (h *Handler) processDeepDelEvent(payload map[string]interface{}, deep bool,
 	}
 	videos, assets := countKinds(rows)
 	log.Printf("[深度删除] ○ 处理本次 Emby 事件：视频 %d / 附属 %d", videos, assets)
-	res, err := execute(rows, "emby_webhook")
+	res, err := execute(rows, reasonEmbyWebhook)
 	out.Res = res
 	if err != nil {
 		log.Printf("[深度删除] ✗ 事件删除失败: %v", err)
@@ -184,7 +191,7 @@ func (h *Handler) processDeepDelEvent(payload map[string]interface{}, deep bool,
 // 单推一条的话一次删除要收三条消息
 func (h *Handler) rejectDeepDelEvent(why string) string {
 	log.Printf("[深度删除] ✗ 事件删除已拦下: %s", why)
-	h.noteDeepDelete("emby_webhook", deepDelResult{}, nil, nil, "rejected", why)
+	h.noteDeepDelete(reasonEmbyWebhook, deepDelResult{}, nil, nil, "rejected", why)
 	return why
 }
 

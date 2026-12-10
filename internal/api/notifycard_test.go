@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"115-station/internal/model"
 )
 
 // resetMediaNotifQueue 清空入库卡片队列（定时器留着会在测试结束后乱发）
@@ -220,5 +222,90 @@ func TestEmbyRenameEchoMark(t *testing.T) {
 	}
 	if !embyRenameEcho(strm) {
 		t.Fatal("改名的那条路径本身仍是回声")
+	}
+}
+
+// 同一部电影的两条 Emby 事件一次带年份、一次不带（NFO 还没解析完）不能各发一张卡。
+// 2026-12-05 现场：星河战队：入侵 连推两张，一张「（2012）」一张没年份
+func TestQueueMediaNotifMergesMovieWithoutYear(t *testing.T) {
+	resetMediaNotifQueue(t)
+
+	QueueMediaNotif(mediaNotifEntry{Title: "星河战队：入侵", Year: "2012", Kind: "电影", Source: "emby"})
+	QueueMediaNotif(mediaNotifEntry{Title: "星河战队：入侵", Kind: "电影", Source: "emby",
+		Overview: "虫族来袭"})
+
+	items := mediaNotifSnapshot()
+	if len(items) != 1 {
+		t.Fatalf("同一部片应当合成一张卡片，实际 %d 张", len(items))
+	}
+	if items[0].Year != "2012" {
+		t.Fatalf("缺年份那条应把年份补齐，实得 %q", items[0].Year)
+	}
+	if items[0].Overview != "虫族来袭" {
+		t.Fatalf("后到那条的字段应并进去: %+v", items[0])
+	}
+}
+
+// 同名不同年是翻拍片，各发一张，不能被「缺年份」规则合并掉
+func TestQueueMediaNotifKeepsRemakeSeparate(t *testing.T) {
+	resetMediaNotifQueue(t)
+
+	QueueMediaNotif(mediaNotifEntry{Title: "美国队长", Year: "2011", Kind: "电影"})
+	QueueMediaNotif(mediaNotifEntry{Title: "美国队长", Year: "2021", Kind: "电影"})
+
+	if got := len(mediaNotifSnapshot()); got != 2 {
+		t.Fatalf("同名不同年应各成一张，实得 %d 张", got)
+	}
+}
+
+// 卡片已经发出去之后，迟到的「缺年份」事件不能再推一张
+func TestQueueMediaNotifSuppressesLateYearlessEcho(t *testing.T) {
+	resetMediaNotifQueue(t)
+	mediaNotif.mu.Lock()
+	mediaNotif.sent = map[string]time.Time{
+		"mv:星河战队：入侵|2012": time.Now(),
+		"mv:星河战队：入侵":      time.Now(),
+	}
+	mediaNotif.mu.Unlock()
+
+	QueueMediaNotif(mediaNotifEntry{Title: "星河战队：入侵", Kind: "电影", Source: "emby"})
+	if got := len(mediaNotifSnapshot()); got != 0 {
+		t.Fatalf("迟到的缺年份事件又推了一张卡: %d", got)
+	}
+	// 带年份的新事件仍要能通知（例如删掉重下）
+	QueueMediaNotif(mediaNotifEntry{Title: "星河战队：入侵", Year: "2012", Kind: "电影", Source: "emby"})
+	if got := len(mediaNotifSnapshot()); got != 0 {
+		t.Fatalf("同一部片刚发过，短期窗口内仍应拦住: %d", got)
+	}
+}
+
+// Emby 会给分类目录（Folder）也推 library.new —— 那不是一部片，不能推入库卡片。
+// 2026-12-05 现场：中文电视剧/大陆TV 这个分类目录被当成一部叫「大陆TV」的电影，
+// 和真入库的两季挤进同一批「本轮入库 3 部」里
+func TestQueueEmbyAddedNotifSkipsContainerFolder(t *testing.T) {
+	newTestDB(t, "emby_notify_folder.db")
+	resetMediaNotifQueue(t)
+	h := &Handler{DB: model.DB}
+
+	h.queueEmbyAddedNotif(map[string]interface{}{
+		"Event": "library.new",
+		"Item": map[string]interface{}{
+			"Name": "大陆TV", "Type": "Folder", "Id": "5487",
+			"ProductionYear": float64(2023),
+		},
+	})
+	if got := mediaNotifSnapshot(); len(got) != 0 {
+		t.Fatalf("分类目录被当成入库片目推了 %d 张卡: %+v", len(got), got)
+	}
+
+	// 对照：真剧集条目照旧入队（不因为加了容器过滤而把正常入库吞掉）
+	h.queueEmbyAddedNotif(map[string]interface{}{
+		"Event": "library.new",
+		"Item": map[string]interface{}{
+			"Name": "异人之下", "Type": "Series", "Id": "5738",
+		},
+	})
+	if got := mediaNotifSnapshot(); len(got) != 1 {
+		t.Fatalf("真剧集条目应入队 1 张，实得 %d", len(got))
 	}
 }

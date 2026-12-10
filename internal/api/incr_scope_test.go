@@ -90,6 +90,25 @@ func TestIncrFileEventWalksOneLevelOnly(t *testing.T) {
 }
 
 // 目录级事件（新建目录/整目录转存）内容全在子树里，必须深遍历
+func TestIncrNewStructuralFolderDoesNotBlockTaggedMovie(t *testing.T) {
+	h, d, p := newIncrTestEnv(t, "incr_custom_new.db")
+	d.rel["newcat"] = "自定义目录"
+	d.rel["newmovie"] = "自定义目录/影片{tmdb=20585}"
+	d.pages = [][]lifeEvent{{
+		{ID: "cat-event", Type: evNewFolder, FileID: "newcat", Cid: "lib", FileName: "自定义目录", FileCat: "0", Time: "100"},
+		{ID: "movie-event", Type: evCopyFolder, FileID: "newmovie", Cid: "newcat", FileName: "影片{tmdb=20585}", FileCat: "0", Time: "101"},
+	}}
+	// 空目录不是本测试目标，模拟有影片的定向列表。
+	d.walkFiles["newmovie"] = []remoteFile{{Name: "film.mkv", Path: "媒体库/自定义目录/影片{tmdb=20585}", Fid: "f1", PickCode: "pc1"}}
+	sum, err := h.executeIncrementalSyncWith(d, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.walked) != 1 || d.walked[0].cid != "newmovie" || !sum.Consumed {
+		t.Fatalf("walked=%+v summary=%+v", d.walked, sum)
+	}
+}
+
 func TestIncrNewFolderWalksDeep(t *testing.T) {
 	h, d, p := newIncrTestEnv(t, "incrscope_deep.db")
 

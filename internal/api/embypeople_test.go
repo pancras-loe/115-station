@@ -17,6 +17,66 @@ import (
 	"115-station/internal/model"
 )
 
+func TestDoubanCandidatesRespectFailedBackoff(t *testing.T) {
+	c := vicetkDoubanCelebrity{Name: "高海诚", LatinName: "Hai Cheng Gao", Character: "饰 齐宣王"}
+	c.Avatar.Large = "https://img.doubanio.com/person.webp"
+	for _, failed := range []bool{false, true} {
+		r := &personRunner{cfg: personFillCfg{Image: true, Types: []string{"actor"}}, skip: map[string]bool{"5643": true}, failed: map[string]bool{"5643": failed}, douban: map[string][]vicetkDoubanCelebrity{"8721": {c}}}
+		got := r.candidates(embyTitleItem{ID: "8721", People: []embyPersonRef{{ID: "5643", Name: "高海诚", Type: "Actor"}}})
+		if (len(got) == 0) != failed {
+			t.Fatalf("failed=%v candidates=%v", failed, got)
+		}
+	}
+}
+
+func TestDoubanNFOPriorityAndAIRemainder(t *testing.T) {
+	c := vicetkDoubanCelebrity{Name: "高海诚", LatinName: "Hai Cheng Gao", Character: "饰演 齐宣王"}
+	src := "<tvshow><actor><name>Hai Cheng Gao</name><role>错误译名</role></actor><actor><name>未知</name><role>Guard</role></actor></tvshow>"
+	out := mergeDoubanNFO(src, []vicetkDoubanCelebrity{c}, personFillCfg{ZhName: true, RoleTranslate: true})
+	if !strings.Contains(out, "<name>高海诚</name><role>齐宣王</role>") {
+		t.Fatal(out)
+	}
+	needs := nfoRoleNeeds(out)
+	if len(needs) != 1 || needs[0].Character != "Guard" {
+		t.Fatalf("AI remainder: %+v", needs)
+	}
+	if _, ok := vicetkMatchDouban([]vicetkDoubanCelebrity{c, c}, "Hai Cheng Gao"); ok {
+		t.Fatal("ambiguous match accepted")
+	}
+	for _, s := range []string{"演员", "导演", "编剧"} {
+		if vicetkCleanDoubanRole(s) != "" {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestPersonCandidatesRestoreCachedImageDuringBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		image, ready, done bool
+		want               int
+	}{
+		{"缺简介暂缓仍恢复缓存头像", true, true, false, 1},
+		{"源站没有头像仍暂缓", true, false, false, 0},
+		{"头像开关关闭", false, true, false, 0},
+		{"本轮已处理不重复", true, true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &personRunner{
+				cfg:  personFillCfg{Image: tc.image, Types: []string{"actor"}},
+				skip: map[string]bool{"3002": true}, done: map[string]bool{"3002": tc.done},
+				imageReady: map[string]bool{"3002": tc.ready},
+			}
+			got := r.candidates(embyTitleItem{Type: "Movie", People: []embyPersonRef{
+				{ID: "3002", Name: "李栋", Type: "Actor"},
+			}})
+			if len(got) != tc.want {
+				t.Fatalf("候选数 %d，预期 %d", len(got), tc.want)
+			}
+		})
+	}
+}
+
 // ---- 纯函数 ----
 
 func TestPickChineseName(t *testing.T) {

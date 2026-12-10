@@ -170,16 +170,24 @@ func checkEmbyLib(lib embyVirtualFolder) embyLibCheck {
 	}
 	if out.Known {
 		if len(out.MetaFetchers) == 0 {
-			out.EmbyIssues = append(out.EmbyIssues, "没有启用元数据下载器（TheMovieDb 等），Emby 不会去刮削")
+			out.EmbyIssues = append(out.EmbyIssues, "没有启用元数据下载器（TheMovieDb 等）：Emby 不再联网刮削，手动「重新识别」也取不到新信息，只能读本站 NFO")
 		}
 		if len(out.ImageFetchers) == 0 {
-			out.EmbyIssues = append(out.EmbyIssues, "没有启用图像获取器，Emby 不会下载海报")
+			out.EmbyIssues = append(out.EmbyIssues, "没有启用图像获取器：Emby 无法从 TMDB 取图——手动更换海报/背景/Logo 也没有来源")
 		}
-		if len(out.MetaFetchers) > 0 {
-			out.StationIssues = append(out.StationIssues, "启用了元数据下载器（"+strings.Join(out.MetaFetchers, "、")+"），Emby 会自己再刮一遍")
+		// VICETK（2026-11-30 认知修正 + P5 Link 2.0 delta）：下载器开着是 Emby 的
+		// 正常工作方式——它保留了手动改图、重新识别的能力。VICETK NFO + TheMovieDb
+		// 是本站刮削库的既定白名单（VICETK NFO 读本地 NFO，TheMovieDb 兜底），不算
+		// 「可能重复拉取」；只有额外开了别的下载器（TheTVDB / OMDb 等）才中性提示。
+		extra := []string{}
+		for _, f := range out.MetaFetchers {
+			if !strings.EqualFold(f, vicetkNfoSaverName) && !strings.EqualFold(f, "TheMovieDb") {
+				extra = append(extra, f)
+			}
 		}
-		if len(out.ImageFetchers) > 0 {
-			out.StationIssues = append(out.StationIssues, "启用了图像获取器（"+strings.Join(out.ImageFetchers, "、")+"），Emby 会自己再下一遍图")
+		if len(extra) > 0 {
+			out.StationIssues = append(out.StationIssues, "Emby 启用了额外元数据下载器（"+strings.Join(extra, "、")+
+				"）：与本站自动刮削可能重复拉取。开着可保留手动改图/重新识别能力，关掉则以本站 NFO 为准——按需取舍")
 		}
 	}
 	if !out.NfoReader {

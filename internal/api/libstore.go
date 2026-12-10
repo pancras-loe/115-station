@@ -122,14 +122,13 @@ func validateLibraries(libs []model.Library) error {
 			return fmt.Errorf("媒体库「%s」和「%s」选的是同一个 115 目录", l.Name, prev)
 		}
 		keys[k] = l.Name
-		if l.Local == "" {
-			return fmt.Errorf("媒体库「%s」没有本地目录", l.Name)
-		}
-		for _, seg := range strings.Split(l.Local, "/") {
-			if err := checkLibLocalName(seg); err != nil {
-				return fmt.Errorf("媒体库「%s」的本地目录：%v", l.Name, err)
+		if l.Local != "" {
+			for _, seg := range strings.Split(l.Local, "/") {
+				if err := checkLibLocalName(seg); err != nil {
+					return fmt.Errorf("媒体库「%s」的本地目录：%v", l.Name, err)
+				}
 			}
-		}
+		} // 空 = 跟随网盘目录名（VICETK，下面其余校验照常）
 		if l.Depth < 0 || l.Depth > libOptDepthMax {
 			return fmt.Errorf("媒体库「%s」的片目层级只能是 1–%d 层", l.Name, libOptDepthMax)
 		}
@@ -146,7 +145,11 @@ func validateLibraries(libs []model.Library) error {
 				continue
 			}
 			a, b := libs[i], libs[j]
-			if i < j && (libLocalContains(a.Local, b.Local) || libLocalContains(b.Local, a.Local)) {
+			// VICETK: 留空 = 运行时各自跟随网盘目录名（libDirName），网盘目录本身
+			// 不互相包含（上面 panPathContains 拦着），取出的本地名不会真重叠；
+			// 空 vs 空不是包含，空 vs 非空由非空那侧的名字决定——都不在这里比
+			if i < j && a.Local != "" && b.Local != "" &&
+				(libLocalContains(a.Local, b.Local) || libLocalContains(b.Local, a.Local)) {
 				return fmt.Errorf("媒体库「%s」（%s）和「%s」（%s）的本地目录互相包含：每个库要有自己单独的本地目录", a.Name, a.Local, b.Name, b.Local)
 			}
 			if a.Account != b.Account {

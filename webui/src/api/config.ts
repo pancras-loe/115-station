@@ -57,9 +57,19 @@ export const testTmdb = (body: TmdbConfig) => http.post<TestResult>('/config/tes
 export interface AiTestResult extends TestResult {
   endpoint?: string
   reply?: string
+  /** VICETK：翻译测试样本（人名 + 句子）与结果、标准译法 */
+  name?: string
+  name_want?: string
+  name_result?: string
+  sentence?: string
+  sentence_want?: string
+  sentence_result?: string
 }
 export const testAi = (body: { url: string; key: string; model: string }) =>
   http.post<AiTestResult>('/config/test-ai', body)
+/** VICETK：按服务商 + KEY 拉模型名列表（OpenAI /models 协议） */
+export const listAiModels = (body: { provider: string; key: string; url: string }) =>
+  http.post<{ models?: string[] }>('/config/ai/models', body)
 
 export const testProxy = (url: string) => http.post<TestResult>('/proxy/test', { url })
 

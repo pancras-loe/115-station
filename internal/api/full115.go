@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"115-station/internal/config"
@@ -164,6 +165,8 @@ type fullParams struct {
 	Libraries []fullLibraryRef
 	// AcctOnly 只同步附加账号的库（acctlibs.go 的定时补同步、新加库后的首次同步）：不碰主号的库，也不标主号的事件窗口
 	AcctOnly bool
+	// SkipEmby 这次不通知 Emby 刷新（媒体库页的「同步建库」：只按网盘目录建本地目录 + 写 STRM，Emby 里手动加库）
+	SkipEmby bool
 }
 
 // fullSummary 全量同步结果摘要
@@ -200,6 +203,8 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 		DataExt    []string        `json:"data_ext"`
 		Mode       string          `json:"mode"` // fast(界面默认) / normal
 		LibraryIDs json.RawMessage `json:"library_ids"`
+		// SkipEmby 不通知 Emby 刷新（媒体库页的「同步建库」用；cron 与全量同步页不带这个字段，行为不变）
+		SkipEmby bool `json:"skip_emby"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "全量同步参数错误"})
@@ -236,7 +241,7 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 		Source: "web", Priority: jobPriorityManual, Params: jobParams{Sync: &syncJobParams{
 			Cid: req.Cid, LocalPath: req.LocalPath,
 			VideoExt: req.VideoExt, ImageExt: req.ImageExt, DataExt: req.DataExt, Mode: req.Mode,
-			Libraries: libraries,
+			Libraries: libraries, SkipEmby: req.SkipEmby,
 		}}})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -261,6 +266,21 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 
 	// 读取 STRM 直链配置
 	domain, format, keepExt, skipExist := h.getStrmConfig()
+	// VICETK：强制重写 STRM（换了直连域名/格式后全量刷新）。开着时「内容一致」也照写
+	forceRewrite := false
+	var fullCfg struct {
+		ForceRewriteStrm bool `json:"force_rewrite_strm"`
+	}
+	if raw := h.getSettingValue("full"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &fullCfg)
+		forceRewrite = fullCfg.ForceRewriteStrm
+	}
+	// 强制重写：整个同步期间「内容一致也照写」（writeStrmNamed 查这个包级开关）
+	if forceRewrite {
+		forceRewriteStrm.Store(true)
+		defer forceRewriteStrm.Store(false)
+		log.Printf("[同步] ⚠ 已开启强制重写 STRM：所有条目照写（换了直连域名/格式后的全量刷新）")
+	}
 
 	// 过滤器：视频组生成 strm；附属组 = 图片后缀 ∪ 数据后缀 ∪ .nfo（始终包含）
 	filter := &syncFilter{
@@ -423,14 +443,18 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 
 	totalNew := st.StrmCreated + st.AssetsDownloaded
 	if totalNew > 0 {
-		// 全部库的后台任务仍按媒体库根刷新；手动选库时用实际落盘的库目录。
-		if h.fullRefreshEmbyEnabled() {
+		// 三个分支：手动建库（skip_emby）什么都不碰；开关开着才通知；开关关着只留一条日志说明为什么没通知
+		switch embyNotifyMode(p.SkipEmby, h.fullRefreshEmbyEnabled()) {
+		case embyNotifySkipManual:
+			log.Printf("[同步] ○ 手动建库：不通知 Emby 刷新（Emby 媒体库请在 Emby 后台手动添加）")
+		case embyNotifyOn:
+			// 全部库的后台任务仍按媒体库根刷新；手动选库时用实际落盘的库目录。
 			if scoped {
 				notifyEmbyPaths(refreshPaths, embyRefreshAdded)
 			} else {
 				h.notifyEmbyRefresh(p.LocalPath)
 			}
-		} else {
+		default:
 			log.Printf("[同步] ○ 未通知 Emby 刷新：「全量后刷新 Emby」开关没开（整库扫描很贵，默认关；" +
 				"需要就到 Strm 管理 → 全量同步 打开）")
 		}
@@ -521,6 +545,11 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 		seenName[libLocalKey(r.name)] = cid
 	}
 
+	if r.name != "" {
+		if err := prepareSyncLibraryRoot(p.LocalPath, r.name); err != nil {
+			return r, err
+		}
+	}
 	log.Printf("[同步] ▶ 全量同步开始（媒体库 %s cid=%s → %s）", firstNonEmpty(r.name, "?"), cid, p.LocalPath)
 	// 整理工作区不参与同步（见 orgSkipCids）；打印各槽位配置情况，配错配漏一眼可见。
 	// 工作区都在主号上，附加账号的库不用排除
@@ -538,6 +567,15 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 		return r, fmt.Errorf("遍历 115 目录失败: %w", err)
 	}
 	r.modeUsed, r.complete, r.videos, r.assets = modeUsed, complete, len(videos), len(assets)
+
+	// VICETK: 目录骨架镜像——网盘目录树（含空目录）在本地建齐（2026-12-05）。
+	// strm 只对视频生成，但空分类目录（还没放片的）也要出现在本地，
+	// 用户预期本地目录结构 = 网盘目录结构
+	if err == nil && r.name != "" {
+		if n := mirrorEmptyDirs(ops, cid, p.LocalPath, r.name, 1); n > 0 {
+			log.Printf("[同步] + 目录骨架镜像：新建 %d 个本地目录（含网盘空目录）", n)
+		}
+	}
 	if t.acct != acctMain {
 		// 附加账号的文件：直链与台账都带账号（acctlibs.go）
 		for i := range videos {
@@ -549,7 +587,7 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 	}
 
 	SetTaskProgress(fmt.Sprintf("落盘：视频 %d + 附属 %d", len(videos), len(assets)))
-	r.st = applySyncResults(h.DB, ops, videos, assets, p.LocalPath, domain, format, keepExt, skipExist, "")
+	r.st = applySyncResults(h.DB, ops, videos, assets, p.LocalPath, domain, format, keepExt, skipExist, "", buildTombstoneSet(h.DB))
 
 	// 失效 STRM 标记：台账里有、但本次扫描没见到的文件 = 网盘上已被删除。
 	// 三个前提缺一不可——用户开了开关、清单完整、拿得到库名（台账按库名前缀分区，
@@ -585,12 +623,26 @@ var (
 	cfgGlobal *config.Config // SetupRoutes 注入，供无 Handler 上下文的日志分级读取配置
 
 	logVerboseMu  sync.Mutex
-	logVerboseVal = true
+	logVerboseVal = "verbose" // 缓存的日志级别（simple / verbose / debug）
 	logVerboseAt  time.Time
 )
 
 // verboseLogging 当前是否详细模式（30 秒缓存；log-level=simple 时为简洁）
 func verboseLogging() bool {
+	level := cachedLogLevel()
+	return level != "simple"
+}
+
+// debugLogging 当前是否调试模式（log-level=debug）。只有排查问题才开：
+// 「跳过入库回声」这类正常但啰嗦的过程记录归在这一档，平时不写进日志
+func debugLogging() bool {
+	return cachedLogLevel() == "debug"
+}
+
+// cachedLogLevel 日志级别（simple / verbose / debug），30 秒缓存。
+//
+// 未设置时按 verbose 处理——老部署升级上来不会突然变安静
+func cachedLogLevel() string {
 	logVerboseMu.Lock()
 	defer logVerboseMu.Unlock()
 	if time.Since(logVerboseAt) < 30*time.Second {
@@ -607,13 +659,27 @@ func verboseLogging() bool {
 			level = sRow.Value
 		}
 	}
-	logVerboseVal = level != "simple"
+	if level == "" {
+		level = "verbose"
+	}
+	logVerboseVal = level
 	return logVerboseVal
 }
 
 // vlog 过程性日志：仅详细模式输出
 func vlog(format string, args ...interface{}) {
 	if verboseLogging() {
+		log.Printf(format, args...)
+	}
+}
+
+// logTrace 调试级日志：只有 log-level=debug 才输出。
+//
+// 用于「本来就该跳过」的判定记录（入库回声、改名回声、容器条目等）——每天成百上千条，
+// 混在日志页里把真正的入库/通知事件淹掉（2026-12-06 用户要求）：
+// 平时不写，需要查「这张卡为什么没推」时把日志级别切到「调试」再复现
+func logTrace(format string, args ...interface{}) {
+	if debugLogging() {
 		log.Printf(format, args...)
 	}
 }
@@ -718,21 +784,38 @@ type applyStats struct {
 	Written []string
 }
 
+// strmDetailLogMax 单批「+ STRM」逐条明细的上限。
+// 一个剧目录几十集，逐条一行正好能看清；整库首次同步几千集时就得收着打，
+// 否则一轮同步的日志会把账单、报错一起冲走。超过的部分只计数并在末尾说明。
+const strmDetailLogMax = 300
+
 // applySyncResults 对遍历结果执行落盘：视频生成 strm，附属文件下载（已存在跳过），
-// 全部登记到 SyncedFile 台账（move/delete 事件精确执行的依据）
-func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, localPath, domain, format string, keepExt, skipExist bool, dirLabel string) (st applyStats) {
+// 全部登记到 SyncedFile 台账（move/delete 事件精确执行的依据）。
+//
+// tombs 是「只清本地」删过的路径（deepdel_tomb.go）：命中的视频不生成 STRM、附属文件不下载。
+// 传空集 = 不挡。整理（orgstrm.go）必须传空集 —— 用户主动重做一部片，就是要它回来，
+// 那时还会顺手把该片的墓碑清掉。
+func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, localPath, domain, format string, keepExt, skipExist bool, dirLabel string, tombs tombstoneSet) (st applyStats) {
 	// 视频：先全部生成 STRM，成功的收集后批量 upsert（此前逐条独立写事务，
 	// 万级视频全量同步即万次写）
 	videoRows := make([]model.SyncedFile, 0, len(videos))
 	// 本批已占用的 STRM 路径 → fid。台账在循环结束后才批量写，同一批里同目录同基名的
 	// 两个视频（X.mkv / X.mp4）strmNameFor 都查不到对方，要在这里让后来的退回旧写法
 	claimed := map[string]string{}
+	tombSkipped := 0
+	// 逐条明细的条数上限：一个库首次全量能有几千集，逐条打会把 docker logs
+	// 冲掉整轮账单。超出的只计数，末尾汇总一行说明被省略了多少
+	detailN := 0
 	for _, f := range videos {
 		name := strmNameFor(f)
 		if owner, ok := claimed[path.Join(f.Path, name)]; ok && owner != f.ledgerFid() {
 			name = legacyStrmNameOf(f.Name)
 		}
 		claimed[path.Join(f.Path, name)] = f.ledgerFid()
+		if !tombs.empty() && (tombs.hit(path.Join(f.Path, name)) || tombs.hit(path.Join(f.Path, legacyStrmNameOf(f.Name)))) {
+			tombSkipped++
+			continue
+		}
 		strmRel, wrote, err := writeStrmNamed(localPath, domain, format, keepExt, skipExist, f, name)
 		if err != nil {
 			log.Printf("[同步] 生成 STRM 失败: %s/%s: %v", f.Path, f.Name, err)
@@ -742,6 +825,13 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 		if wrote {
 			st.StrmCreated++
 			st.Written = append(st.Written, strmRel)
+			// 新增明细逐条报（ETK 的「strm文件创建-成功-xxx」同款）。
+			// 改造前这里一个字都不打，用户只能看到末尾的「新增 STRM 62 个」，
+			// 没法确认具体是哪几集真的落盘了、某一集为什么没出来
+			if verboseLogging() && detailN < strmDetailLogMax {
+				detailN++
+				log.Printf("[同步] + STRM: %s", strmRel)
+			}
 		} else {
 			st.StrmExisting++
 		}
@@ -785,10 +875,15 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 		if i%20 == 0 && i > 0 {
 			log.Printf("[同步] 附属文件进度: %d/%d", i, len(assets))
 		}
+		relAsset := path.Join(f.Path, f.Name)
+		if !tombs.empty() && tombs.hit(relAsset) {
+			resCh <- assetRes{f: f, status: "tomb"}
+			continue
+		}
 		dst := filepath.Join(localPath, filepath.FromSlash(f.Path), f.Name)
 		if _, err := os.Stat(dst); err == nil {
 			resCh <- assetRes{f: f, status: "skip"}
-			upsertSyncedFile(db, f, path.Join(f.Path, f.Name), "asset")
+			upsertSyncedFile(db, f, relAsset, "asset")
 			continue
 		}
 		u, hdrs, err := ops.downloadURLFull(f.PickCode, "")
@@ -808,10 +903,19 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 			log.Printf("[同步] 附属文件失败: %s/%s: %v", r.f.Path, r.f.Name, r.err)
 		case r.status == "skip":
 			st.AssetsSkipped++
+		case r.status == "tomb":
+			// 已被删除墓碑挡下：不下载、不登记台账
 		default:
 			st.AssetsDownloaded++
 			upsertSyncedFile(db, r.f, path.Join(r.f.Path, r.f.Name), "asset")
 		}
+	}
+	if tombSkipped > 0 {
+		log.Printf("[同步] ○ %d 个视频在删除墓碑里（Emby 里删过、只清了本地），本次不生成 STRM；确实要它回来就到「深度删除」页点恢复，或对那个目录点「同步 STRM」", tombSkipped)
+	}
+	if st.StrmCreated > detailN {
+		log.Printf("[同步] ○ 另有 %d 个 STRM 明细未逐条输出（单批上限 %d），要看全部把日志级别调成「详细」并缩小同步范围",
+			st.StrmCreated-detailN, strmDetailLogMax)
 	}
 	return
 }
@@ -897,6 +1001,26 @@ func (h *Handler) fullRefreshEmbyEnabled() bool {
 		RefreshEmby bool `json:"refresh_emby"`
 	}
 	return json.Unmarshal([]byte(h.getSettingValue("full")), &cfg) == nil && cfg.RefreshEmby
+}
+
+// 全量同步收尾对 Emby 的三种态度
+const (
+	embyNotifySkipManual = "skip" // 手动建库（skip_emby）：这次完全不碰 Emby
+	embyNotifyOn         = "on"   // 开关开着：通知刷新
+	embyNotifyOff        = "off"  // 开关没开：只留一条日志
+)
+
+// embyNotifyMode 纯函数：全量同步收尾要不要通知 Emby 刷新。
+// skip_emby 优先于开关——「同步建库」这个按钮的语义就是只在本地建目录 + 写 STRM，
+// 用户在 Emby 后台手动加库，所以哪怕 setting 里 refresh_emby 开着也不能去刷
+func embyNotifyMode(skipEmby, enabled bool) string {
+	if skipEmby {
+		return embyNotifySkipManual
+	}
+	if enabled {
+		return embyNotifyOn
+	}
+	return embyNotifyOff
 }
 
 // fullSyncEventCursor 取开跑前的主号事件边界，整库扫描完成后才保存。
@@ -1039,6 +1163,10 @@ func rename115IsParamError(msg string) bool {
 	return strings.Contains(msg, "参数") || strings.Contains(msg, "param") || strings.Contains(msg, "argument")
 }
 
+// forceRewriteStrm VICETK：本次全量同步是否强制重写 STRM（内容一致也写）。
+// 全量同步开始时置位、完成/失败复位；同步任务队列串行执行，包级变量安全。
+var forceRewriteStrm atomic.Bool
+
 // getStrmConfig 读取 STRM 直链配置。
 // 配置由前端 SaveSetting 写进 setting.yaml，只读 DB 的旧写法永远读不到
 func (h *Handler) getStrmConfig() (domain, format string, keepExt, skipExist bool) {
@@ -1110,6 +1238,14 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 
 	// 本地目录：保持网盘目录结构
 	dir := filepath.Join(localRoot, filepath.FromSlash(f.Path))
+	// 目录是新建的才报一行（ETK 的「保存文件夹成功-xxx」同款）：
+	// 已存在时 MkdirAll 是空操作，逐条报会把每次重复遍历刷成满屏。
+	// 用 Stat 判断而不是记「本批已建过」，是因为同一目录可能由不同批次先后写入
+	if verboseLogging() {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			log.Printf("[同步] + 建目录: %s", f.Path)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return "", false, err
 	}
@@ -1119,9 +1255,12 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 
 	// 已存在：配置了跳过就跳过；没配跳过但内容一模一样，写了也是原样，同样算没动。
 	// 例外：直链还没带 .iso 的 ISO 照写 —— 存量补 .iso 靠全量同步走到这里（strmiso.go）
-	if old, err := os.ReadFile(strmPath); err == nil {
-		if string(old) == streamURL || (skipExist && !strmMissingISOExt(string(old), f.Name)) {
-			return strmRel, false, nil
+	// VICETK：强制重写开着时无视以上两条，全部照写
+	if !forceRewriteStrm.Load() {
+		if old, err := os.ReadFile(strmPath); err == nil {
+			if string(old) == streamURL || (skipExist && !strmMissingISOExt(string(old), f.Name)) {
+				return strmRel, false, nil
+			}
 		}
 	}
 

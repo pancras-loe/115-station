@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -29,6 +31,14 @@ func newTestDB(t *testing.T, name string) {
 func TestOrgSinkPathMatchesLedgerKey(t *testing.T) {
 	newTestDB(t, "orgsink.db")
 	seedCategoryRules(t, model.CategoryRule{MediaType: "tv", Name: "剧集/国产剧"})
+	// scanLedgerTitles 现在会剔除「片目目录整个不在」的残影（dropVanishedLedgerTitles），
+	// 把本地根指到临时目录并建出标题目录，聚合才认得出这部片
+	mediaRoot := t.TempDir()
+	full, _ := json.Marshal(map[string]string{"local_path": filepath.ToSlash(mediaRoot)})
+	if err := model.DB.Create(&model.Setting{Key: "full", Value: string(full)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(mediaRoot, filepath.FromSlash("媒体库/剧集/国产剧/C-测试剧集-2025-[tmdb=456]")), 0o777)
 	s := &orgSink{libName: "媒体库", jobs: map[string]scrapeJob{}}
 
 	// 剧集：视频落季目录，刮削目标是标题目录

@@ -211,11 +211,12 @@ func StartSyncScheduler(h *Handler) {
 			h.pruneSyncEvents()
 			h.dupAutoTick() // 同集多份等过了期限还没人选的（orgdupbot.go，默认不超时）
 			now := time.Now()
-			h.backupTick(now)      // 定时备份（backup.go），后台跑，不占这一分钟
-			h.shareOutTick()       // 贴链接转存的分享，整理完发到 RE0 / 癫影（shareout.go），后台跑
-			h.shareStrmTick(now)   // 分享 STRM 追更：到期的分享排进队列（sharestrmgen.go）
-			h.shareTransferSweep() // 分享 STRM「转存这份」：整理进库的收掉对应 STRM（sharestrmxfer.go）
-			h.acctLibSyncTick(now) // 附加账号的库隔一段时间补一次只同步它们的全量，给增量兜底（acctlibs.go / incracct.go）
+			h.backupTick(now)          // 定时备份（backup.go），后台跑，不占这一分钟
+			h.shareOutTick()           // 贴链接转存的分享，整理完发到 RE0 / 癫影（shareout.go），后台跑
+			h.shareStrmTick(now)       // 分享 STRM 追更：到期的分享排进队列（sharestrmgen.go）
+			h.shareTransferSweep()     // 分享 STRM「转存这份」：整理进库的收掉对应 STRM（sharestrmxfer.go）
+			h.acctLibSyncTick(now)     // 附加账号的库隔一段时间补一次只同步它们的全量，给增量兜底（acctlibs.go / incracct.go）
+			h.embyLibDefaultsTick(now) // Emby 新建库自动套默认配置（embylibdefaultstick.go，P5 二期）
 
 			if cron := h.loadFullCron(); cron != "" && CronMatch(cron, now) {
 				h.runScheduledFullSync()
@@ -224,6 +225,11 @@ func StartSyncScheduler(h *Handler) {
 
 			if cron := h.loadIncrCron(); cron != "" && CronMatch(cron, now) {
 				h.runScheduledTick()
+			}
+
+			// VICETK：同步媒体库一条龙（vicetkpipeline.go）——独立 cron，与整理互不影响
+			if pc := h.loadPipelineCfg(); pc.Enabled && pc.Cron != "" && CronMatch(pc.Cron, now) {
+				h.runScheduledPipeline()
 			}
 		}
 	}()
@@ -251,7 +257,9 @@ func (h *Handler) startIncrPoller() {
 			case <-stopCh:
 				return
 			}
-			if h.loadIncrInterval() > 0 {
+			// Strm 管理模块禁用：跳过监控网盘目录（VICETK 2026-12-02）。
+			// 本地目录的监控（监控上传）不受影响
+			if h.loadIncrInterval() > 0 && !h.strmModuleDisabled() {
 				h.runIncrPollTick()
 			}
 		}

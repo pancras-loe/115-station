@@ -44,7 +44,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -ldflags="-s -w -X main
 # 这里只装它运行要的系统库（Playwright 给 Debian 12 列的 Chromium 依赖）和一套字体。
 # 不再带 ffmpeg：「媒体补全」与刮削「轨道探测」写 NFO 已删（2026-09-29），轨道信息交给 Emby 自己探测
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends         ca-certificates tzdata fonts-liberation         libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3         libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1         libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2     && rm -rf /var/lib/apt/lists/*
+# python3 + Pillow + numpy：幻彩叠影封面复用 ETK 原版 Python/PIL 渲染器（kaleido/）
+RUN apt-get update && apt-get install -y --no-install-recommends         python3 python3-pil python3-numpy         ca-certificates tzdata fonts-liberation         libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3         libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1         libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -56,6 +57,9 @@ ENV STATION_RUNTIME=1
 COPY --from=builder /build/115-station .
 # 新前端产物（默认服务的就是它）
 COPY --from=webbuilder /webui/dist ./webui/dist
+
+# ETK 原版封面渲染器（Python/PIL）+ 字体，幻彩叠影（单图1）100% 复现用
+COPY kaleido ./kaleido
 
 # 6060 管理后台 / 6086 302直链代理
 EXPOSE 6060 6086

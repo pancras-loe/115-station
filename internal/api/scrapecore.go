@@ -41,10 +41,13 @@ const sharedStillMin = 3
 
 // scrapeSession 一次刮削任务：跨片目共享的依赖与图片缓存
 type scrapeSession struct {
-	tc   *TmdbClient
-	opts fileScrapeOpts
-	w    metaWriter
-	rep  scrapeReporter
+	localeOnce sync.Once
+	localeLibs []embyMediaFolder
+	localeCfg  embyRefreshCfg
+	tc         *TmdbClient
+	opts       fileScrapeOpts
+	w          metaWriter
+	rep        scrapeReporter
 	// imgs 这次任务已下载过的图（尺寸 + 路径 → 内容）：季海报与主海报撞图、
 	// 关掉占位剧照判定时几十集共用一张剧照，都只下一次
 	imgs   map[string]*fetchedImage
@@ -100,9 +103,10 @@ func (st *titleScrapeStat) summary() string {
 
 // titleRun 刮一个片目时的状态
 type titleRun struct {
-	s  *scrapeSession
-	t  scrapeTitle
-	st *titleScrapeStat
+	locale scrapeLocale
+	s      *scrapeSession
+	t      scrapeTitle
+	st     *titleScrapeStat
 	// tmdbID 自愈后的编号（目录名标记的查无条目时按标题搜到的那个）
 	tmdbID  int
 	eps     []scrapeEp
@@ -126,6 +130,18 @@ func (s *scrapeSession) scrapeTitleMeta(t scrapeTitle) *titleScrapeStat {
 				r.eps = append(r.eps, scrapeEp{v: v, season: season, ep: ep, end: end})
 			}
 		}
+	}
+	s.localeOnce.Do(func() {
+		if cfg, ok := loadEmbyRefreshCfg(); ok {
+			s.localeCfg = cfg
+			if err := embyGetJSON(cfg.ServerURL, cfg.APIKey, "/Library/VirtualFolders", nil, &s.localeLibs); err != nil {
+				log.Printf("[影视刮削] 读取 Emby 媒体库语言设置失败，沿用默认配置: %v", err)
+			}
+		}
+	})
+	r.locale = selectScrapeLocale(embyPathOf(s.localeCfg, t.localPath()), s.localeLibs)
+	if r.locale.Library != "" {
+		log.Printf("[影视刮削] 《%s》采用 Emby 库《%s》：元数据语言 %s、认证地区 %s、图片语言 %s", t.Title, r.locale.Library, r.locale.Metadata, r.locale.Country, r.locale.Image)
 	}
 	r.run()
 	s.rep.sub("", 0, 0, "")
@@ -249,8 +265,62 @@ func (r *titleRun) put(d metaDest, name string, data []byte, how string) bool {
 	if d.Local != "" {
 		r.st.written = append(r.st.written, filepath.Join(d.Local, name))
 	}
-	r.logv("✎ %s%s → %s", name, how, metaDestText(d))
+	// VICETK: 图片类产物用中文类别标签的简洁日志（用户要求：去 URL/大小/耗时，
+	// 一眼看出拉了哪类图到哪部片）。非图片产物（NFO/字幕等）保留原明细格式
+	if kind, ok := scrapeImageKindLabel(name); ok {
+		switch kind {
+		case "季图像":
+			r.logv("【季图像】拉取完成 -%s → %s", name, destShort(d))
+		case "集图像":
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+			base = strings.TrimSuffix(base, "-thumb")
+			r.logv("【集图像】拉取完成 ✎ %s → %s", base, destShort(d))
+		default:
+			r.logv("【%s】拉取完成 ✎ → %s", kind, destShort(d))
+		}
+	} else {
+		r.logv("✎ %s%s → %s", name, how, metaDestText(d))
+	}
 	return true
+}
+
+// scrapeImageKindLabel 图片产物文件名 → 中文类别（真图才算；NFO 等返回 false）
+func scrapeImageKindLabel(name string) (string, bool) {
+	n := strings.ToLower(name)
+	switch {
+	case n == "poster.jpg" || n == "poster.png":
+		return "海报", true
+	case n == "fanart.jpg" || n == "fanart.png":
+		return "背景图", true
+	case n == "landscape.jpg" || n == "landscape.png":
+		return "缩略图", true
+	case n == "clearlogo.png" || n == "clearlogo.jpg" || n == "logo.png" || n == "logo.jpg":
+		return "徽标", true
+	case strings.HasPrefix(n, "season") && strings.HasSuffix(n, "-poster.jpg") || strings.HasSuffix(n, "-poster.png"):
+		return "季图像", true
+	case strings.HasSuffix(n, "-thumb.jpg") || strings.HasSuffix(n, "-thumb.png"):
+		return "集图像", true
+	case n == "backdrop.jpg" || n == "backdrop.png":
+		return "背景图", true
+	}
+	// -poster / -fanart 等按视频名的横幅变体
+	base := filepath.Base(n)
+	if strings.HasSuffix(base, "-poster.jpg") || strings.HasSuffix(base, "-poster.png") {
+		return "海报", true
+	}
+	if strings.HasSuffix(base, "-fanart.jpg") || strings.HasSuffix(base, "-fanart.png") {
+		return "背景图", true
+	}
+	return "", false
+}
+
+// destShort 日志里的目标短路径（片目层级：分类/片目，去掉媒体根前缀长路径）
+func destShort(d metaDest) string {
+	s := metaDestText(d)
+	if root := strings.TrimRight(localMediaRoot(), "/"); root != "" && strings.HasPrefix(s, root+"/") {
+		return s[len(root)+1:]
+	}
+	return s
 }
 
 func metaDestText(d metaDest) string {
@@ -369,7 +439,7 @@ func (r *titleRun) season(n int) map[int]tmdbEpisodeInfo {
 		return m
 	}
 	start := time.Now()
-	m, cached, err := r.s.tc.tmdbSeasonEpisodes(r.tmdbID, n)
+	m, cached, err := r.s.tc.tmdbSeasonEpisodesLang(r.tmdbID, n, firstNonEmpty(r.locale.Metadata, "zh-CN"))
 	switch {
 	case err != nil:
 		r.fail("TMDB 第 %d 季集信息失败 %v（集 NFO 只有季集号，没有集剧照）", n, err)
@@ -406,12 +476,13 @@ func (r *titleRun) run() {
 	kind := t.Kind
 	// images 随详情一次带回（clearlogo / landscape 从这里挑），不多打一次 TMDB。
 	// 不写 include_image_language 时 TMDB 只回 zh 与无语言的图，英文 logo 就挑不到了
-	params := map[string]string{"language": "zh-CN", "append_to_response": "credits,images",
-		"include_image_language": "zh,en,null"}
+	imageLangs := r.locale.imageLanguages()
+	params := map[string]string{"language": firstNonEmpty(r.locale.Metadata, "zh-CN"), "append_to_response": "credits,images,release_dates",
+		"include_image_language": strings.Join(imageLangs[:len(imageLangs)-1], ",") + ",null"}
 	if kind == "tv" {
 		// 剧集的 credits 只是最新一季的常驻演员，老季的主演一个都不在；aggregate_credits 汇总所有季，
 		// 与演职人员补全（fetchTitleCredits）同一份名单。credits 留着兜底
-		params["append_to_response"] = "credits,aggregate_credits,images"
+		params["append_to_response"] = "credits,aggregate_credits,images,content_ratings"
 	}
 	s.rep.sub("详情", 0, 0, "")
 	start := time.Now()
@@ -497,7 +568,9 @@ func (r *titleRun) movieNFO(body []byte) {
 		return
 	}
 	nfo := nfoMovie{
-		Title: d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
+		MPAA:     scrapeCertification(body, r.locale.Country, "movie"),
+		LockData: true,
+		Title:    d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.ReleaseDate), Premiered: d.ReleaseDate,
 		Runtime: d.Runtime,
@@ -510,9 +583,14 @@ func (r *titleRun) movieNFO(body []byte) {
 	for _, g := range d.Genres {
 		nfo.Genres = append(nfo.Genres, g.Name)
 	}
-	nfo.Directors = nfoCrewNames(d.Credits.Crew, crewIsDirector)
-	nfo.Writers = nfoCrewNames(d.Credits.Crew, crewIsWriter)
-	nfo.Actors = nfoActorsOf(d.Credits.Cast)
+	// VICETK：omit_director_emby 开（默认）→ NFO 不写导演/编剧元素。
+	// Emby NFO 导入器固定把导演插到 People 最前（演员顺序被压）；导演信息
+	// 由演职人员补全写进 Emby，不丢。Kodi 等播放器需要时在刮削设置里关掉。
+	if !loadScrapeCfg().OmitDirectorEmby {
+		nfo.Directors = r.localizedCrew(d.Credits.Crew, crewIsDirector, d.Title, nfo.Year, "movie")
+		nfo.Writers = r.localizedCrew(d.Credits.Crew, crewIsWriter, d.Title, nfo.Year, "movie")
+	}
+	nfo.Actors = r.localizedActors(d.Credits.Cast, d.Title, nfo.Year, "movie")
 	for _, pc := range d.ProductionCompanies {
 		nfo.Studios = append(nfo.Studios, pc.Name)
 	}
@@ -531,7 +609,10 @@ func (r *titleRun) movieNFO(body []byte) {
 			continue
 		}
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(dest, name, b, "")
+			if r.put(dest, name, b, "") {
+				// VICETK：缓存这份 NFO（Emby FullRefresh 覆写后回写用，见 vicetktransmark.go）
+				vicetkCacheScrapedNFO("movie", r.tmdbID, filepath.Join(dest.Local, name), b)
+			}
 		}
 	}
 }
@@ -550,6 +631,7 @@ func (r *titleRun) tvNFO(body []byte) {
 		Networks []struct {
 			Name string `json:"name"`
 		} `json:"networks"`
+		IMDbID  string `json:"imdb_id"`
 		Credits struct {
 			Cast []tmdbCastMember `json:"cast"`
 		} `json:"credits"`
@@ -568,7 +650,9 @@ func (r *titleRun) tvNFO(body []byte) {
 		return
 	}
 	nfo := nfoTVShow{
-		Title: d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
+		MPAA:     scrapeCertification(body, r.locale.Country, "tv"),
+		LockData: true,
+		Title:    d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.FirstAirDate), Premiered: d.FirstAirDate,
 		UniqueIDs: []nfoUniqueID{{Type: "tmdb", Default: true, Value: strconv.Itoa(r.tmdbID)}},
@@ -586,11 +670,13 @@ func (r *titleRun) tvNFO(body []byte) {
 	if len(cast) == 0 {
 		cast = d.Credits.Cast
 	}
-	nfo.Actors = nfoActorsOf(cast)
+	nfo.Actors = r.localizedActors(cast, d.Name, nfo.Year, "tv")
 	r.s.rep.sub("剧 / 季 NFO", 0, 0, "tvshow.nfo")
 	if !r.skip(t.Dir, "tvshow.nfo") {
 		if b, err := marshalNFO(nfo); err == nil {
-			r.put(t.Dir, "tvshow.nfo", b, "")
+			if r.put(t.Dir, "tvshow.nfo", b, "") {
+				vicetkCacheScrapedNFO("tv", r.tmdbID, filepath.Join(t.Dir.Local, "tvshow.nfo"), b)
+			}
 		}
 	}
 	// 季级 NFO：季名 / 简介 / 首播都在详情的 seasons 里，不用再按季请求
@@ -703,6 +789,7 @@ func (r *titleRun) images(body []byte) {
 			PosterPath   string `json:"poster_path"`
 		} `json:"seasons"`
 		Images struct {
+			Posters   []tmdbImage `json:"posters"`
 			Logos     []tmdbImage `json:"logos"`
 			Backdrops []tmdbImage `json:"backdrops"`
 		} `json:"images"`
@@ -710,17 +797,21 @@ func (r *titleRun) images(body []byte) {
 	if json.Unmarshal(body, &d) != nil {
 		return
 	}
+	langs := r.locale.imageLanguages()
+	if p := pickTMDBImage(d.Images.Posters, langs, ""); p != "" {
+		d.PosterPath = p
+	}
 	backdrop := d.BackdropPath
 	if backdrop == "" {
 		// 详情没给主背景时从 images 里挑一张（MoviePilot scraper.py 同款兜底），无语言的优先：
 		// 带字的那种是 landscape 的料。images 已随详情带回，不多发请求
-		backdrop = pickTMDBImage(d.Images.Backdrops, []string{"", "zh", "en"}, "")
+		backdrop = pickTMDBImage(d.Images.Backdrops, append([]string{""}, langs[:len(langs)-1]...), "")
 		if backdrop != "" {
 			r.logv("○ 详情没有主背景图，从 TMDB 图片列表里挑了一张")
 		}
 	}
 	r.noteArtGap(backdrop == "")
-	landscape := pickTMDBImage(d.Images.Backdrops, []string{"zh", "en"}, "")
+	landscape := pickTMDBImage(d.Images.Backdrops, langs[:len(langs)-1], "")
 	if landscape == backdrop {
 		landscape = "" // 兜底挑中的就是带字的那张：别复制一份 fanart 充数
 	}
@@ -728,7 +819,7 @@ func (r *titleRun) images(body []byte) {
 		{d.PosterPath, "poster.jpg"},
 		{backdrop, "fanart.jpg"},
 		// clearlogo 只要 PNG：TMDB 的 logo 有一部分是 SVG，Emby 不认
-		{pickTMDBImage(d.Images.Logos, []string{"zh", "en", ""}, ".png"), "clearlogo.png"},
+		{pickTMDBImage(d.Images.Logos, langs, ".png"), "clearlogo.png"},
 		// landscape 是带片名字样的横图，只从有语言的背景里挑；
 		// 无语言的背景就是 fanart 那张，挑不到宁可不写，别复制一份 fanart 充数
 		{landscape, "landscape.jpg"},
@@ -739,6 +830,23 @@ func (r *titleRun) images(body []byte) {
 			have[e.season] = true
 		}
 		for _, sn := range d.Seasons {
+			if r.locale.Library != "" && r.locale.Image != r.locale.Metadata && (len(have) == 0 || have[sn.SeasonNumber]) {
+				b, err := r.s.tc.get(fmt.Sprintf("/tv/%d/season/%d/images", r.tmdbID, sn.SeasonNumber), map[string]string{"include_image_language": strings.Join(langs[:len(langs)-1], ",") + ",null"})
+				if err != nil {
+					r.fail("季 %d 图片语言查询失败: %v", sn.SeasonNumber, err)
+					continue
+				}
+				var imgs struct {
+					Posters []tmdbImage `json:"posters"`
+				}
+				if err := json.Unmarshal(b, &imgs); err != nil {
+					r.fail("季 %d 图片列表解析失败: %v", sn.SeasonNumber, err)
+					continue
+				}
+				if p := pickTMDBImage(imgs.Posters, langs, ""); p != "" {
+					sn.PosterPath = p
+				}
+			}
 			// 只写本地有的季：TMDB 上 20 季的剧库里只有 1 季，没必要把 20 张季海报都拉下来
 			if sn.PosterPath == "" || (len(have) > 0 && !have[sn.SeasonNumber]) {
 				continue

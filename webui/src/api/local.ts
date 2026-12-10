@@ -22,6 +22,7 @@ export interface LocalTitle {
   media_type: 'movie' | 'tv'
   category: string
   videos: number
+  translated?: boolean
   has_nfo: boolean
   has_poster: boolean
   status: LocalTitleStatus
@@ -453,6 +454,23 @@ export interface EmbyPathSuggest {
   covered?: number
   error?: string
 }
+
+// VICETK: Emby 媒体库路径直取（API 密钥 → /Library/VirtualFolders，ETK 同款）
+export interface VicetkEmbyLibPaths {
+  configured: boolean
+  libraries?: { name: string; locations: string[] }[]
+  error?: string
+}
+export const vicetkEmbyLibPaths = () => http.get<VicetkEmbyLibPaths>('/emby/libraries-paths')
+
+// VICETK: 本地媒体根目录树（路径映射的本地侧点选）
+export interface VicetkLocalPaths {
+  root: string
+  sub: string
+  dirs: { name: string; path: string; empty: boolean }[]
+}
+export const vicetkLocalPaths = (sub?: string) =>
+  http.get<VicetkLocalPaths>('/emby/local-paths', { params: sub ? { sub } : {} })
 export interface ReconcileResult {
   configured: boolean
   local_root?: string

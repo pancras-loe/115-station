@@ -16,6 +16,25 @@ func setupStepOf(t *testing.T, steps []setupStep, key string) setupStep {
 	return setupStep{}
 }
 
+func TestPlanWorkspaceLibraryOrPreset(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   setupInputs
+		done bool
+	}{
+		{"已添加媒体库", setupInputs{LibraryAdded: true}, true},
+		{"预设目录已配置", setupInputs{Share: "1", Existing: "2", Redundant: "3"}, true},
+		{"未准备", setupInputs{}, false},
+		{"仅部分预设目录", setupInputs{Share: "1"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := setupStepOf(t, planSetup(tc.in), "workspace"); got.Done != tc.done {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
 func TestPlanSetupFresh(t *testing.T) {
 	steps := planSetup(setupInputs{LocalRoot: "/media"})
 	// 前端按 key 配跳转，顺序就是上手顺序（工作目录的一键创建要求先选媒体库）

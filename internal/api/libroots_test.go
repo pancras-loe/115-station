@@ -163,8 +163,8 @@ func TestIncrMultiLibPreciseWrite(t *testing.T) {
 		}
 	}
 	want := map[string]bool{
-		filepath.Join(p.LocalPath, "动漫库", "番剧", "Y"): true,
-		filepath.Join(p.LocalPath, "媒体库", "剧集", "X"): true,
+		filepath.Join(p.LocalPath, "动漫库", "番剧", "Y", "番.strm"): true,
+		filepath.Join(p.LocalPath, "媒体库", "剧集", "X", "片.strm"): true,
 	}
 	if len(d.refreshed) != 2 || !want[d.refreshed[0]] || !want[d.refreshed[1]] {
 		t.Fatalf("两个库各刷一次，实得 %v", d.refreshed)
@@ -178,21 +178,12 @@ func TestIncrMultiLibRootsNotMerged(t *testing.T) {
 		{ID: "e1", Type: evUpload, FileID: "f1", Cid: "lib", FileName: "a.mkv", Time: "100"},
 		{ID: "e2", Type: evUpload, FileID: "f2", Cid: "lib2", FileName: "b.mkv", Time: "101"},
 	}}
-	if _, err := h.executeIncrementalSyncWith(d, p); err != nil {
+	sum, err := h.executeIncrementalSyncWith(d, p)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.walked) != 2 {
-		t.Fatalf("两个库根各遍历一次，实得 %+v", d.walked)
-	}
-	bases := map[string]bool{}
-	for _, w := range d.walked {
-		bases[w.base] = true
-		if w.deep {
-			t.Fatalf("文件级事件只该浅遍历: %+v", w)
-		}
-	}
-	if !bases["媒体库"] || !bases["动漫库"] {
-		t.Fatalf("遍历的路径要带各自的库名，实得 %+v", d.walked)
+	if len(d.walked) != 0 || sum.Consumed || sum.DirsSkipped != 2 {
+		t.Fatalf("库根事件不得扩大遍历，必须保留待处理: walked=%v summary=%+v", d.walked, sum)
 	}
 }
 

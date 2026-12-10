@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	github.com/SheltonZhu/115driver v1.3.5
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gin-contrib/cors v1.7.3
 	github.com/gin-contrib/gzip v1.0.1
 	github.com/gin-gonic/gin v1.10.0

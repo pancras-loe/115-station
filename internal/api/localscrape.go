@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"log"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -65,6 +68,9 @@ type localScrapeParams struct {
 	// Origin 自动刮削是谁交过来的：空 = 整理后，"sync" = 增量同步后（enqueueSyncScrape）。
 	// 同步后的目录名里没有 TMDB 编号时只认片名完全相等（strict），任务标题也按它写
 	Origin string `json:"origin,omitempty"`
+	// AuditRepair 复核补刮仅合并本地 NFO 缺字段；人物补全由本任务收尾提交。
+	AuditRepair bool           `json:"audit_repair,omitempty"`
+	AuditPeople []personTarget `json:"audit_people,omitempty"`
 }
 
 // strict 目录名里没有 TMDB 编号时只接受片名完全相等的识别结果（recognizeStrict）
@@ -263,7 +269,7 @@ func ledgerScrapeTitle(tc *TmdbClient, e *ledgerTitleEntry, localRoot, libCid st
 	for _, sf := range scrapeDirVideoRows(e.Key) {
 		dir := path.Dir(sf.RelPath)
 		t.Videos = append(t.Videos, scrapeVideo{
-			Name: strings.TrimSuffix(path.Base(sf.RelPath), ".strm"),
+			Name: vicetkBaseName(path.Base(sf.RelPath)),
 			Dir:  metaDest{Local: filepath.Join(localRoot, filepath.FromSlash(dir)), CloudBase: libCid, CloudRel: cloudRel(dir)},
 		})
 	}
@@ -316,7 +322,51 @@ type fileScrapeWriter struct {
 	// localDirs 这次在本地写过东西的标题目录（刷 Emby 用）
 	localDirs map[string]bool
 	// localRoot 本地媒体库根，retire 据此查台账。空 = 不知道哪些是网盘镜像，一律不删
-	localRoot string
+	localRoot   string
+	auditRepair bool
+}
+
+// mergeMissingNFO 保留既有字段、扩展标签和媒体流信息，只补可确认缺失的文本字段。
+func mergeMissingNFO(old, fresh []byte) ([]byte, error) {
+	var a, b struct{ XMLName xml.Name }
+	if err := xml.Unmarshal(old, &a); err != nil {
+		return nil, err
+	}
+	if err := xml.Unmarshal(fresh, &b); err != nil {
+		return nil, err
+	}
+	if a.XMLName != b.XMLName {
+		return nil, errors.New("NFO 类型不一致")
+	}
+	out := string(old)
+	for _, tag := range []string{"title", "originaltitle", "year", "plot", "outline", "premiered", "runtime", "genre", "country", "studio", "tmdbid", "imdbid", "actor"} {
+		re := regexp.MustCompile(`(?s)<` + tag + `(?:\s[^>]*)?>.*?</` + tag + `\s*>|<` + tag + `(?:\s[^>]*)?/\s*>`)
+		existing := re.FindAllString(out, -1)
+		hasValue := false
+		for _, block := range existing {
+			var value struct {
+				Inner string `xml:",innerxml"`
+			}
+			if xml.Unmarshal([]byte(block), &value) == nil && strings.TrimSpace(value.Inner) != "" {
+				hasValue = true
+				break
+			}
+		}
+		if hasValue {
+			continue
+		}
+		blocks := re.FindAllString(string(fresh), -1)
+		if len(blocks) == 0 {
+			continue
+		}
+		out = re.ReplaceAllString(out, "")
+		end := strings.LastIndex(out, "</"+a.XMLName.Local)
+		if end < 0 {
+			return nil, errors.New("NFO 缺结束标签")
+		}
+		out = out[:end] + strings.Join(blocks, "\n") + "\n" + out[end:]
+	}
+	return []byte(out), nil
 }
 
 // retire 删掉一个已被取代的本地产物（多版本电影的目录级海报）。只删本地、不动网盘：
@@ -341,6 +391,9 @@ func newFileScrapeWriter(ops cloudMetaOps, force, upload bool) *fileScrapeWriter
 // skip 与 put 里「本地已有且不覆盖」那一支同口径（网盘那份同样不动）。
 // 只有网盘落点时要列目录才知道，这里不为省一次拉图去多发 115 请求，交给 put 判断
 func (w *fileScrapeWriter) skip(d metaDest, name string) bool {
+	if w.auditRepair && strings.EqualFold(filepath.Ext(name), ".nfo") && d.Local != "" {
+		return w.localRoot == "" || ledgerHasLocal(w.localRoot, filepath.Join(d.Local, name))
+	}
 	if w.force || d.Local == "" || !localMetaExists(d.Local, name) {
 		return false
 	}
@@ -359,7 +412,26 @@ func (w *fileScrapeWriter) put(d metaDest, name string, data []byte) (bool, erro
 		if st, err := os.Stat(d.Local); err != nil || !st.IsDir() {
 			return false, errMetaDirGone
 		}
-		wrote, err := writeMetaFile(d.Local, name, data, w.force)
+		force := w.force
+		if w.auditRepair && strings.EqualFold(filepath.Ext(name), ".nfo") {
+			p := filepath.Join(d.Local, name)
+			if w.localRoot == "" || localRelOrEmpty(w.localRoot, p) == "" || ledgerHasLocal(w.localRoot, p) {
+				return false, nil
+			}
+			if old, err := os.ReadFile(p); err == nil {
+				merged, err := mergeMissingNFO(old, data)
+				if err != nil {
+					return false, err
+				}
+				if bytes.Equal(old, merged) {
+					return false, nil
+				}
+				data, force = merged, true
+			} else if !os.IsNotExist(err) {
+				return false, err
+			}
+		}
+		wrote, err := writeMetaFile(d.Local, name, data, force)
 		if err != nil {
 			return false, err
 		}
@@ -560,7 +632,14 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	// 刮过的片目交给「刮削后补演职人员」（开关在演职人员补全页）。自动刮削只交这次真写了东西的：
 	// 什么都没写 Emby 那边就没变化，每轮整理都排一遍只是空转
 	var people []personTarget
-	defer func() { scrapeEmbyRefresh(lp, wrote) }()
+	refreshed := false
+	refresh := func() {
+		if !refreshed {
+			scrapeEmbyRefresh(lp, wrote)
+			refreshed = true
+		}
+	}
+	defer refresh()
 	// 库改成「不刮（交给 Emby）」之前排下的、或之后从任务中心点「重试」的：那个库的片目一样都不写（libopts.go）。
 	// 放在上面那个 defer 之后 —— 整理交过来的 Emby 刷新照样要刷
 	policy := loadLibScrapePolicy()
@@ -633,6 +712,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 
 	w := newFileScrapeWriter(cloud, o.Force, o.Upload)
 	w.localRoot = localRoot
+	w.auditRepair = lp.AuditRepair
 	wrote = w.localDirs
 	w.markHandled = func(p string) {
 		if st, ok := stampOfPath(p); ok {
@@ -701,7 +781,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			}
 		}
 		if t.TmdbID > 0 && !st.Gone && (len(st.Wrote) > 0 || !isAutoScrapeKey(job.DedupeKey)) {
-			people = append(people, personTarget{Kind: t.Kind, TmdbID: t.TmdbID, Title: t.Title})
+			people = append(people, personTarget{Kind: t.Kind, TmdbID: t.TmdbID, Title: t.Title, Year: t.Year})
 		}
 		reclaimed := scrapeCompensate(t, st.written, localRoot)
 		res.Reused += st.Reused
@@ -730,6 +810,16 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		if st.Gone {
 			// 此前只进详细日志：任务显示完成，这部片其实只刮了一半
 			problems = append(problems, fmt.Sprintf("%s：刮削中途片目目录不见了（被整理挪走或删除），剩下的产物没写", t.Title))
+		}
+		// VICETK（对齐 ETK processed_log + refresh 闭环，vicetktransmark.go）：
+		// 本轮写入了元数据的片目 → 写「已翻译」标记（翻译开着才记，下次跳过 AI
+		// 角色翻译防重复烧 Token）+ 异步通知 Emby 刷新该条目（FullRefresh）。
+		if t.TmdbID > 0 && len(st.Wrote) > 0 {
+			if on, _ := vicetkPeopleRoleCfg(); on {
+				if vicetkMarkTranslated(t.TmdbID, t.Kind) {
+					go vicetkNotifyEmbyRefresh(t.TmdbID, t.Kind)
+				}
+			}
 		}
 		done = i + 1
 		time.Sleep(150 * time.Millisecond) // TMDB 限速保护
@@ -770,8 +860,13 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 			msg += "；没有配置 Emby，跳过提前探测"
 		}
 	}
-	if len(people) > 0 {
-		if pj, ok, err := enqueuePersonAfterScrape(h, people); err != nil {
+	if lp.AuditRepair && !canceled {
+		people = mergePersonTargets(people, lp.AuditPeople)
+	}
+	// 先提交刷新，再让独立人物队列读取新元数据；取消后不追加人物任务。
+	refresh()
+	if len(people) > 0 && !canceled {
+		if pj, ok, err := enqueuePersonAfterScrapeWithAudit(h, people, lp.AuditRepair); err != nil {
 			msg += "；演职人员补全任务没建成：" + err.Error()
 		} else if ok {
 			msg += fmt.Sprintf("；已排演职人员补全任务 #%d", pj.ID)
@@ -975,13 +1070,29 @@ func syncScrapeKeys(layout libCategoryLayout, rels []string) (keys []string, out
 // enqueueSyncScrape 增量同步收尾：本轮新写的 STRM 所在片目入刮削队列。
 // refresh 是增量本来要刷的 Emby 目录（本地绝对路径，可空）；返回 true 表示刷新交给了刮削任务，
 // 增量不必再刷（刮完只刷一次，Emby 第一次扫到时 NFO 已经在了）
+//
+// 每个「不刮」的分支都要留下一行原因：改造前这里全是静默 return false，
+// 用户看到的是「STRM 都生成了，刮削一行日志都没有」，无法判断是没开开关、
+// 库设成了只手动刮，还是 TMDB 没配 —— 只能挨个去翻设置页对照
 func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bool) {
 	if len(rels) == 0 {
 		return false
 	}
 	cfg := loadScrapeCfg()
+	// VICETK：触发时机下拉——选了「自动整理后」就不在生成 Strm 后触发
+	if cfg.ScrapeWhen == "organize" {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：触发时机设成了「自动整理后」。"+
+			"要在生成 STRM 后也刮，把它改成「两者」", len(rels))
+		return false
+	}
 	policy := loadLibScrapePolicy()
-	if !policy.any(libScrapeAuto) || !(cfg.WriteNFO || cfg.WriteImages) {
+	if !policy.any(libScrapeAuto) {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：没有任何媒体库设成「自动刮新片」。"+
+			"到「账号与媒体库」的库卡片上改，或手动点海报墙的刮削", len(rels))
+		return false
+	}
+	if !(cfg.WriteNFO || cfg.WriteImages) {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：NFO 与图片都没勾，没有可写的内容", len(rels))
 		return false
 	}
 	if cfg.LocalRoot == "" {
@@ -998,12 +1109,19 @@ func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bo
 	}
 	// 只刮「自动刮新片」的库（libopts.go）
 	var keys []string
+	var manual []string
 	for _, k := range all {
 		if policy.autoScrapes(k) {
 			keys = append(keys, k)
+		} else {
+			manual = append(manual, k)
 		}
 	}
 	if len(keys) == 0 {
+		if len(manual) > 0 {
+			log.Printf("[影视刮削] ○ 本轮新建的 %d 个片目所在库设成了「只手动刮」或「不刮」，不自动刮：%s",
+				len(manual), truncateStr(strings.Join(manual, "、"), 200))
+		}
 		return false
 	}
 	if len(keys) > syncScrapeMaxTitles {
@@ -1049,6 +1167,10 @@ func scrapeEmbyRefresh(lp *localScrapeParams, wrote map[string]bool) {
 		verify = lp.EmbyVerify
 		ingest = len(lp.EmbyRefresh) > 0 || len(lp.EmbyVerify) > 0
 	}
+	if lp != nil && lp.Origin == scrapeOriginSync {
+		notifyEmbyIncremental(dirs, embyRefreshAdded, false)
+		return
+	}
 	scrapeEmbyNotify(dirs, ingest, verify...)
 }
 
@@ -1065,6 +1187,7 @@ func mergeAutoScrape(prev, next jobParams) (jobParams, string) {
 	}
 	lp := *next.Local
 	lp.Keys = normalizeTitleKeys(append(append([]string{}, prev.Local.Keys...), next.Local.Keys...))
+	lp.AuditPeople = mergePersonTargets(prev.Local.AuditPeople, next.Local.AuditPeople)
 	lp.Hints = map[string]scrapeHint{}
 	for k, v := range prev.Local.Hints {
 		lp.Hints[k] = v

@@ -115,6 +115,17 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动同步 cron 调度器（每分钟检查 full / incr 配置）
 	StartSyncScheduler(h)
+	// VICETK: 演职人员补全被服务重启打断的自动续跑（启动后 30 秒检查一次；
+	// 标记在中断时写入 personfill.resume——手动任务不该因部署重启无声消失）
+	go func() {
+		time.Sleep(30 * time.Second)
+		if v := h.Config.GetSetting(personFillResumeSetting); strings.TrimSpace(v) == "1" {
+			_ = h.Config.SaveSetting(personFillResumeSetting, "")
+			if _, err := enqueuePersonJob(h, "web", jobPriorityManual); err == nil {
+				log.Printf("[演职人员] ○ 服务重启后自动续跑上次被打断的补全任务（从断点片目接着补）")
+			}
+		}
+	}()
 
 	// 启动转存目录守望者（下载完成后 ~1 分钟自动整理）
 	StartTransferWatcher(h)
@@ -140,6 +151,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 任务队列 worker（重新整理 / 确认入库入队后由它串行执行）
 	StartTaskWorker(h)
+	restoreDualProbes()
 	// 更新检测：每 12 小时查一次 GitHub Release，只提示不自更新（update.go）
 	StartUpdateChecker()
 
@@ -148,6 +160,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动监控上传引擎（开着上传的库：本地新产生的 NFO / 图片回传 115，libupload.go）
 	StartMonitorUploader(h)
+	vicetkMonitorStart() // VICETK: 实时监控目录引擎（vicetkmonitor.go，配置开了才真启动）
 
 	// 认证（账号由环境变量 AUTH_USER/AUTH_PASSWORD 提供或启动时自动生成，
 	// 网页注册已移除）
@@ -165,6 +178,18 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	r.GET("/emby/webhook", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "115-Station Emby Webhook 接收端就绪，请使用 POST 推送事件"})
 	})
+
+	// Link 2.0 媒体信息出口（插件刷新条目时问「媒体信息从哪来」，见 link_mediainfo.go）。
+	// 与 webhook 同组：调用方是 Emby 里的插件进程，没有登录会话；
+	// 鉴权用 setting.yaml 的 emby-notify.token（?token=），不是 Emby 的 api_key。
+	// 设计目标 <5ms，它是每条目每次刷新的热路径
+	r.GET("/emby/mediaInfo", h.EmbyMediaInfo)
+	r.GET("/emby/mediaInfo/stats", h.EmbyMediaInfoStats) // 只读诊断：mode 分布与耗时
+
+	// Link 2.0 事件通道（T03）：插件 EmbyEventRelay 直推 9 类行为事件。
+	// 与 webhook（通知链）/link-service /api/link/events（台账流）三个入口并存互不覆盖。
+	// 鉴权 X-Link-Token 头（契约 §4；与 mediaInfo 的 query 形态各归各）
+	r.POST("/emby/events", h.EmbyEvents)
 
 	// 以下接口需要认证
 	protected := r.Group("/")
@@ -221,6 +246,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/config/setting", h.SaveSetting)
 		protected.GET("/config/secret", h.RevealSecret)
 		protected.POST("/config/test-ai", h.TestAIConnection)
+		protected.POST("/config/ai/models", h.ListAIModels)
 		protected.POST("/config/test-tmdb", h.TestTMDBConnection)
 
 		// Emby 连接测试
@@ -257,6 +283,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/sync/strm-rebase", h.StrmRebase)
 		// 深度删除（本地已删、网盘还在）：上一条的镜像，删的是网盘源文件。
 		protected.GET("/sync/deep-delete/records", h.ListDeepDeleteRecords)
+		// 撤销一次「只清本地」的删除：清掉墓碑，下次全量同步会把 STRM 生成回来
+		protected.POST("/sync/deep-delete/records/:id/restore", h.RestoreDeepDelete)
 		protected.GET("/emby/webhook-status", h.EmbyWebhookStatus)
 
 		// Cron 未来运行时间预览（校验表达式是否正确）
@@ -321,11 +349,16 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/system/update", h.GetUpdateStatus)
 		protected.POST("/system/update/check", h.CheckUpdateNow)
 		protected.POST("/system/update/apply", h.ApplyUpdate) // 一键更新（selfupdate.go）
+		protected.GET("/system/log-level", func(c *gin.Context) {
+			// simple / verbose / debug 三档原样回传，前端据此渲染开关状态
+			c.JSON(http.StatusOK, gin.H{"level": cachedLogLevel()})
+		})
 		protected.POST("/system/log-level", func(c *gin.Context) {
 			var req struct {
-				Level string `json:"level"` // simple / verbose
+				Level string `json:"level"` // simple / verbose / debug
 			}
-			if err := c.ShouldBindJSON(&req); err != nil || (req.Level != "simple" && req.Level != "verbose") {
+			if err := c.ShouldBindJSON(&req); err != nil ||
+				(req.Level != "simple" && req.Level != "verbose" && req.Level != "debug") {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 				return
 			}
@@ -372,6 +405,9 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/media-libs", h.ListMediaLibs)
 		protected.POST("/media-libs", h.CreateMediaLib)
 		protected.POST("/media-libs/batch", h.CreateMediaLibsBatch)
+		protected.POST("/media-libs/local-scan", h.VicetkScanLocalLibs) // VICETK: 本地库扫描入台账（vicetklocal.go）
+		protected.GET("/vicetk/monitor", h.VicetkMonitorCfgGet)         // VICETK: 监控目录配置读（vicetkmonitor.go）
+		protected.POST("/vicetk/monitor", h.VicetkMonitorCfgSave)       // VICETK: 监控目录配置存 + 引擎重启
 		protected.PUT("/media-libs/:id", h.UpdateMediaLib)
 		protected.DELETE("/media-libs/:id", h.DeleteMediaLib)
 		protected.POST("/media-libs/notice/dismiss", h.DismissMediaLibNotice)
@@ -548,12 +584,25 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/alirbclean/run", h.AliRbCleanRun)
 
 		// 媒体库封面生成（分类聚合 TMDB 海报 → 合成封面 → 推送 Emby）
+		protected.GET("/covergen/libraries", h.CoverGenLibraries)
 		protected.GET("/covergen/config", h.CoverGenGetConfig)
 		protected.POST("/covergen/config", h.CoverGenSaveConfig)
 		protected.POST("/covergen/run", h.CoverGenRun)
+
+		// VICETK：同步媒体库一条龙（vicetkpipeline.go）
+		protected.GET("/pipeline/config", h.PipelineGetConfig)
+		protected.POST("/pipeline/config", h.PipelineSaveConfig)
+		protected.POST("/pipeline/run", h.PipelineRun)
+		protected.GET("/pipeline/stages", h.PipelineStageList)
+
+		// VICETK：同步媒体数据（Emby → 库内文本元数据，vicetkembymeta.go）
+		protected.POST("/embymeta/run", h.EmbyMetaRun)
+		protected.GET("/embymeta/status", h.EmbyMetaStatus)
 		protected.GET("/covergen/list", h.CoverGenList)
 		protected.POST("/covergen/clean", h.CoverGenClean)
 		protected.POST("/covergen/sample", h.CoverGenSample)
+		protected.POST("/covergen/font", h.CoverGenUploadFont)
+		protected.GET("/covergen/fonts", h.CoverGenListFonts)
 		protected.GET("/personfill/config", h.PersonFillGetConfig)
 		protected.POST("/personfill/config", h.PersonFillSaveConfig)
 		protected.POST("/personfill/run", h.PersonFillRun)
@@ -569,8 +618,17 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/scrape/config", h.ScrapeSaveConfig)
 		protected.GET("/scrape/emby-check", h.ScrapeEmbyCheck)
 		protected.GET("/emby/path-suggest", h.EmbyPathSuggest)
+		protected.GET("/emby/libraries-paths", h.VicetkEmbyLibrariesPaths) // VICETK: 拉取 Emby 媒体库路径（API 密钥）
+		protected.GET("/emby/local-paths", h.VicetkEmbyLocalPaths)         // VICETK: 本地目录树选择（vicetkembypath.go）
 		protected.POST("/emby/libraries/plan", h.EmbyLibPlan)
 		protected.POST("/emby/libraries/create", h.EmbyLibCreate)
+		// 已有媒体库的元数据保存器批量改成只开 VICETK NFO（embymetadatafix.go）
+		protected.POST("/emby/libraries/fix-metadata-savers", h.EmbyLibFixMetadataSavers)
+		// P5 一期：63 项库默认配置（embylibdefaults*.go）。手动触发 + 幂等重跑 +
+		// dry_run diff + per-项 verify；F-P5-4 门槛（VICETK Provider 未注册 400 零回写）
+		protected.POST("/emby/libraries/apply-defaults", h.EmbyLibApplyDefaults)
+		protected.GET("/emby/libraries/defaults-settings", h.EmbyLibDefaultsSettings)
+		protected.POST("/emby/libraries/defaults-settings", h.EmbyLibDefaultsSettings)
 		protected.GET("/scrape/status", h.ScrapeStatus)
 
 		// 影视转存 · 木咖（不太灵系影视库，搜索匿名/资源需 VIP token）
@@ -1513,36 +1571,36 @@ func parseCategoryYAML(src string) ([]model.CategoryRule, error) {
 			fields := val.Content[j+1]
 			if fields != nil && fields.Kind == yaml.MappingNode {
 				for k := 0; k+1 < len(fields.Content); k += 2 {
-				// ?字段 是可选条件（catrule.go）；系列字段带 ? 没有效果，照样记下，写回 YAML 时原样带上
-				fk, optional := catSplitKey(fields.Content[k].Value)
-				fv, ok := categoryYAMLValue(fields.Content[k+1])
-				if !ok {
-					r.Unsupported = joinNonEmpty(r.Unsupported, fk)
-					continue
-				}
-				if f, known := catFieldOf(fk); known {
-					*f.ptr(&r) = fv
-					if optional {
-						r.Optional = joinNonEmpty(r.Optional, fk)
+					// ?字段 是可选条件（catrule.go）；系列字段带 ? 没有效果，照样记下，写回 YAML 时原样带上
+					fk, optional := catSplitKey(fields.Content[k].Value)
+					fv, ok := categoryYAMLValue(fields.Content[k+1])
+					if !ok {
+						r.Unsupported = joinNonEmpty(r.Unsupported, fk)
+						continue
 					}
-					continue
-				}
-				switch fk {
-				case "custom_regex":
-					r.CustomRegex = fv
-				case "ext":
-					r.Ext = fv
-				case "library":
-					// 落到哪个媒体库，不是匹配条件（下面判兜底时不看它）
-					r.Library = strings.TrimSpace(fv)
-				default:
-					r.Unsupported = joinNonEmpty(r.Unsupported, fk)
+					if f, known := catFieldOf(fk); known {
+						*f.ptr(&r) = fv
+						if optional {
+							r.Optional = joinNonEmpty(r.Optional, fk)
+						}
+						continue
+					}
+					switch fk {
+					case "custom_regex":
+						r.CustomRegex = fv
+					case "ext":
+						r.Ext = fv
+					case "library":
+						// 落到哪个媒体库，不是匹配条件（下面判兜底时不看它）
+						r.Library = strings.TrimSpace(fv)
+					default:
+						r.Unsupported = joinNonEmpty(r.Unsupported, fk)
+					}
 				}
 			}
-		}
-		prio++
-		r.Priority = prio
-		r.IsDefault = catRuleEmpty(&r)
+			prio++
+			r.Priority = prio
+			r.IsDefault = catRuleEmpty(&r)
 			rows = append(rows, r)
 		}
 	}

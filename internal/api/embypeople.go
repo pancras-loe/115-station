@@ -71,6 +71,17 @@ type personFillCfg struct {
 	// MergeDups 全库扫描开头合并重复人物：同一个 TMDB 人物在 Emby 里有好几个条目（embypeoplemerge.go）。
 	// 默认关：要改写片目的演职人员表、删人物条目，用户看过预览再开
 	MergeDups bool `json:"merge_dups"`
+	// RoleTranslate VICETK（2026-11-26 需求）：演职人员 AI 翻译开关（与 中文名/中文简介
+	// 并列的第三列；开 = NFO 演员角色名走 AI 翻译，详见 roletranslate.go）
+	RoleTranslate bool `json:"role_translate"`
+	// RolePrefix VICETK：角色名前显示前缀（如「饰」；ETK _format_actor_role_for_emby 同款：
+	// 动画/纪录类型用「配」，其余用「饰」——若此处填了自定义值则统一用它）。空 = 不加前缀
+	RolePrefix string `json:"role_prefix"`
+	// ZhNameAI VICETK：中文名 AI 翻译——TMDB 中文名为空时用大模型把演员名翻成中文
+	// （AI 接口同「AI 增强识别」；不开则 TMDB 没有就不补）
+	ZhNameAI bool `json:"zh_name_ai"`
+	// ZhBioAI VICETK：中文简介 AI 翻译——TMDB 中文简介为空时用大模型翻译英文简介
+	ZhBioAI bool `json:"zh_bio_ai"`
 }
 
 const personFillSetting = "personfill"
@@ -79,6 +90,7 @@ func defaultPersonFillCfg() personFillCfg {
 	return personFillCfg{
 		Enabled: false, Cron: "30 3 * * *", Types: []string{"actor", "director", "writer"},
 		Image: true, ZhName: true, ZhBio: true, MaxCast: 20, MaxPerRun: 300, NFOSync: true,
+		RoleTranslate: false, RolePrefix: "",
 	}
 }
 
@@ -154,12 +166,13 @@ type embyPersonRef struct {
 }
 
 type embyTitleItem struct {
-	ID          string            `json:"Id"`
-	Name        string            `json:"Name"`
-	Type        string            `json:"Type"`
-	Path        string            `json:"Path"` // 电影是 STRM，剧集是剧目录；同步本地 NFO 用
-	ProviderIds map[string]string `json:"ProviderIds"`
-	People      []embyPersonRef   `json:"People"`
+	ID             string            `json:"Id"`
+	Name           string            `json:"Name"`
+	ProductionYear int               `json:"ProductionYear"`
+	Type           string            `json:"Type"`
+	Path           string            `json:"Path"` // 电影是 STRM，剧集是剧目录；同步本地 NFO 用
+	ProviderIds    map[string]string `json:"ProviderIds"`
+	People         []embyPersonRef   `json:"People"`
 }
 
 // providerID ProviderIds 的键大小写不固定（Tmdb / tmdb 都见过）
@@ -188,7 +201,7 @@ func embyGetJSON(base, key, path string, q url.Values, out any) error {
 // embyTitlesPage 一页电影 / 剧集（带演职人员）
 func embyTitlesPage(base, key string, start, limit int) ([]embyTitleItem, int, error) {
 	q := url.Values{
-		"Recursive": {"true"}, "IncludeItemTypes": {"Movie,Series"}, "Fields": {"ProviderIds,People,Path"},
+		"Recursive": {"true"}, "IncludeItemTypes": {"Movie,Series"}, "Fields": {"ProviderIds,People,Path,ProductionYear"},
 		"StartIndex": {strconv.Itoa(start)}, "Limit": {strconv.Itoa(limit)},
 		// 按加入时间排：新入库的排在最后，续扫断点（片目序号）不会因为新片插到中间而整体错位
 		"SortBy": {"DateCreated,SortName"}, "SortOrder": {"Ascending"}, "EnableUserData": {"false"},
@@ -352,6 +365,9 @@ func embyUploadPrimary(base, key, id string, data []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", http.DetectContentType(data))
+	// 裸 http.NewRequest 不走 embyRequest，UA 得自己补：否则 Go 默认 UA 会被
+	// Link 插件当成「用户手动编辑」，给条目打上已干预标记后自动刮削停摆
+	req.Header.Set("User-Agent", uaVicetkLink())
 	embyAuthHeader(req, key)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
@@ -421,6 +437,7 @@ type creditEntry struct {
 }
 
 type titleCredits struct {
+	cast    []tmdbCastMember
 	entries []creditEntry
 	zh      map[int]string // 缓存里已知的中文名：Emby 里的人物可能已经是中文名了
 }
@@ -452,6 +469,23 @@ func fetchTitleCredits(tc *TmdbClient, isTV bool, tmdbID int) (*titleCredits, er
 		return nil, fmt.Errorf("演职员表解析失败")
 	}
 	tcr := &titleCredits{}
+	if isTV {
+		var aggregate struct {
+			Cast []tmdbAggregateCast `json:"cast"`
+		}
+		if err := json.Unmarshal(body, &aggregate); err != nil {
+			return nil, err
+		}
+		tcr.cast = aggregateCastOf(aggregate.Cast)
+	} else {
+		var movie struct {
+			Cast []tmdbCastMember `json:"cast"`
+		}
+		if err := json.Unmarshal(body, &movie); err != nil {
+			return nil, err
+		}
+		tcr.cast = movie.Cast
+	}
 	var ids []int
 	for _, c := range d.Cast {
 		tcr.entries = append(tcr.entries, creditEntry{ID: c.ID, Names: []string{c.Name, c.OriginalName}, Group: "cast"})
@@ -651,16 +685,19 @@ func savePersonMark(pid, name string, tmdbID int, state, note string) {
 
 // personRunner 一次任务的上下文
 type personRunner struct {
-	cfg      personFillCfg
-	tc       *TmdbClient
-	base     string
-	key      string
-	skip     map[string]bool // 记账里还没到期的人物
-	done     map[string]bool // 本轮已处理过的人物（同一个人出现在很多部片里）
-	credits  map[string]*titleCredits
-	results  []personResult
-	handled  int
-	lastTMDB time.Time
+	cfg        personFillCfg
+	tc         *TmdbClient
+	base       string
+	key        string
+	imageReady map[string]bool // 暂缓人物已有可靠头像缓存，Emby 缺图时仍可恢复
+	skip       map[string]bool // 记账里还没到期的人物
+	failed     map[string]bool // 网络/上传失败仍遵守退避
+	done       map[string]bool // 本轮已处理过的人物（同一个人出现在很多部片里）
+	douban     map[string][]vicetkDoubanCelebrity
+	credits    map[string]*titleCredits
+	results    []personResult
+	handled    int
+	lastTMDB   time.Time
 
 	// 同步本地 NFO（embypeoplenfo.go）。nfoSync 为假时整段不做
 	nfoSync bool
@@ -694,12 +731,70 @@ func (r *personRunner) creditsOf(t embyTitleItem) *titleCredits {
 	if c, ok := r.credits[k]; ok {
 		return c
 	}
+	if r.tc == nil {
+		return nil
+	}
+	if r.credits == nil {
+		r.credits = map[string]*titleCredits{}
+	}
 	r.pace()
 	c, err := fetchTitleCredits(r.tc, t.Type == "Series", id)
 	if err != nil {
 		vlog("[演职人员] ○ 《%s》演职员表取不到: %v", t.Name, err)
 	}
 	r.credits[k] = c
+	return c
+}
+
+func (r *personRunner) doubanOf(t embyTitleItem) []vicetkDoubanCelebrity {
+	if r.douban == nil {
+		r.douban = map[string][]vicetkDoubanCelebrity{}
+	}
+	if c, ok := r.douban[t.ID]; ok {
+		return c
+	}
+	year := ""
+	if t.ProductionYear > 0 {
+		year = strconv.Itoa(t.ProductionYear)
+	}
+	kind := "movie"
+	if t.Type == "Series" {
+		kind = "tv"
+	}
+	c := vicetkDoubanPeopleFor(t.Name, year, kind)
+	if t.Type == "Series" {
+		var seasons struct {
+			Items []struct {
+				Name           string `json:"Name"`
+				ProductionYear int    `json:"ProductionYear"`
+				IndexNumber    int    `json:"IndexNumber"`
+			} `json:"Items"`
+		}
+		if err := embyGetJSON(r.base, r.key, "/Items", url.Values{
+			"ParentId": {t.ID}, "IncludeItemTypes": {"Season"},
+			"Fields": {"ProductionYear"}, "EnableUserData": {"false"},
+		}, &seasons); err == nil {
+			base := append([]vicetkDoubanCelebrity(nil), c...)
+			seen := map[string]bool{t.Name + "|" + year: true}
+			for _, s := range seasons.Items {
+				if s.IndexNumber <= 0 || s.ProductionYear <= 0 || s.Name == "" || s.Name == t.Name {
+					continue
+				}
+				sy := strconv.Itoa(s.ProductionYear)
+				key := s.Name + "|" + sy
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				people := vicetkDoubanPeopleFor(s.Name, sy, "tv")
+				c = append(c, doubanSeasonAdditions(base, people, t.People)...)
+			}
+		} else {
+			log.Printf("[演职人员] 《%s》季资料读取失败，保留整剧豆瓣资料", t.Name)
+		}
+	}
+	log.Printf("[演职人员] 《%s》(%s/%s) 豆瓣演职员 %d 位", t.Name, year, kind, len(c))
+	r.douban[t.ID] = c
 	return c
 }
 
@@ -734,16 +829,31 @@ func (r *personRunner) candidates(t embyTitleItem) []embyPersonRef {
 				continue
 			}
 		}
-		if seen[p.ID] {
+		if seen[p.ID] || r.failed[p.ID] {
 			continue
+		}
+		if p.ID != "" && !r.done[p.ID] && r.cfg.personTypeWanted(p.Type) && r.cfg.ZhName {
+			if c, ok := vicetkMatchDouban(r.doubanOf(t), p.Name); ok && hasHan(c.Name) && c.Name != p.Name && (p.Type != "Actor" && p.Type != "GuestStar" || doubanActorNameUsable(c)) {
+				seen[p.ID] = true
+				out = append(out, p)
+				continue
+			}
 		}
 		// 记账暂缓的人物（TMDB 无中文名之类，30 天）也要看头像：欧美演员大多带着这种记账，
 		// 跳过的话他们的远程头像一个月都没人管
 		if r.skip[p.ID] && !r.done[p.ID] && p.ID != "" && r.cfg.personTypeWanted(p.Type) &&
-			r.cfg.Image && p.PrimaryImageTag != "" && r.remotePrimary(p.ID) {
+			r.cfg.Image && ((p.PrimaryImageTag == "" && r.imageReady[p.ID]) ||
+			(p.PrimaryImageTag != "" && r.remotePrimary(p.ID))) {
 			seen[p.ID] = true
 			out = append(out, p)
 			continue
+		}
+		if r.skip[p.ID] && !r.done[p.ID] && p.ID != "" && r.cfg.Image && p.PrimaryImageTag == "" && r.cfg.personTypeWanted(p.Type) {
+			if c, ok := vicetkMatchDouban(r.doubanOf(t), p.Name); ok && doubanAvatar(c) != "" {
+				seen[p.ID] = true
+				out = append(out, p)
+				continue
+			}
 		}
 		if !r.eligible(p) {
 			continue
@@ -825,7 +935,8 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 	if !hasTmdbID {
 		tmdbID = matchCredit(r.creditsOf(t), name, ref.Type)
 	}
-	if tmdbID <= 0 {
+	directDouban, directMatched := vicetkMatchDouban(r.doubanOf(t), name)
+	if tmdbID <= 0 && !directMatched {
 		res.State = personStateNoMatch
 		res.Note = "《" + t.Name + "》的演职员表里没有同名的人"
 		savePersonMark(ref.ID, name, 0, res.State, res.Note)
@@ -833,15 +944,28 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 	}
 	res.TmdbID = tmdbID
 
-	meta, err := loadPersonMeta(r.tc, tmdbID, r.pace)
-	if err != nil {
-		return fail(tmdbID, fmt.Errorf("TMDB 人物详情: %v", err))
+	var meta model.PersonMeta
+	if tmdbID > 0 {
+		meta, err = loadPersonMeta(r.tc, tmdbID, r.pace)
+		if err != nil && !directMatched {
+			return fail(tmdbID, fmt.Errorf("TMDB 人物详情: %v", err))
+		}
 	}
 
+	dbPerson, dbMatched := vicetkMatchDouban(r.doubanOf(t), name, meta.Name, meta.ZhName)
+	if directMatched {
+		dbPerson, dbMatched = directDouban, true
+	}
+	dbNameUsable := dbMatched && hasHan(dbPerson.Name) && (ref.Type != "Actor" && ref.Type != "GuestStar" || doubanActorNameUsable(dbPerson))
+	if dbNameUsable {
+		meta.ZhName = dbPerson.Name
+	}
 	// 要改成的名字：英文名换中文名，或中文名去掉中间的空白
 	want := ""
 	if r.cfg.ZhName {
-		if !hasHan(name) {
+		if dbNameUsable {
+			want = dbPerson.Name
+		} else if !hasHan(name) {
 			want = meta.ZhName
 		} else if c := cleanPersonName(name); c != name {
 			want = c
@@ -861,10 +985,38 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 			meta.ProfilePath = prof
 		}
 	}
+	// VICETK（zh_name_ai / zh_bio_ai 开关）：TMDB 缺中文名/简介时用 AI 翻译兜底。
+	// 翻出来回填 meta，planPerson 自然走「有新中文名/简介」分支；翻不出保持原状。
+	if r.cfg.ZhNameAI && !hasHan(name) && meta.ZhName == "" {
+		if zh := vicetkAiText("name", name); zh != "" {
+			meta.ZhName = zh
+		}
+	}
+	if r.cfg.ZhBioAI && !hasHan(item.str("Overview")) && meta.ZhBio == "" {
+		if zh := vicetkAiText("bio", item.str("Overview")); zh != "" {
+			meta.ZhBio = zh
+		}
+	}
+
+	// 豆瓣只补 TMDB 缺图；不把其他来源地址写入 TMDB profile_path 缓存。
+	if r.cfg.Image && !hasImage && meta.ProfilePath == "" && dbMatched && doubanAvatar(dbPerson) != "" {
+		data, e := fetchDoubanAvatar(doubanAvatar(dbPerson))
+		if e != nil {
+			return fail(tmdbID, e)
+		}
+		if e = embyUploadPrimary(r.base, r.key, ref.ID, data); e != nil {
+			return fail(tmdbID, e)
+		}
+		hasImage, res.Image = true, true
+		personImgLocal.Store(ref.ID, true)
+	}
 	plan := planPerson(r.cfg, name, item.str("Overview"), hasImage, hasTmdbID, meta, taken)
+	if r.cfg.ZhName && dbNameUsable && dbPerson.Name != name && !taken {
+		plan.newName = dbPerson.Name
+	}
 
 	if plan.uploadImage {
-		data, err := fetchTMDBImage("h632", meta.ProfilePath)
+		data, err := personTMDBImage("h632", meta.ProfilePath)
 		if err != nil {
 			return fail(tmdbID, fmt.Errorf("下载头像失败: %v", err))
 		}
@@ -952,20 +1104,50 @@ func newPersonRunner(h *Handler) (*personRunner, error) {
 		cfg: cfg, tc: tc, base: base, key: key,
 		skip: map[string]bool{}, done: map[string]bool{}, credits: map[string]*titleCredits{}, imaged: map[string]bool{},
 		// 「不刮（交给 Emby）」的库本站一样元数据都不写，NFO 也不改：按库挡在 syncTitleNFO 里
-		nfoSync:      cfg.NFOSync && (cfg.ZhName || cfg.Image),
+		nfoSync:      cfg.NFOSync && (cfg.ZhName || cfg.Image || cfg.RoleTranslate),
 		scrapePolicy: loadLibScrapePolicy(),
 		root:         localMediaRoot(), mapPath: h.mapFromEmbyPath, nfoImgLeft: personNFOImageBudget,
 	}
 	var marks []model.EmbyPersonMark
-	model.DB.Select("person_id").Where("next_at > ?", time.Now()).Find(&marks)
+	model.DB.Select("person_id", "tmdb_id", "state").Where("next_at > ?", time.Now()).Find(&marks)
+	ids := make([]int, 0, len(marks))
+	r.failed = map[string]bool{}
 	for _, m := range marks {
 		r.skip[m.PersonID] = true
+		r.failed[m.PersonID] = m.State == personStateFailed
+		if m.TmdbID > 0 && m.State != personStateFailed {
+			ids = append(ids, m.TmdbID)
+		}
+	}
+	r.imageReady = map[string]bool{}
+	if cfg.Image && len(ids) > 0 {
+		var cached []model.PersonMeta
+		model.DB.Select("tmdb_id").Where("tmdb_id IN ? AND profile_path <> ''", ids).Find(&cached)
+		available := map[int]bool{}
+		for _, m := range cached {
+			available[m.TmdbID] = true
+		}
+		for _, m := range marks {
+			// 网络或上传失败仍遵守退避，缺其他资料不阻挡已缓存头像的恢复。
+			r.imageReady[m.PersonID] = m.State != personStateFailed && available[m.TmdbID]
+		}
 	}
 	return r, nil
 }
 
 // runTitle 处理一部片目里这一轮要补的人物；在停止请求或单次上限处停下
 func (r *personRunner) runTitle(t embyTitleItem) (stopped, capped bool) {
+	// 先建立新增演员引用，再读取服务端分配的人物 ID，使其进入本轮头像/姓名补全。
+	if len(r.doubanOf(t)) > 0 {
+		// 首次刮削已生成中文角色，优先复用同片 NFO，避免入库后又翻译原始角色。
+		r.syncEmbyPeople(t, r.existingNFORoles(t))
+		var page struct {
+			Items []embyTitleItem `json:"Items"`
+		}
+		if err := embyGetJSON(r.base, r.key, "/Items", url.Values{"Ids": {t.ID}, "Fields": {"People,ProviderIds,Path"}, "EnableUserData": {"false"}}, &page); err == nil && len(page.Items) > 0 {
+			t.People = page.Items[0].People
+		}
+	}
 	for _, p := range r.candidates(t) {
 		if personLane.stopRequested() || stopRequestedGlobal() {
 			return true, false
@@ -985,6 +1167,7 @@ func (r *personRunner) runTitle(t embyTitleItem) (stopped, capped bool) {
 	}
 	// 停止 / 达到上限时这部没补完，下次从它接着来，到时再同步
 	r.syncTitleNFO(t)
+	r.syncSeriesChildren(t)
 	return false, false
 }
 
@@ -1059,8 +1242,14 @@ scan:
 	}
 	if stopped || capped || broken {
 		h.savePersonFillCursor(stopAt)
+		// VICETK: 被打断（服务重启/停止请求）的演职任务记录在案——启动恢复钩子
+		// 据此自动重排续跑（手动启用的任务不该因部署重启就无声消失）
+		if stopped {
+			_ = h.Config.SaveSetting(personFillResumeSetting, "1")
+		}
 	} else {
 		h.savePersonFillCursor(0) // 绕满一圈，下次从头
+		_ = h.Config.SaveSetting(personFillResumeSetting, "")
 	}
 	if broken && titles == 0 {
 		return jobOutcome{}, errors.New("读取 Emby 片目失败，详见日志")
@@ -1221,6 +1410,9 @@ func (h *Handler) savePersonFillCursor(n int) {
 	}
 }
 
+// personFillResumeSetting 被中断的演职任务标记（启动恢复用）
+const personFillResumeSetting = "personfill.resume"
+
 // enqueuePersonJob 入队。定时与手动共用一个去重键：排着一个就不再排第二个
 func enqueuePersonJob(h *Handler, source string, priority int) (model.TaskJob, error) {
 	return enqueueJob(h.DB, jobSpec{
@@ -1328,7 +1520,30 @@ func (h *Handler) PersonFillRun(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "未配置 Emby 地址或 API 密钥（系统配置 → Emby）"})
 		return
 	}
-	job, err := enqueuePersonJob(h, "web", jobPriorityManual)
+	var request personJobParams
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&request); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "无效的演职人员补全参数"})
+			return
+		}
+		for _, target := range request.Targets {
+			if target.TmdbID <= 0 || (target.Kind != "tv" && target.Kind != "movie") {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "目标必须提供有效的作品类型和 TMDB 编号"})
+				return
+			}
+		}
+	}
+	var job model.TaskJob
+	var err error
+	if len(request.Targets) > 0 {
+		targets := mergePersonTargets(nil, request.Targets)
+		job, err = enqueueJob(h.DB, jobSpec{
+			Kind: jobKindPerson, Title: personTargetsTitle(targets), DedupeKey: "personfill:manual:" + targets[0].key(),
+			Source: "web", Priority: jobPriorityManual, Params: jobParams{Person: &personJobParams{Targets: targets}},
+		})
+	} else {
+		job, err = enqueuePersonJob(h, "web", jobPriorityManual)
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

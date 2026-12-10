@@ -768,6 +768,16 @@ const ROUTES: Record<string, Route> = {
       error: i === 2 ? '建库失败：HTTP 400 path does not exist' : undefined, warns: i === 1 ? ['实时监控没设上（现在是开）'] : undefined }))
     return { results, ok: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, message: '' }
   },
+  // 批量改元数据保存器：假数据里只有一个库「还不是目标状态」，其余跳过
+  '/emby/libraries/fix-metadata-savers': () => ({
+    ok: 1,
+    failed: [] as { name: string; error: string }[],
+    skipped: [
+      { name: '国产剧', reason: '已经是只开 VICETK NFO' },
+      { name: '合集', reason: '这类库（boxsets）没有元数据保存器' },
+    ],
+    message: '1 个库已改成只开 VICETK NFO，2 个跳过',
+  }),
   '/category/schemes': (_q: URLSearchParams, init?: RequestInit) => {
     const b = mockBody<{ name: string; copy_from: number }>(init)
     const from = mockSchemes.find((s) => s.id === b.copy_from)

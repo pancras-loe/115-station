@@ -120,7 +120,10 @@ func (h *Handler) LocalTitleCollection(c *gin.Context) {
 	var lib model.Library
 	found := false
 	for _, l := range loadLibraries() {
-		if normLibLocal(l.Local) == ll.local {
+		// 本地目录留空的库（VICETK 跟随网盘目录名模式，如 ESrtm 的 local=''）：
+		// 台账里用的前缀是缓存下来的网盘目录名，不能只比 Local 字段，
+		// 否则「认不出这个片目在哪个媒体库」——这里要与 layoutLibsOf 同一套解析
+		if libKeyPrefix(l) == ll.local {
 			lib, found = l, true
 			break
 		}
@@ -193,6 +196,15 @@ func (h *Handler) LocalTitleCollection(c *gin.Context) {
 	}
 	forgetLocalTitles()
 	c.JSON(http.StatusOK, resp)
+}
+
+// libKeyPrefix 库在台账 key 里的那段前缀。Local 留空时按 vicetkLocalNameOfLib
+// 解析（与 ledger.go 的 layoutLibsOf 同源），保证「认片目」与「标记合集」看到的是同一个值
+func libKeyPrefix(lib model.Library) string {
+	if s := normLibLocal(lib.Local); s != "" {
+		return s
+	}
+	return vicetkLocalNameOfLib(lib)
 }
 
 // saveLibCollections 只改库的合集目录这一列（不经整份保存，别的字段不动），并让各处缓存重算

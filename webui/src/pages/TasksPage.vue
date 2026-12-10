@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HTabs from '@/components/hero/HTabs.vue'
 import JobsTab from './tasks/JobsTab.vue'
+import ManualTab from './tasks/ManualTab.vue'
 import HistoryTab from './tasks/HistoryTab.vue'
 import ProbeTab from './tasks/ProbeTab.vue'
 import JobDetail from './tasks/JobDetail.vue'
@@ -28,7 +29,7 @@ import { useTabQuery } from '@/composables/useTabQuery'
 const route = useRoute()
 const router = useRouter()
 const queue = useQueueStore()
-const tab = useTabQuery('jobs')
+const tab = useTabQuery('manual')
 
 // ---- Emby 提前探测状态：页签角标、「进行中」的概况、探测页签三处共用，这里统一轮询 ----
 const probe = ref<ProbeStatus | null>(null)
@@ -63,6 +64,7 @@ const shareOutVisible = computed(() => shareOut.value.enabled || shareOut.value.
 
 const tabs = computed(() => [
   { value: 'jobs', label: '进行中', count: queue.running + queue.queued },
+  { value: 'manual', label: '手动任务' },
   { value: 'history', label: '历史' },
   ...(probeVisible.value || tab.value === 'probe'
     ? [{ value: 'probe', label: 'Emby 探测', count: probe.value?.fail_total ?? 0, countTone: 'warning' as const }]
@@ -119,6 +121,7 @@ onUnmounted(() => {
     <HTabs v-model="tab" :items="tabs" />
     <div class="panel">
       <JobsTab v-if="tab === 'jobs'" :probe="probe" :probe-visible="probeVisible" @open="openJob" @goto="goto" />
+      <ManualTab v-else-if="tab === 'manual'" />
       <HistoryTab v-else-if="tab === 'history'" @open="openJob" />
       <ProbeTab v-else-if="tab === 'probe'" :st="probe" @changed="loadProbe" />
       <RecordsTab v-else-if="tab === 'records'" @open-job="openJob" />

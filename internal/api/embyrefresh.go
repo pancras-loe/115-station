@@ -91,6 +91,14 @@ func (k embyRefreshKind) label() string {
 	return "入库"
 }
 
+// action 刷新通知的动作（Go→插件契约，camelCase：added / deleted）
+func (k embyRefreshKind) action() string {
+	if k == embyRefreshDeleted {
+		return "deleted"
+	}
+	return "added"
+}
+
 // embyItemRefreshMax 同一个媒体库内最多精确刷几个条目，超过就整库刷一次。
 // 精确刷要先按路径查条目 id（一次 GET / 条），批量清理时几百次查询
 // 比整库扫一次还贵 —— 这个阈值就是「省一次全库扫」和「别把 Emby 打爆」的分界
@@ -194,6 +202,71 @@ func notifyEmbyPathsAs(localPaths []string, kind embyRefreshKind, ingest, pan bo
 		return
 	}
 
+	// 删除的 webhook 回声抑制：与走哪条通道无关，必须无条件保留
+	if kind == embyRefreshDeleted {
+		for _, local := range localPaths {
+			markEmbyDeleted(embyPathOf(cfg, local), pan)
+		}
+	}
+
+	// 插件优先：把片目清单交给 Link 插件在 Emby 进程内执行刷新 + 回填 / 只删条目。
+	// 成功则本轮结束（不再直连）；失败（令牌发现失败 / HTTP 错 / 全量拒绝）回退直连
+	if tryNotifyEmbyPlugin(cfg, localPaths, kind) {
+		return
+	}
+
+	notifyEmbyDirect(cfg, localPaths, kind, ingest, verifyLocal...)
+}
+
+// tryNotifyEmbyPlugin 插件优先通道：把片目清单交给 Link 插件进程内执行刷新/回填/删条目。
+// 返回 true 表示插件已受理（本轮结束，不再直连）；false 表示应回退直连。
+func tryNotifyEmbyPlugin(cfg embyRefreshCfg, localPaths []string, kind embyRefreshKind) (ok bool) {
+	token := linkServiceEventToken()
+	if token == "" {
+		return false
+	}
+
+	items := make([]linkRefreshItem, 0, len(localPaths))
+	for _, local := range dedupeStrings(localPaths) {
+		if local == "" {
+			continue
+		}
+		ep := embyPathOf(cfg, local)
+		if ep == "" {
+			continue
+		}
+		items = append(items, linkRefreshItem{
+			Path:         ep,
+			Action:       kind.action(),
+			RestoreMedia: kind == embyRefreshAdded, // 删除不回填
+			ReScrape:     false,
+		})
+	}
+	if len(items) == 0 {
+		return false
+	}
+
+	if err := linkRefreshNotify(cfg.ServerURL, cfg.APIKey, token, items); err != nil {
+		if err == errLinkTokenInvalid {
+			// 令牌可能被 link-service 轮换了：强制重读 state.json 再试一次
+			if fresh := linkServiceEventTokenForce(); fresh != "" && fresh != token {
+				if linkRefreshNotify(cfg.ServerURL, cfg.APIKey, fresh, items) == nil {
+					log.Printf("[Emby] ✔ 已通知 Link 插件刷新（%s）：%d 条（令牌轮换后重试成功）", kind.label(), len(items))
+					return true
+				}
+			}
+		}
+		log.Printf("[Emby] ○ 插件刷新通知未受理，回退直连：%v", err)
+		return false
+	}
+
+	log.Printf("[Emby] ✔ 已通知 Link 插件刷新（%s）：%d 条", kind.label(), len(items))
+	return true
+}
+
+// notifyEmbyDirect 直连 Emby API 的原有三级降级（条目刷→库刷→/Library/Media/Updated）。
+// 插件通道失败时的兜底，逻辑与改造前完全一致。
+func notifyEmbyDirect(cfg embyRefreshCfg, localPaths []string, kind embyRefreshKind, ingest bool, verifyLocal ...string) {
 	// 媒体库列表懒加载：删条目与下面的分桶共用一次查询，
 	// 而挂载掉线那种「一个请求都不该发」的情况下一次也不查
 	var libs []embyMediaFolder
@@ -206,13 +279,6 @@ func notifyEmbyPathsAs(localPaths []string, kind embyRefreshKind, ingest, pan bo
 	}
 
 	if kind == embyRefreshDeleted {
-		// 这批删除是本站自己做的（洗版让位、增量同步清 strm、深度删除）。
-		// Emby 处理完会把 library.deleted 推回来，那条事件不该再当成
-		// 「有人在 Emby 里删了东西」推一条通知给用户；
-		// 网盘删除引起的（pan）另记一笔，webhook 那边改推「网盘删除」
-		for _, local := range localPaths {
-			markEmbyDeleted(embyPathOf(cfg, local), pan)
-		}
 		// 精确删掉的路径不再进入刷新流程；全删干净就整轮结束
 		if localPaths = embyDeleteItems(cfg, loadLibs, localPaths); len(localPaths) == 0 {
 			return
@@ -745,6 +811,7 @@ var (
 	embyChangeMu  sync.Mutex
 	embyRenamedAt = map[string]time.Time{} // 库内改名/移动后的新路径（本地路径）
 	embyFreshAt   = map[string]time.Time{} // 同窗口内真正新增的内容（本地路径）
+	embyMetaAt    = map[string]time.Time{} // 本站刚写过元数据的路径（本地路径，见下方说明）
 )
 
 // markEmbyRenamed 这些本地路径是库内改名/移动的产物（文件或整个目录）
@@ -752,6 +819,16 @@ func markEmbyRenamed(localPaths ...string) { markEmbyChange(embyRenamedAt, local
 
 // markEmbyFreshAdded 这些本地路径底下真的新增了内容
 func markEmbyFreshAdded(localPaths ...string) { markEmbyChange(embyFreshAt, localPaths) }
+
+// markEmbyMetaRewrite 这些本地路径的元数据刚被本站写过（NFO 改写 / Emby People 写回）。
+//
+// 演职人员中文化会动两处：本地 NFO（中文演员名/角色名）与 Emby 条目的 People
+// （POST /Items/{id} 整 DTO）。Emby 一旦发现条目元数据变了就会重新识别，随后推一条
+// library.new —— 片子早在库里躺着，这不是新入库。
+// 2026-12-05 现场：40 部片同步角色，十几秒后 Emby 连推 40 条入库事件，
+// TG 把整库又从头发了一遍卡片，用户看到的就是「相同影片重复入库」。
+// 记目录（不是单个 strm）：Emby 报的可能是影片目录、也可能是里面的 .strm，双向前缀都能命中
+func markEmbyMetaRewrite(localPaths ...string) { markEmbyChange(embyMetaAt, localPaths) }
 
 func markEmbyChange(store map[string]time.Time, localPaths []string) {
 	embyChangeMu.Lock()
@@ -766,13 +843,36 @@ func markEmbyChange(store map[string]time.Time, localPaths []string) {
 }
 
 func pruneEmbyChanges(now time.Time) {
-	for _, store := range []map[string]time.Time{embyRenamedAt, embyFreshAt} {
+	for _, store := range []map[string]time.Time{embyRenamedAt, embyFreshAt, embyMetaAt} {
 		for k, t := range store {
 			if now.Sub(t) > embySelfRenameTTL {
 				delete(store, k)
 			}
 		}
 	}
+}
+
+// embyMetaEcho 这条入库事件是不是本站刚写元数据引起的回声。
+//
+// 只认「事件路径就是标记路径，或落在它之下」这一向：标记记的是具体片目目录
+// （电影目录 / 剧集目录），Emby 报的要么是它本身（Series / Movie 条目），
+// 要么是里面的 .strm。反过来（事件路径更浅，比如分类目录）不算 —— 那已经
+// 覆盖了同一分类下的其他片，真来了新片会被误吞。
+// 也不看 embyFreshAt：NFO / People 的改动只落在这一部片目里
+func embyMetaEcho(localPath string) bool {
+	key := embyDelKey(localPath)
+	if key == "" {
+		return false
+	}
+	embyChangeMu.Lock()
+	defer embyChangeMu.Unlock()
+	pruneEmbyChanges(time.Now())
+	for k := range embyMetaAt {
+		if key == k || strings.HasPrefix(key, k+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // embyRenameEcho 这条入库事件是不是本站改名/移动动作的回声。
@@ -1061,6 +1161,22 @@ func embyPathUnder(embyPath string, locations []string) bool {
 	return false
 }
 
+// embyLibNameOf 这条 Emby 视角的路径属于哪个媒体库。
+// 返回 (库名, 能不能判定)：库列表为空 / 路径为空时判不了（known=false），
+// 能判定但一个库都不命中时返回 ("", true) —— 调用方要区分「库外」和「问不到」，
+// 混起来会把库内改名误判成移出媒体库（进而删掉本地 STRM）
+func embyLibNameOf(embyPath string, libs []embyMediaFolder) (string, bool) {
+	if len(libs) == 0 || embyPath == "" {
+		return "", false
+	}
+	for _, lib := range libs {
+		if embyPathUnder(embyPath, lib.Locations) {
+			return lib.Name, true
+		}
+	}
+	return "", true
+}
+
 // embyLocationsUnder 媒体库的目录是否在 ancestor 【下面】（反向包含）。
 // 只算严格在下面的：相等那种情况由 embyPathUnder 的正向判断先接走了
 func embyLocationsUnder(locations []string, ancestor string) bool {
@@ -1099,10 +1215,11 @@ func embyPathStrictlyUnder(embyPath string, libs []embyMediaFolder) bool {
 // 官方 VirtualFolders/Query 返回 Locations 与 ItemId；MediaFolders 的 BaseItemDto
 // 没有 Locations，按它匹配会把所有媒体库都当成路径映射错误。
 type embyMediaFolder struct {
-	ID        string   `json:"Id"`
-	ItemID    string   `json:"ItemId"`
-	Name      string   `json:"Name"`
-	Locations []string `json:"Locations"`
+	LibraryOptions scrapeLocale `json:"LibraryOptions"`
+	ID             string       `json:"Id"`
+	ItemID         string       `json:"ItemId"`
+	Name           string       `json:"Name"`
+	Locations      []string     `json:"Locations"`
 }
 
 func embyMediaFolders(cfg embyRefreshCfg) []embyMediaFolder {
