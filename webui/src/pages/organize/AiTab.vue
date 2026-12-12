@@ -22,11 +22,47 @@ const { model, saving, save, reset } = useSetting('org-gpt', {
   url: 'https://api.deepseek.com',
   key: '',
   model: '',
+  /** VICETK：服务商预设 siliconflow / deepseek / openai_compat / 空=自定义 */
+  provider: '',
   /** AI 判定出来的结果：off 直接入库 / auto 按分数 / force 一律等人工确认 */
   confirm_mode: 'auto' as 'off' | 'auto' | 'force',
   /** auto 模式下的自动入库线（0-100） */
   min_score: 80,
 })
+
+/** VICETK：服务商预设（选即自动填 base_url，仍可手动改） */
+const PROVIDERS = [
+  { label: '硅基流动', value: 'siliconflow', url: 'https://api.siliconflow.cn/v1' },
+  { label: 'DeepSeek', value: 'deepseek', url: 'https://api.deepseek.com/v1' },
+  { label: 'OpenAI 兼容', value: 'openai_compat', url: 'https://api.openai.com/v1' },
+  { label: '自定义', value: '', url: '' },
+]
+function onProviderChange(p: string) {
+  model.value.provider = p
+  const preset = PROVIDERS.find((x) => x.value === p)
+  if (preset && preset.url) model.value.url = preset.url
+}
+
+/** VICETK：拉取模型列表（下拉选择） */
+const modelOptions = ref<string[]>([])
+const fetchingModels = ref(false)
+async function fetchModels() {
+  if (!model.value.key.trim()) {
+    message.warning('先填 API 密钥再获取模型')
+    return
+  }
+  fetchingModels.value = true
+  try {
+    const d = await configApi.listAiModels({ provider: model.value.provider, key: model.value.key, url: model.value.url })
+    modelOptions.value = d.models ?? []
+    if (!modelOptions.value.length) message.error('没拉到模型列表：检查密钥和服务商地址')
+    else message.success(`拉到 ${modelOptions.value.length} 个模型`)
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '拉取模型列表失败')
+  } finally {
+    fetchingModels.value = false
+  }
+}
 
 const CONFIRM_HINT: Record<string, string> = {
   off: 'AI 判定出来的结果和规则识别的一样，直接走后续整理，不停下来。',
@@ -38,6 +74,9 @@ const banner = ref<BannerState | null>(null)
 const testing = ref(false)
 const checking = ref(false)
 
+/** VICETK：翻译测试结果（人名 + 句子），连上后展示模型翻译质量 + 标准答案对照 */
+const translateResult = ref<{ src: string; dst: string; want?: string; exact: boolean }[]>([])
+
 /** 跑一遍后端校验并把结果画到 banner 上；返回是否通过 */
 async function runTest(pendingTitle: string): Promise<boolean> {
   banner.value = { status: 'pending', title: pendingTitle }
@@ -47,14 +86,23 @@ async function runTest(pendingTitle: string): Promise<boolean> {
     banner.value = d.ok
       ? {
           status: 'ok',
-          title: '连接成功',
+          title: '连接成功 · 翻译测试',
           detail: d.endpoint,
           trailing: d.latency_ms ? `${d.latency_ms}ms` : undefined,
         }
       : { status: 'err', title: '连接失败', detail: [d.endpoint, d.error].filter(Boolean).join(' — ') }
+    if (d.ok && d.name_result) {
+      translateResult.value = [
+        { src: d.name!, dst: d.name_result!, want: d.name_want, exact: true },
+        { src: d.sentence!, dst: d.sentence_result!, want: d.sentence_want, exact: false },
+      ]
+    } else {
+      translateResult.value = []
+    }
     return !!d.ok
   } catch (e) {
     banner.value = { status: 'err', title: '连接失败', detail: e instanceof Error ? e.message : '' }
+    translateResult.value = []
     return false
   }
 }
@@ -150,6 +198,9 @@ async function saveChecked() {
     <FieldRow label="启用" tip="规则识别全部落空时的最后一环：先把原始文件名和所在目录交给大模型，让它说出片名、年份、类型和季集再搜 TMDB；还搜不中，就把 TMDB 搜到的几个候选交给它挑。接口按 OpenAI 协议调用：地址即各家文档里给的 base_url，后面追加 /chat/completions。关闭后整理流程完全不碰模型接口，下面填好的配置原样留着。开启时保存会先校验三项必填与接口连通性，通不过不落库。">
       <HSwitch v-model="model.enabled" />
     </FieldRow>
+    <FieldRow :required="model.enabled" :error="errorOf('url')" label="AI 服务商" tip="选服务商自动填好 base_url（仍可手动改）；「自定义」给 Ollama / vLLM 等任意 OpenAI 兼容接口用。">
+      <HSegmented v-model="model.provider" size="sm" :options="PROVIDERS" @update:model-value="(v) => onProviderChange(String(v))" />
+    </FieldRow>
     <FieldRow :required="model.enabled" :error="errorOf('url')" label="API 地址" tip="填各家文档给的 base_url：DeepSeek 是 https://api.deepseek.com，OpenAI 是 https://api.openai.com/v1（/v1 属于地址的一部分，这里不会替你猜）。填整条完整路径也认。">
       <HInput v-model="model.url" :status="errorOf('url') ? 'error' : undefined" placeholder="如 https://api.deepseek.com" />
     </FieldRow>
@@ -162,8 +213,14 @@ async function saveChecked() {
         placeholder="sk-xxx"
       />
     </FieldRow>
-    <FieldRow :required="model.enabled" :error="errorOf('model')" label="模型名称" tip="用于识别的模型名称，如 deepseek-flash、Qwen2.5-7B-Instruct 等。">
-      <HInput v-model="model.model" :status="errorOf('model') ? 'error' : undefined" placeholder="如 deepseek-flash" />
+    <FieldRow :required="model.enabled" :error="errorOf('model')" label="模型名称" tip="填密钥后点「获取模型」拉列表选择，也能直接手填（列表里没有的照样能填）。">
+      <div class="model-row">
+        <HInput v-model="model.model" :status="errorOf('model') ? 'error' : undefined" placeholder="如 deepseek-chat" :input-attrs="{ list: 'ai-model-list' }" />
+        <HButton variant="tertiary" :loading="fetchingModels" @click="fetchModels">获取模型</HButton>
+      </div>
+      <datalist id="ai-model-list">
+        <option v-for="m in modelOptions" :key="m" :value="m" />
+      </datalist>
     </FieldRow>
 
     <FieldRow
@@ -198,6 +255,25 @@ async function saveChecked() {
       <HButton variant="tertiary" :disabled="checking || saving || testing" @click="reset">重置配置</HButton>
     </FormActions>
     <TestBanner :state="banner" />
+    <div v-if="translateResult.length" class="tr-test">
+      <p class="tr-title">翻译测试（附标准译法，对照判断模型翻译是否正确）：</p>
+      <div v-for="(r, i) in translateResult" :key="i" class="tr-item">
+        <div class="tr-src">{{ r.src }}</div>
+        <div class="tr-result">
+          <span class="tr-arrow">→</span>
+          <span class="tr-dst" :class="r.exact && r.want && r.dst !== r.want ? 'tr-wrong' : ''">
+            {{ r.dst || '（无输出）' }}
+            <span v-if="r.exact && r.want" class="tr-badge" :class="r.dst === r.want ? 'tr-ok' : 'tr-bad'">
+              {{ r.dst === r.want ? '✓ 正确' : '✗ 译错' }}
+            </span>
+          </span>
+        </div>
+        <div v-if="r.want && r.dst !== r.want" class="tr-want-line">
+          <span class="tr-want-label">标准译法</span>
+          <span class="tr-want-dst">{{ r.want }}</span>
+        </div>
+      </div>
+    </div>
   </SectionCard>
 </template>
 
@@ -211,11 +287,103 @@ async function saveChecked() {
   line-height: 1.7;
   color: var(--muted);
 }
+/* VICETK：模型名输入 + 获取模型按钮 */
+.model-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.model-row :deep(.h-input) {
+  flex: 1;
+}
 .lead :deep(svg) {
   flex-shrink: 0;
   margin-top: 4px;
 }
 .lead-sub {
   margin: -4px 0 8px;
+}
+/* VICETK：翻译测试结果展示 */
+.tr-test {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-bg-raised);
+}
+.tr-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--c-text-3);
+}
+.tr-item {
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--c-border);
+}
+.tr-item:last-child {
+  border-bottom: 0;
+}
+.tr-src {
+  color: var(--c-text-3);
+  font-size: 12.5px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.tr-result {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.tr-arrow {
+  color: var(--c-text-3);
+  flex-shrink: 0;
+}
+.tr-dst {
+  color: var(--c-text-1);
+  font-weight: 600;
+  word-break: break-word;
+  flex: 1;
+  min-width: 0;
+}
+.tr-dst.tr-wrong {
+  color: var(--c-danger);
+}
+.tr-badge {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.tr-badge.tr-ok {
+  background: var(--c-success-soft);
+  color: var(--c-success);
+}
+.tr-badge.tr-bad {
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
+}
+.tr-want-line {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.tr-want-label {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  font-size: 11px;
+  color: var(--c-success);
+  background: var(--c-success-soft);
+  border-radius: 3px;
+}
+.tr-want-dst {
+  color: var(--c-success);
+  font-weight: 600;
 }
 </style>

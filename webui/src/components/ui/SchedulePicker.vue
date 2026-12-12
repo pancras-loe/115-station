@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import HSelect, { type SelectOption } from '@/components/hero/HSelect.vue'
+import HComboSelect from '@/components/hero/HComboSelect.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
 import CronField from '@/components/ui/CronField.vue'
 import { syncApi } from '@/api'
@@ -166,7 +167,7 @@ watch(
         <template v-if="mode === 'hours'">
           <div class="w-step"><HSelect v-model="s.every" :options="hourStepOpts" :disabled="off" aria-label="间隔" /></div>
           <span class="word">第</span>
-          <div class="w-num"><HSelect v-model="s.minute" :options="minuteOpts" :disabled="off" aria-label="分" /></div>
+          <div class="w-num"><HComboSelect v-model="s.minute" :options="minuteOpts" :disabled="off" creatable aria-label="分" placeholder="分" /></div>
         </template>
         <template v-if="mode === 'minutes'">
           <div class="w-step"><HSelect v-model="s.every" :options="minuteStepOpts" :disabled="off" aria-label="间隔" /></div>
@@ -176,8 +177,8 @@ watch(
           <div class="w-num"><HSelect v-model="s.toHour" :options="toOpts" :disabled="off" aria-label="到几点" /></div>
         </template>
         <template v-if="mode === 'daily' || mode === 'weekly' || mode === 'monthly'">
-          <div class="w-num"><HSelect v-model="s.hour" :options="hourOpts" :disabled="off" aria-label="时" /></div>
-          <div class="w-num"><HSelect v-model="s.minute" :options="minuteOpts" :disabled="off" aria-label="分" /></div>
+          <div class="w-num"><HComboSelect v-model="s.hour" :options="hourOpts" :disabled="off" creatable aria-label="时" placeholder="时" /></div>
+          <div class="w-num"><HComboSelect v-model="s.minute" :options="minuteOpts" :disabled="off" creatable aria-label="分" placeholder="分" /></div>
         </template>
       </div>
 
@@ -242,8 +243,22 @@ watch(
 .w-step {
   width: 120px;
 }
+/* 全局 .select--secondary 有 min-width:160px（hero-adapter.css），把这里的小框顶重叠了；
+   :deep 覆盖为各槽位的真实宽度（时/分输入框 74px） */
 .w-num {
-  width: 92px;
+  width: 76px;
+}
+.w-num :deep(.select) {
+  min-width: 0;
+  width: 100%;
+}
+.w-num :deep(.select__trigger) {
+  min-width: 0;
+  width: 100%;
+}
+.w-step :deep(.select),
+.w-step :deep(.select__trigger) {
+  min-width: 0;
 }
 .word {
   font-size: 13px;

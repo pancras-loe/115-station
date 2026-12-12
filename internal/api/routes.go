@@ -221,6 +221,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/config/setting", h.SaveSetting)
 		protected.GET("/config/secret", h.RevealSecret)
 		protected.POST("/config/test-ai", h.TestAIConnection)
+		protected.POST("/config/ai/models", h.ListAIModels)
 		protected.POST("/config/test-tmdb", h.TestTMDBConnection)
 
 		// Emby 连接测试
@@ -257,6 +258,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/sync/strm-rebase", h.StrmRebase)
 		// 深度删除（本地已删、网盘还在）：上一条的镜像，删的是网盘源文件。
 		protected.GET("/sync/deep-delete/records", h.ListDeepDeleteRecords)
+		// 撤销一次「只清本地」的删除：清掉墓碑，下次全量同步会把 STRM 生成回来
+		protected.POST("/sync/deep-delete/records/:id/restore", h.RestoreDeepDelete)
 		protected.GET("/emby/webhook-status", h.EmbyWebhookStatus)
 
 		// Cron 未来运行时间预览（校验表达式是否正确）
