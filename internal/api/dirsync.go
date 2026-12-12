@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -35,11 +35,13 @@ import (
 // 只做主号的库：网盘文件页本身只浏览主号。
 
 // dirSyncJobParams 入队参数。位置在执行时按 Cookie 通道重新查一次（排队期间目录可能又改了名），
-// Chain 只在查不到祖先链时兜底（OpenAPI 独立模式）
+// Chain 只在查不到祖先链时兜底（OpenAPI 独立模式）。
+// FileID 非空时只同步目录第一层里的这一个文件（外部离线单文件直接落到媒体库根目录时用，不递归扫整库）
 type dirSyncJobParams struct {
-	Cid   string        `json:"cid"`
-	Name  string        `json:"name"`
-	Chain []browseCrumb `json:"chain,omitempty"`
+	Cid    string        `json:"cid"`
+	FileID string        `json:"file_id,omitempty"`
+	Name   string        `json:"name"`
+	Chain  []browseCrumb `json:"chain,omitempty"`
 }
 
 func init() {
@@ -140,6 +142,9 @@ func execDirSyncJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if p == nil || p.Cid == "" {
 		return jobOutcome{}, errors.New("任务参数错误：缺少目录")
 	}
+	if job.Source == "offline" && offlineSyncSettle > 0 {
+		time.Sleep(offlineSyncSettle) // 沉淀：115 刚完成离线任务时目录列表偶尔晚 1~2 秒刷出
+	}
 	r, err := h.executeDirSync(*p)
 	if err != nil {
 		return jobOutcome{}, err
@@ -194,9 +199,17 @@ func (h *Handler) executeDirSync(p dirSyncJobParams) (dirSyncResult, error) {
 		}
 		return dirSyncResult{}, fmt.Errorf("查目录位置失败: %w", err)
 	}
-	idx, why := dirSyncBlock(chain, h.workspaceRoles())
+	roles := h.offlineDropRoles()
+	idx, why := dirSyncBlock(chain, roles)
+	singleInRoot := false
 	if why != "" {
-		return dirSyncResult{}, errors.New(why)
+		// 单文件直接落在媒体库根目录：只允许扫这一个文件，绝不递归扫整库
+		if p.FileID != "" && len(chain) > 0 && roles[chain[len(chain)-1].Cid] == "library" {
+			idx = len(chain) - 1
+			singleInRoot = true
+		} else {
+			return dirSyncResult{}, errors.New(why)
+		}
 	}
 	cookie, _ := h.get115Cookie()
 	t, err := dirSyncTargetOf(chain, idx, loadLibraries(), cookie)
@@ -204,7 +217,7 @@ func (h *Handler) executeDirSync(p dirSyncJobParams) (dirSyncResult, error) {
 		return dirSyncResult{}, err
 	}
 	skipCids, _ := h.orgSkipCids(t.libCid)
-	if skipCids[p.Cid] {
+	if !singleInRoot && skipCids[p.Cid] {
 		return dirSyncResult{}, errors.New("这个目录是整理工作区，不生成 STRM")
 	}
 	ops, err := h.newPan115Ops()
@@ -218,8 +231,47 @@ func (h *Handler) executeDirSync(p dirSyncJobParams) (dirSyncResult, error) {
 	}
 	filter.assetExts[".nfo"] = true
 
-	log.Printf("[同步] ▶ 指定目录同步开始：%s（cid=%s）", t.prefix, p.Cid)
 	var videos, assets []remoteFile
+	if p.FileID != "" {
+		log.Printf("[同步] ▶ 单文件定向同步开始：%s（cid=%s fid=%s）", t.prefix, p.Cid, p.FileID)
+		entries, lerr := listAllEntries(ops, p.Cid)
+		if lerr != nil {
+			return dirSyncResult{}, fmt.Errorf("列 115 目录失败: %w", lerr)
+		}
+		for _, d := range entries {
+			fid := nilSprint(d["fid"])
+			if fid == "" || fid != p.FileID {
+				continue
+			}
+			rf := remoteFile{
+				Fid:      fid,
+				PickCode: nilSprint(d["pc"]),
+				Name:     nilSprint(d["n"]),
+				Path:     t.prefix,
+				Size:     anyUnix(d["s"]),
+				Sha1:     nilSprint(d["sha"]),
+			}
+			ext := strings.ToLower(path.Ext(rf.Name))
+			if filter.videoExts[ext] {
+				videos = append(videos, rf)
+			} else if filter.assetExts[ext] {
+				assets = append(assets, rf)
+			}
+			break
+		}
+		setJobProgress(fmt.Sprintf("落盘：视频 %d + 附属 %d", len(videos), len(assets)), progressKeep, progressKeep, "")
+		r := h.applySingleFileSync(ops, localRoot, t.prefix, videos, assets)
+		prefixAbs := filepath.Join(localRoot, filepath.FromSlash(r.prefix))
+		handedOff := enqueueSyncScrape(h.DB, r.newStrms, prefixAbs)
+		if !handedOff && len(r.refresh) > 0 {
+			notifyEmbyPaths(dedupeStrings(r.refresh), embyRefreshAdded)
+		}
+		log.Printf("[同步] ✓ 单文件定向同步完成：%s，视频 %d（新增 STRM %d，已存在 %d），附属下载 %d",
+			r.prefix, r.videos, r.st.StrmCreated, r.st.StrmExisting, r.st.AssetsDownloaded)
+		return r, nil
+	}
+
+	log.Printf("[同步] ▶ 指定目录同步开始：%s（cid=%s）", t.prefix, p.Cid)
 	// 只走标准模式：快速模式拉的是整棵树的导出，一个目录用不着
 	if _, _, err := h.collectSyncFiles(ops, cookie, "normal", p.Cid, t.prefix, &videos, &assets, filter, skipCids,
 		func(s string) { setJobProgress(s, progressKeep, progressKeep, "") }); err != nil {
@@ -240,6 +292,21 @@ func (h *Handler) executeDirSync(p dirSyncJobParams) (dirSyncResult, error) {
 	log.Printf("[同步] ✓ 指定目录同步完成：%s，视频 %d（新增 STRM %d，已存在 %d），附属下载 %d，目录跟着改名 %d 个，文件换位置 %d 个，失效 %d",
 		r.prefix, r.videos, r.st.StrmCreated, r.st.StrmExisting, r.st.AssetsDownloaded, len(r.moved), r.movedFiles, r.orphans)
 	return r, nil
+}
+
+// applySingleFileSync 单文件落盘（只写这一个文件，不做全目录失效标记）
+func (h *Handler) applySingleFileSync(ops *pan115Ops, localRoot, prefix string, videos, assets []remoteFile) dirSyncResult {
+	r := dirSyncResult{prefix: prefix, videos: len(videos), assets: len(assets)}
+	if len(videos) == 0 && len(assets) == 0 {
+		return r
+	}
+	domain, format, keepExt, skipExist := h.getStrmConfig()
+	r.st = applySyncResults(h.DB, ops, videos, assets, localRoot, domain, format, keepExt, skipExist, "", tombstoneSet{})
+	if r.st.StrmCreated+r.st.AssetsDownloaded > 0 {
+		r.refresh = append(r.refresh, filepath.Join(localRoot, filepath.FromSlash(prefix)))
+	}
+	r.newStrms = append(r.newStrms, r.st.Written...)
+	return r
 }
 
 // applyDirSync 遍历结果落盘（不发 115 读目录请求；附属文件要下载时取直链）。
@@ -275,70 +342,39 @@ func (h *Handler) applyDirSync(ops *pan115Ops, localRoot, libLocal, prefix strin
 	}
 
 	// 2. 照常落盘：已经搬到位的内容一致，算「已存在」
+	//
+	// 这里**不**按删除墓碑跳过：手动点「同步 STRM」就是明确要这个目录的东西在，
+	// 之前的删除意图到此为止，顺手把这块的墓碑清掉（否则下一次全量同步又给它跳过）
 	domain, format, keepExt, skipExist := h.getStrmConfig()
-	r.st = applySyncResults(h.DB, ops, videos, assets, localRoot, domain, format, keepExt, skipExist, "")
+	if n := clearTombstonesUnder(h.DB, prefix); n > 0 {
+		log.Printf("[同步] ○ 手动同步「%s」：顺带清掉 %d 条删除记录（这块之前删过）", prefix, n)
+	}
+	r.st = applySyncResults(h.DB, ops, videos, assets, localRoot, domain, format, keepExt, skipExist, "", tombstoneSet{})
 
-	// 3. 还在旧位置的单个文件：新位置写好了（台账已换成新路径），旧的删掉
+	// 3. 还在旧位置的单个文件：新位置写好了（台账已换成新路径），旧的删掉。
+	// 「移动 / 改名 = 删除旧 > 新增新」里删除那一半，与增量同步共用（incrmove.go）
 	after := h.ledgerRelsOf(fids)
-	// 台账里原来就有的 fid 不是新片（改名搬过来、或换了直链配置重写的），同步后自动刮削不收
-	echo := map[string]bool{}
-	type staleDir struct{ dir, stop string }
-	var staleDirs []staleDir
-	for _, fid := range fids {
-		old, had := before[fid]
-		now, ok := after[fid]
-		if had && ok {
-			echo[now] = true
-		}
-		if !had || !ok || old == now {
-			continue
-		}
-		if h.ledgerRelTaken(old) {
-			continue // 旧路径已被别的文件占着（同基名换写法等），不删
-		}
-		abs := filepath.Join(localRoot, filepath.FromSlash(old))
-		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
-			log.Printf("[同步] ○ 清理旧位置失败 %s: %v", old, err)
-			continue
-		}
-		dropStrmCompanions(localRoot, old)
-		r.movedFiles++
-		r.deleted = append(r.deleted, abs)
-		markEmbyRenamed(filepath.Join(localRoot, filepath.FromSlash(now)))
-		// 往上收到改了名的那一级为止（「剧/A/Season 1」→「剧/B/Season 1」收到「剧/A」）；只是文件改名就只看它所在的目录
-		oldDir := path.Dir(old)
-		stop, _ := renameRootOf(oldDir, path.Dir(now))
-		if stop == "" {
-			stop = oldDir
-		}
-		staleDirs = append(staleDirs, staleDir{oldDir, stop})
-	}
-	libAbs := filepath.Join(localRoot, filepath.FromSlash(libLocal))
-	done := map[string]bool{}
-	for _, sd := range staleDirs {
-		// 只收这次搬空的旧目录：purgeStaleTitleDir 只在没有 STRM、台账里也没有行时才删元数据
-		if done[sd.dir] || !strings.HasPrefix(sd.stop, libLocal+"/") {
-			continue
-		}
-		done[sd.dir] = true
-		for d := sd.dir; ; d = path.Dir(d) {
-			purgeStaleTitleDir(localRoot, d)
-			if d == sd.stop || !strings.HasPrefix(d, sd.stop+"/") {
-				break
-			}
-		}
-		removeEmptyParents(filepath.Join(localRoot, filepath.FromSlash(sd.dir)), libAbs)
-	}
+	removedPaths, movedFiles, echo := h.cleanStaleAfterMove(localRoot, libLocal, before, after)
+	r.deleted = append(r.deleted, removedPaths...)
+	r.movedFiles += movedFiles
 	if r.movedFiles > 0 {
 		r.refresh = append(r.refresh, filepath.Join(localRoot, filepath.FromSlash(prefix)))
 	}
 	if r.st.StrmCreated+r.st.AssetsDownloaded > 0 {
 		r.refresh = append(r.refresh, filepath.Join(localRoot, filepath.FromSlash(prefix)))
 	}
+	// 这次整目录搬过来的新位置：里面的 STRM 是同一批文件换了地方重建的，
+	// 不是新片。台账 rel_path 已被 relocateLocalDir 换成新路径，
+	// before/after 一致，cleanStaleAfterMove 的 echo 认不出来，这里补一刀
+	movedTo := make([]string, 0, len(r.moved))
+	for _, m := range r.moved {
+		movedTo = append(movedTo, m.to)
+	}
 	for _, rel := range r.st.Written {
-		if !echo[rel] {
-			r.newStrms = append(r.newStrms, rel)
+		if echo[rel] || underAnyDir(rel, movedTo) {
+			continue
 		}
+		r.newStrms = append(r.newStrms, rel)
 	}
 
 	// 4. 台账里在这个目录下、这次没见到的：同全量，打开检测才标失效，删除由用户确认

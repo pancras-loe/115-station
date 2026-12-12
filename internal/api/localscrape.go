@@ -975,13 +975,20 @@ func syncScrapeKeys(layout libCategoryLayout, rels []string) (keys []string, out
 // enqueueSyncScrape 增量同步收尾：本轮新写的 STRM 所在片目入刮削队列。
 // refresh 是增量本来要刷的 Emby 目录（本地绝对路径，可空）；返回 true 表示刷新交给了刮削任务，
 // 增量不必再刷（刮完只刷一次，Emby 第一次扫到时 NFO 已经在了）
+//
+// 每个「不刮」的分支都要留下一行原因，方便排查是没开开关、库设成了只手动刮，还是 TMDB 没配
 func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bool) {
 	if len(rels) == 0 {
 		return false
 	}
 	cfg := loadScrapeCfg()
 	policy := loadLibScrapePolicy()
-	if !policy.any(libScrapeAuto) || !(cfg.WriteNFO || cfg.WriteImages) {
+	if !policy.any(libScrapeAuto) {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：没有任何媒体库设为「自动刮新片」", len(rels))
+		return false
+	}
+	if !(cfg.WriteNFO || cfg.WriteImages) {
+		log.Printf("[影视刮削] ○ 本轮新建 %d 个 STRM，但不自动刮：NFO 和图片下载均未开启", len(rels))
 		return false
 	}
 	if cfg.LocalRoot == "" {
@@ -1004,6 +1011,9 @@ func enqueueSyncScrape(db *gorm.DB, rels []string, refresh string) (handedOff bo
 		}
 	}
 	if len(keys) == 0 {
+		if len(all) > 0 {
+			log.Printf("[影视刮削] ○ 本轮增量识别出 %d 个片目，但所在媒体库未开启「自动刮新片」，跳过", len(all))
+		}
 		return false
 	}
 	if len(keys) > syncScrapeMaxTitles {

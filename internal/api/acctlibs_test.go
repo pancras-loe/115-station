@@ -170,7 +170,7 @@ func TestApplySyncResultsAcctFiles(t *testing.T) {
 		{Fid: "11", Name: "主号片.mkv", Path: "影视/电影/主号片", PickCode: "pcmain"},
 		{Fid: "12", Name: "副号片.mkv", Path: "副号电影/副号片", PickCode: "pcextra", Acct: 2},
 	}
-	st := applySyncResults(model.DB, &pan115Ops{}, videos, nil, root, "http://h:6086", "pick_code", false, false, "")
+	st := applySyncResults(model.DB, &pan115Ops{}, videos, nil, root, "http://h:6086", "pick_code", false, false, "", tombstoneSet{})
 	if st.StrmCreated != 2 {
 		t.Fatalf("应写两个 STRM：%+v", st)
 	}
@@ -195,7 +195,7 @@ func TestApplySyncResultsAcctFiles(t *testing.T) {
 	}
 	// fid 跨账号撞了：不覆盖别的账号的行
 	clash := []remoteFile{{Fid: "11", Name: "撞号.mkv", Path: "副号电影/撞号", PickCode: "pcx", Acct: 2}}
-	applySyncResults(model.DB, &pan115Ops{}, clash, nil, root, "http://h:6086", "pick_code", false, false, "")
+	applySyncResults(model.DB, &pan115Ops{}, clash, nil, root, "http://h:6086", "pick_code", false, false, "", tombstoneSet{})
 	var r11 model.SyncedFile
 	model.DB.Where("file_id = ?", "11").First(&r11)
 	if r11.Account != 0 || r11.RelPath != "影视/电影/主号片/主号片.strm" {

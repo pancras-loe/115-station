@@ -745,6 +745,7 @@ var (
 	embyChangeMu  sync.Mutex
 	embyRenamedAt = map[string]time.Time{} // 库内改名/移动后的新路径（本地路径）
 	embyFreshAt   = map[string]time.Time{} // 同窗口内真正新增的内容（本地路径）
+	embyMetaAt    = map[string]time.Time{} // 本站刚写过元数据的路径（本地路径）
 )
 
 // markEmbyRenamed 这些本地路径是库内改名/移动的产物（文件或整个目录）
@@ -752,6 +753,10 @@ func markEmbyRenamed(localPaths ...string) { markEmbyChange(embyRenamedAt, local
 
 // markEmbyFreshAdded 这些本地路径底下真的新增了内容
 func markEmbyFreshAdded(localPaths ...string) { markEmbyChange(embyFreshAt, localPaths) }
+
+// markEmbyMetaRewrite 这些本地路径的元数据刚被本站写过（NFO 改写 / Emby People 写回），
+// 用于抑制 Emby 重新识别后回推的 library.new 回声
+func markEmbyMetaRewrite(localPaths ...string) { markEmbyChange(embyMetaAt, localPaths) }
 
 func markEmbyChange(store map[string]time.Time, localPaths []string) {
 	embyChangeMu.Lock()
@@ -766,7 +771,7 @@ func markEmbyChange(store map[string]time.Time, localPaths []string) {
 }
 
 func pruneEmbyChanges(now time.Time) {
-	for _, store := range []map[string]time.Time{embyRenamedAt, embyFreshAt} {
+	for _, store := range []map[string]time.Time{embyRenamedAt, embyFreshAt, embyMetaAt} {
 		for k, t := range store {
 			if now.Sub(t) > embySelfRenameTTL {
 				delete(store, k)
@@ -802,6 +807,24 @@ func embyRenameEcho(localPath string) bool {
 		}
 	}
 	return true
+}
+
+// embyMetaEcho 这条入库事件是不是本站刚写过元数据（NFO / Emby People）产生的回声。
+// 只向下匹配（标记的是片目目录，事件报片目目录或里面的单集/strm），绝不向上匹配分类/库根。
+func embyMetaEcho(localPath string) bool {
+	key := embyDelKey(localPath)
+	if key == "" {
+		return false
+	}
+	embyChangeMu.Lock()
+	defer embyChangeMu.Unlock()
+	pruneEmbyChanges(time.Now())
+	for k := range embyMetaAt {
+		if key == k || strings.HasPrefix(key, k+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // embyPathRelated 同一条路径，或其中一条在另一条之下
@@ -1075,6 +1098,22 @@ func embyLocationsUnder(locations []string, ancestor string) bool {
 		}
 	}
 	return false
+}
+
+// embyLibNameOf 这条 Emby 视角的路径属于哪个媒体库。
+// 返回 (库名, 能不能判定)：库列表为空 / 路径为空时判不了（known=false），
+// 能判定但一个库都不命中时返回 ("", true) —— 调用方要区分「库外」和「问不到」，
+// 混起来会把库内改名误判成移出媒体库（进而删掉本地 STRM）
+func embyLibNameOf(embyPath string, libs []embyMediaFolder) (string, bool) {
+	if len(libs) == 0 || embyPath == "" {
+		return "", false
+	}
+	for _, lib := range libs {
+		if embyPathUnder(embyPath, lib.Locations) {
+			return lib.Name, true
+		}
+	}
+	return "", true
 }
 
 // embyPathStrictlyUnder 路径是否严格落在某个媒体库目录【之下】。

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"115-station/internal/config"
@@ -261,6 +262,21 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 
 	// 读取 STRM 直链配置
 	domain, format, keepExt, skipExist := h.getStrmConfig()
+	// VICETK：强制重写 STRM（换了直连域名/格式后全量刷新）。开着时「内容一致」也照写
+	forceRewrite := false
+	var fullCfg struct {
+		ForceRewriteStrm bool `json:"force_rewrite_strm"`
+	}
+	if raw := h.getSettingValue("full"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &fullCfg)
+		forceRewrite = fullCfg.ForceRewriteStrm
+	}
+	// 强制重写：整个同步期间「内容一致也照写」（writeStrmNamed 查这个包级开关）
+	if forceRewrite {
+		forceRewriteStrm.Store(true)
+		defer forceRewriteStrm.Store(false)
+		log.Printf("[同步] ⚠ 已开启强制重写 STRM：所有条目照写（换了直连域名/格式后的全量刷新）")
+	}
 
 	// 过滤器：视频组生成 strm；附属组 = 图片后缀 ∪ 数据后缀 ∪ .nfo（始终包含）
 	filter := &syncFilter{
@@ -549,7 +565,7 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 	}
 
 	SetTaskProgress(fmt.Sprintf("落盘：视频 %d + 附属 %d", len(videos), len(assets)))
-	r.st = applySyncResults(h.DB, ops, videos, assets, p.LocalPath, domain, format, keepExt, skipExist, "")
+	r.st = applySyncResults(h.DB, ops, videos, assets, p.LocalPath, domain, format, keepExt, skipExist, "", buildTombstoneSet(h.DB))
 
 	// 失效 STRM 标记：台账里有、但本次扫描没见到的文件 = 网盘上已被删除。
 	// 三个前提缺一不可——用户开了开关、清单完整、拿得到库名（台账按库名前缀分区，
@@ -718,21 +734,38 @@ type applyStats struct {
 	Written []string
 }
 
+// strmDetailLogMax 单批「+ STRM」逐条明细的上限。
+// 一个剧目录几十集，逐条一行正好能看清；整库首次同步几千集时就得收着打，
+// 否则一轮同步的日志会把账单、报错一起冲走。超过的部分只计数并在末尾说明。
+const strmDetailLogMax = 300
+
 // applySyncResults 对遍历结果执行落盘：视频生成 strm，附属文件下载（已存在跳过），
-// 全部登记到 SyncedFile 台账（move/delete 事件精确执行的依据）
-func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, localPath, domain, format string, keepExt, skipExist bool, dirLabel string) (st applyStats) {
+// 全部登记到 SyncedFile 台账（move/delete 事件精确执行的依据）。
+//
+// tombs 是「只清本地」删过的路径（deepdel_tomb.go）：命中的视频不生成 STRM、附属文件不下载。
+// 传空集 = 不挡。整理（orgstrm.go）必须传空集 —— 用户主动重做一部片，就是要它回来，
+// 那时还会顺手把该片的墓碑清掉。
+func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, localPath, domain, format string, keepExt, skipExist bool, dirLabel string, tombs tombstoneSet) (st applyStats) {
 	// 视频：先全部生成 STRM，成功的收集后批量 upsert（此前逐条独立写事务，
 	// 万级视频全量同步即万次写）
 	videoRows := make([]model.SyncedFile, 0, len(videos))
 	// 本批已占用的 STRM 路径 → fid。台账在循环结束后才批量写，同一批里同目录同基名的
 	// 两个视频（X.mkv / X.mp4）strmNameFor 都查不到对方，要在这里让后来的退回旧写法
 	claimed := map[string]string{}
+	tombSkipped := 0
+	// 逐条明细的条数上限：一个库首次全量能有几千集，逐条打会把 docker logs
+	// 冲掉整轮账单。超出的只计数，末尾汇总一行说明被省略了多少
+	detailN := 0
 	for _, f := range videos {
 		name := strmNameFor(f)
 		if owner, ok := claimed[path.Join(f.Path, name)]; ok && owner != f.ledgerFid() {
 			name = legacyStrmNameOf(f.Name)
 		}
 		claimed[path.Join(f.Path, name)] = f.ledgerFid()
+		if !tombs.empty() && (tombs.hit(path.Join(f.Path, name)) || tombs.hit(path.Join(f.Path, legacyStrmNameOf(f.Name)))) {
+			tombSkipped++
+			continue
+		}
 		strmRel, wrote, err := writeStrmNamed(localPath, domain, format, keepExt, skipExist, f, name)
 		if err != nil {
 			log.Printf("[同步] 生成 STRM 失败: %s/%s: %v", f.Path, f.Name, err)
@@ -742,6 +775,13 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 		if wrote {
 			st.StrmCreated++
 			st.Written = append(st.Written, strmRel)
+			// 新增明细逐条报（ETK 的「strm文件创建-成功-xxx」同款）。
+			// 改造前这里一个字都不打，用户只能看到末尾的「新增 STRM 62 个」，
+			// 没法确认具体是哪几集真的落盘了、某一集为什么没出来
+			if verboseLogging() && detailN < strmDetailLogMax {
+				detailN++
+				log.Printf("[同步] + STRM: %s", strmRel)
+			}
 		} else {
 			st.StrmExisting++
 		}
@@ -785,10 +825,15 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 		if i%20 == 0 && i > 0 {
 			log.Printf("[同步] 附属文件进度: %d/%d", i, len(assets))
 		}
+		relAsset := path.Join(f.Path, f.Name)
+		if !tombs.empty() && tombs.hit(relAsset) {
+			resCh <- assetRes{f: f, status: "tomb"}
+			continue
+		}
 		dst := filepath.Join(localPath, filepath.FromSlash(f.Path), f.Name)
 		if _, err := os.Stat(dst); err == nil {
 			resCh <- assetRes{f: f, status: "skip"}
-			upsertSyncedFile(db, f, path.Join(f.Path, f.Name), "asset")
+			upsertSyncedFile(db, f, relAsset, "asset")
 			continue
 		}
 		u, hdrs, err := ops.downloadURLFull(f.PickCode, "")
@@ -808,10 +853,19 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 			log.Printf("[同步] 附属文件失败: %s/%s: %v", r.f.Path, r.f.Name, r.err)
 		case r.status == "skip":
 			st.AssetsSkipped++
+		case r.status == "tomb":
+			// 已被删除墓碑挡下：不下载、不登记台账
 		default:
 			st.AssetsDownloaded++
 			upsertSyncedFile(db, r.f, path.Join(r.f.Path, r.f.Name), "asset")
 		}
+	}
+	if tombSkipped > 0 {
+		log.Printf("[同步] ○ %d 个视频在删除墓碑里（Emby 里删过、只清了本地），本次不生成 STRM；确实要它回来就到「深度删除」页点恢复，或对那个目录点「同步 STRM」", tombSkipped)
+	}
+	if st.StrmCreated > detailN {
+		log.Printf("[同步] ○ 另有 %d 个 STRM 明细未逐条输出（单批上限 %d），要看全部把日志级别调成「详细」并缩小同步范围",
+			st.StrmCreated-detailN, strmDetailLogMax)
 	}
 	return
 }
@@ -1039,6 +1093,11 @@ func rename115IsParamError(msg string) bool {
 	return strings.Contains(msg, "参数") || strings.Contains(msg, "param") || strings.Contains(msg, "argument")
 }
 
+
+// forceRewriteStrm VICETK：本次全量同步是否强制重写 STRM（内容一致也写）。
+// 全量同步开始时置位、完成/失败复位；同步任务队列串行执行，包级变量安全。
+var forceRewriteStrm atomic.Bool
+
 // getStrmConfig 读取 STRM 直链配置。
 // 配置由前端 SaveSetting 写进 setting.yaml，只读 DB 的旧写法永远读不到
 func (h *Handler) getStrmConfig() (domain, format string, keepExt, skipExist bool) {
@@ -1110,6 +1169,14 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 
 	// 本地目录：保持网盘目录结构
 	dir := filepath.Join(localRoot, filepath.FromSlash(f.Path))
+	// 目录是新建的才报一行（ETK 的「保存文件夹成功-xxx」同款）：
+	// 已存在时 MkdirAll 是空操作，逐条报会把每次重复遍历刷成满屏。
+	// 用 Stat 判断而不是记「本批已建过」，是因为同一目录可能由不同批次先后写入
+	if verboseLogging() {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			log.Printf("[同步] + 建目录: %s", f.Path)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return "", false, err
 	}
@@ -1119,9 +1186,12 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 
 	// 已存在：配置了跳过就跳过；没配跳过但内容一模一样，写了也是原样，同样算没动。
 	// 例外：直链还没带 .iso 的 ISO 照写 —— 存量补 .iso 靠全量同步走到这里（strmiso.go）
-	if old, err := os.ReadFile(strmPath); err == nil {
-		if string(old) == streamURL || (skipExist && !strmMissingISOExt(string(old), f.Name)) {
-			return strmRel, false, nil
+	// VICETK：强制重写开着时无视以上两条，全部照写
+	if !forceRewriteStrm.Load() {
+		if old, err := os.ReadFile(strmPath); err == nil {
+			if string(old) == streamURL || (skipExist && !strmMissingISOExt(string(old), f.Name)) {
+				return strmRel, false, nil
+			}
 		}
 	}
 

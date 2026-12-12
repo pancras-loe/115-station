@@ -80,3 +80,19 @@ func TestCollectionLeftover(t *testing.T) {
 		}
 	}
 }
+
+// 本地目录留空的库（VICETK 跟随网盘目录名模式）：台账 key 的前缀是网盘目录名
+// （ESrtm），标记合集时必须按同一个名字认库。此前只比 Library.Local 字段，
+// 于是「标记为合集」永远报「认不出这个片目在哪个媒体库（媒体库表里没有它）」
+// ——2026-12-05 现场：电影/恐怖-惊悚/国际机场(系列) 标记不了
+func TestLibKeyPrefixFallsBackToDiskName(t *testing.T) {
+	newTestDB(t, "collection_libkey.db")
+	lib := model.Library{Local: "", Name: "ESrtm", Path: "/ESrtm", Depth: 3}
+	if got := libKeyPrefix(lib); got != "ESrtm" {
+		t.Fatalf("libKeyPrefix(空 local) = %q，期望 ESrtm", got)
+	}
+	// 有 Local 的库照旧用 Local（不受兜底影响）
+	if got := libKeyPrefix(model.Library{Local: "/影视/", Path: "/x"}); got != "影视" {
+		t.Fatalf("libKeyPrefix 带 local = %q，期望 影视", got)
+	}
+}

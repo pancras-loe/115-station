@@ -234,6 +234,25 @@ type DeepDeleteRecord struct {
 	CreatedAt time.Time `json:"created_at" gorm:"index"`
 }
 
+// DeepDeleteTombstone 「只清本地」删除留下的墓碑。
+//
+// 背景：Emby 里删条目，九成是「不想在媒体库里看到」，不等于要销毁 115 上的原始视频。
+// 所以深度删除默认只删本地 STRM 树与台账行。但网盘文件还在，下一次全量同步会照着
+// 网盘清单把 STRM 原样生成回来、海报墙重新出现 —— 删除等于白做。
+//
+// 这里按本地相对路径记一笔，applySyncResults 落盘前据此跳过。
+// 用户在深度删除流水页点「恢复」就删掉这行，再扫一次库片就回来了。
+// 只记 dir / file 两种粒度：整目录删的记目录，认不出布局退化成逐文件删的记文件。
+type DeepDeleteTombstone struct {
+	ID      uint   `json:"id" gorm:"primaryKey"`
+	RelPath string `json:"rel_path" gorm:"index;size:500"` // 本地相对路径（含库名前缀）
+	Kind    string `json:"kind" gorm:"size:16"`            // dir / file
+	Title   string `json:"title" gorm:"size:255"`          // 从路径推出的片名，给人看的
+	Reason  string `json:"reason" gorm:"size:32"`          // 来源：emby_webhook / manual …
+
+	CreatedAt time.Time `json:"created_at" gorm:"index"`
+}
+
 // DownloadLink 来源链接：一条 = 一次提交的磁力/ed2k/HTTP/FTP 离线下载，
 // 或一次 115 分享转存。它自己不再单独成页，只给整理记录当「来源」——
 // 内容整理时按产物 fid / 名字认领（OrganizeRecord.LinkID），记录页据此带出原始链接。
@@ -834,6 +853,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&EventSuppress{},
 		&PathCache{},
 		&DeepDeleteRecord{},
+		&DeepDeleteTombstone{},
 		&RecognizeMemory{},
 		&TaskJob{},
 		&EmbyExtractMark{},

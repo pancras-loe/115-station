@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -126,9 +127,11 @@ func (h *Handler) saveCoverGenCfg(c coverGenCfg) error {
 }
 
 type coverLib struct {
-	Name, ItemID string
-	Items        []model.MediaLibrary
-	PosterIDs    []string
+	Name, ItemID   string
+	Items          []model.MediaLibrary
+	PosterIDs      []string
+	Locations      []string
+	CollectionType string
 }
 
 func coverLines(s string) map[string]bool {
@@ -181,7 +184,10 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("获取 Emby 媒体库失败：HTTP %d", resp.StatusCode)
 	}
-	var folders []struct{ Name, ItemID, CollectionType string }
+	var folders []struct {
+		Name, ItemID, CollectionType string
+		Locations                    []string
+	}
 	if json.NewDecoder(resp.Body).Decode(&folders) != nil {
 		return nil, fmt.Errorf("Emby 媒体库响应无法解析")
 	}
@@ -214,7 +220,10 @@ func (h *Handler) coverEmbyLibs(cfg coverGenCfg) ([]coverLib, error) {
 		if r.StatusCode != http.StatusOK || decodeErr != nil {
 			return nil, fmt.Errorf("获取媒体库《%s》项目失败：HTTP %d", f.Name, r.StatusCode)
 		}
-		lib := coverLib{Name: f.Name, ItemID: f.ItemID}
+		lib := coverLib{
+			Name: f.Name, ItemID: f.ItemID,
+			Locations: f.Locations, CollectionType: f.CollectionType,
+		}
 		for _, item := range payload.Items {
 			if item.ID != "" {
 				lib.PosterIDs = append(lib.PosterIDs, item.ID)
@@ -962,6 +971,64 @@ func (h *Handler) coverPosters(cfg coverGenCfg, lib coverLib) []image.Image {
 }
 
 func (h *Handler) runCoverGen() (int, []string, []string, error) {
+	return h.runCoverGenScoped(nil)
+}
+
+// locationsTouched 本轮变动的路径是否落在这些库根之下（路径或库根互为前缀都算）。
+// 库根为空（合集这类不按目录挂的库）由调用方单独放行
+func locationsTouched(locations, changed []string) bool {
+	for _, loc := range locations {
+		loc = strings.TrimRight(strings.ReplaceAll(loc, "\\", "/"), "/")
+		if loc == "" {
+			continue
+		}
+		for _, p := range changed {
+			p = strings.TrimRight(strings.ReplaceAll(p, "\\", "/"), "/")
+			if p == "" {
+				continue
+			}
+			if p == loc || strings.HasPrefix(p, loc+"/") || strings.HasPrefix(loc, p+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// coverLibTouched 本轮变动的路径是否落在该库下（Emby 库里一个 location 就是库根）。
+func coverLibTouched(lib coverLib, changed []string) bool {
+	return locationsTouched(lib.Locations, changed)
+}
+
+// filterCoverLibs 按「本轮变动路径」收窄要刷新的媒体库。
+// changed 为空 = 手动/定时全量，全部照画。合集库（boxsets）没有 Locations，本轮有命中时一并刷新。
+func filterCoverLibs(libs []coverLib, changed []string) (picked []coverLib, touchedBoxsets bool) {
+	if len(changed) == 0 {
+		return libs, false
+	}
+	for _, lib := range libs {
+		if coverLibTouched(lib, changed) {
+			picked = append(picked, lib)
+			continue
+		}
+		if lib.CollectionType == "boxsets" {
+			touchedBoxsets = true
+			picked = append(picked, lib)
+		}
+	}
+	return picked, touchedBoxsets
+}
+
+func coverLibNames(libs []coverLib) string {
+	names := make([]string, 0, len(libs))
+	for _, lib := range libs {
+		names = append(names, lib.Name)
+	}
+	return strings.Join(names, "、")
+}
+
+// runCoverGenScoped 生成媒体库海报。changed 非空 = 只处理这些变动路径命中的库（+合集）
+func (h *Handler) runCoverGenScoped(changed []string) (int, []string, []string, error) {
 	if !coverRunMu.TryLock() {
 		return 0, nil, nil, fmt.Errorf("媒体库海报正在生成，请稍候")
 	}
@@ -973,6 +1040,15 @@ func (h *Handler) runCoverGen() (int, []string, []string, error) {
 	}
 	if len(libs) == 0 {
 		return 0, nil, nil, fmt.Errorf("没有可用媒体库，请检查包含/排除设置与 Emby 配置")
+	}
+	if len(changed) > 0 {
+		picked, _ := filterCoverLibs(libs, changed)
+		if len(picked) == 0 {
+			log.Printf("[媒体库海报] ⚠ 本轮变动路径不在任何媒体库内，回退为全量重绘（检查「Emby 路径映射」）")
+		} else {
+			log.Printf("[媒体库海报] ○ 增量范围：%d/%d 个媒体库（%s）", len(picked), len(libs), coverLibNames(picked))
+			libs = picked
+		}
 	}
 	outDir := coverOutDir(h.Config.DataDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
