@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -202,6 +203,11 @@ func (c *orgCtx) holdForConfirm(source, fid, kind string, media *TmdbMedia, pars
 		}
 		rec.TmdbID, rec.Title, rec.Year, rec.MediaType, rec.PosterPath =
 			media.TmdbID, media.Title, media.Year, media.MediaType, media.PosterPath
+		if c.sink.recog.holdTwin && len(media.Twins) > 0 {
+			if b, err := json.Marshal(twinCandidatesFor(media)); err == nil {
+				rec.TwinCandidates = string(b)
+			}
+		}
 		rec.Category = category
 		// 预览落点：与入库同一套模板算，用户确认前就能看出分类和命名对不对
 		if newPath := buildNewNameWithTemplate(media, parsed, sample); newPath != "" {
@@ -230,6 +236,34 @@ func (c *orgCtx) holdForConfirm(source, fid, kind string, media *TmdbMedia, pars
 		c.held[id] = ref
 	}
 	return res
+}
+
+// twinCandidatesFor 把暂定那部 + media.Twins 拼成落库用的候选数组（第 0 项始终是暂定那部）。
+func twinCandidatesFor(media *TmdbMedia) []tmdbTwin {
+	if media == nil {
+		return nil
+	}
+	out := make([]tmdbTwin, 0, 1+len(media.Twins))
+	out = append(out, tmdbTwin{
+		ID: media.TmdbID, MediaType: media.MediaType, Title: media.Title, Year: media.Year,
+		Poster: media.PosterPath, Overview: media.Overview, Vote: media.VoteAverage,
+	})
+	for _, t := range media.Twins {
+		if t.MediaType == "" {
+			t.MediaType = media.MediaType
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func parseTwinCandidates(s string) []tmdbTwin {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var out []tmdbTwin
+	_ = json.Unmarshal([]byte(s), &out)
+	return out
 }
 
 // awaitingOthers 除了这一条之外的待确认记录（按 fid）：确认时同一个源目录里别人的文件不碰

@@ -139,6 +139,8 @@ type botFlow struct {
 	seasons    []botSeason
 	seasonsFor int
 	specialEps int
+	// 待确认 / 未识别改指定（orgconfirmbot.go）：mode 为 confirm 时选片即提交确认入库或重新整理
+	confirmRecID uint
 }
 
 var botFlows = struct {
@@ -343,6 +345,9 @@ func (h *Handler) botAct(key, act, token string, io botIO) (botView, bool) {
 		if f.mode == botModeSub {
 			return botSay("订阅要先在 TMDB 上定下是哪一部，不能按关键词。"), true
 		}
+		if f.mode == botModeConfirm {
+			return botSay("指定 TMDB 条目要先选定是哪一部，不能按关键词。"), true
+		}
 		if f.stage != "media" {
 			return botSay("已经在资源列表里了。"), true
 		}
@@ -388,6 +393,9 @@ func (h *Handler) botAct(key, act, token string, io botIO) (botView, bool) {
 		}
 		if f.mode == botModeSub {
 			return h.botSubscribeOpen(key, f, f.movies[n-1]), true
+		}
+		if f.mode == botModeConfirm {
+			return h.botConfirmPick(key, f, f.movies[n-1]), true
 		}
 		return h.botLoad(f, f.movies[n-1], false, io, ""), true
 	case "resource":
@@ -556,12 +564,17 @@ func (f *botFlow) render() botView {
 
 	if f.stage == "media" {
 		singleSub := f.mode == botModeSub && len(f.movies) == 1
+		singleConfirm := f.mode == botModeConfirm && len(f.movies) == 1
 		verb := "选一部："
 		switch {
 		case singleSub:
 			verb = "请确认要订阅的影片："
 		case f.mode == botModeSub:
 			verb = "选一部订阅："
+		case singleConfirm:
+			verb = fmt.Sprintf("请确认为记录 #%d 指定的影片：", f.confirmRecID)
+		case f.mode == botModeConfirm:
+			verb = fmt.Sprintf("选一部指定给记录 #%d：", f.confirmRecID)
 		}
 		v.Lines = append(v.Lines, fmt.Sprintf("🔍 「%s」TMDB 找到 %d 部%s，%s", f.keyword, len(f.movies), pageNote, verb))
 		for i := start; i < end; i++ {
@@ -573,6 +586,9 @@ func (f *botFlow) render() botView {
 			line := fmt.Sprintf("%d. %s", i+1, botBold(name)) // 片名加粗，后面的类型 / 评分是补充
 			if t := botTypeName(m.Type); t != "" {
 				line += " " + t
+			}
+			if f.mode == botModeConfirm && m.ID > 0 {
+				line += fmt.Sprintf(" tmdb=%d", m.ID)
 			}
 			if m.Vote > 0 {
 				line += fmt.Sprintf(" %.1f分", m.Vote)
@@ -586,6 +602,8 @@ func (f *botFlow) render() botView {
 			button := botBtn{Text: num, Act: num}
 			if singleSub {
 				button.Text = "确认订阅"
+			} else if singleConfirm {
+				button.Text = "确认指定"
 			}
 			nums = append(nums, button)
 
@@ -604,6 +622,10 @@ func (f *botFlow) render() botView {
 			hint = append(hint, "回复 1 确认订阅")
 		case f.mode == botModeSub:
 			hint = append(hint, fmt.Sprintf("回复 1-%d 订阅，订几部用逗号隔开（如 1,3,5）", len(f.movies)))
+		case singleConfirm:
+			hint = append(hint, "回复 1 确认指定")
+		case f.mode == botModeConfirm:
+			hint = append(hint, fmt.Sprintf("回复 1-%d 指定该条目入库", len(f.movies)))
 		default:
 			hint = append(hint, fmt.Sprintf("回复 1-%d 选片", len(f.movies)))
 		}
@@ -677,7 +699,7 @@ func (f *botFlow) render() botView {
 		hint = append(hint, "n/p 翻页")
 	}
 	var tail []botBtn
-	if f.stage == "media" && f.mode != botModeSub {
+	if f.stage == "media" && f.mode != botModeSub && f.mode != botModeConfirm {
 		tail = append(tail, botBtn{Text: "🔎 不选片，按关键词搜", Act: "k"})
 		hint = append(hint, "k 不选片直接按关键词搜")
 	} else if f.stage == "resource" {

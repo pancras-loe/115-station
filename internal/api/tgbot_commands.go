@@ -17,10 +17,12 @@ var tgMenu = []map[string]string{
 	{"command": "sub", "description": "订阅：/sub 片名"},
 	{"command": "subs", "description": "我的订阅"},
 	{"command": "download", "description": "下载或转存：/download 链接"},
+	{"command": "strm", "description": "生成分享 STRM：/strm 链接"},
 	{"command": "organize", "description": "执行整理"},
 	{"command": "sync", "description": "执行增量同步"},
 	{"command": "dup", "description": "同集多份：选择保留哪份"},
 	{"command": "wash", "description": "洗版待确认：要不要强制洗版"},
+	{"command": "confirm", "description": "整理待确认 / 未识别：确认入库或指定 TMDB"},
 	{"command": "update", "description": "检查更新，有新版本可一键更新"},
 	{"command": "cancel", "description": "关闭当前搜索"},
 }
@@ -30,10 +32,13 @@ const tgHelp = "115-Station 私聊机器人\n\n" +
 	"/gy 片名：只搜观影\n/wp 片名：只搜网盘\n" +
 	"/sub 片名：订阅，定时找缺的集，转存后自动入库（找资源的结果里也能点「订阅这部」）；片名后加「全剧」「第2季」直接定范围，订完也能点按钮改\n" +
 	"/subs 我的订阅：看进度、立即搜索、改范围、暂停、取消\n" +
-	"/download 链接：离线下载或 115 转存。也可直接发送多条 115 分享、磁力或 ed2k 链接，建议每行一条，提取码跟在对应链接后；开了「分享 STRM」时按设置处理 115 分享（询问时回「转存」或 /strm）\n" +
+	"/download 链接：离线下载或 115 转存。也可直接发送多条 115 分享、磁力或 ed2k 链接，建议每行一条，提取码跟在对应链接后；开了「分享 STRM」时按设置处理 115 分享（询问时直接点按钮选择）\n" +
+	"/strm 链接：直接为 115 分享生成 STRM（不转存、无视默认处理；也可引用含 115 分享的消息回复 /strm）\n" +
+	"/transfer 链接（或「转存 链接」）：强制转存 115 分享并整理入库（无视默认处理；也可引用消息回复「转存」）\n" +
 	"/status 状态\n/organize 整理\n/sync 增量同步\n/cancel 关闭当前搜索\n/id 查看聊天 ID\n" +
 	"/dup 同一集有几份文件、改名会重名时选择保留哪份（通知里的按钮也能选）\n" +
 	"/wash 手动转存的不如库里的、停下来问的：强制洗版还是不洗版（通知里的按钮也能选）\n" +
+	"/confirm 整理待确认 / 未识别：查看列表、确认入库、选同名候选或搜片名 / TMDB ID 指定（通知里的按钮也能选）\n" +
 	"/ptsignin PT 站签到：立即跑一轮，跑完回复汇总\n" +
 	"/update 检查更新：有新版本时点「更新」下载新程序并重启（有任务在跑会先问一句）\n\n" +
 	"不想打斜杠也行，直接发中文：「搜索 片名」「订阅 片名」「我的订阅」「观影 片名」「网盘 片名」「整理」「同步」「状态」。\n\n" +
@@ -65,17 +70,23 @@ func tgCommand(text string) (string, string) {
 		"/search": "search", "so": "search", "/gy": "gy", "gy": "gy", "/wp": "wp", "wp": "wp",
 		"/download": "download", "dl": "download", "/organize": "organize", "整理": "organize",
 		"/sync": "sync", "同步": "sync", "/cancel": "cancel", "取消": "cancel",
-		"/dup": "dup", "/wash": "wash", "/ptsignin": "ptsignin", "pt签到": "ptsignin",
+		"/dup": "dup", "/wash": "wash", "/confirm": "confirm", "待确认": "confirm", "/ptsignin": "ptsignin", "pt签到": "ptsignin",
 		"/update": "update", "检查更新": "update", "更新": "update",
 		"/sub": "sub", "/subscribe": "sub", "/subs": "subs", "我的订阅": "subs", "订阅列表": "subs",
-		"/strm": "sharepick", "strm": "sharepick", "生成strm": "sharepick", "转存": "sharepick",
+		"/strm": "strm", "strm": "strm", "生成strm": "strm",
+		"/transfer": "transfer", "转存": "transfer",
 	}
 	if cmd, ok := aliases[first]; ok {
 		return cmd, args
 	}
-	for _, p := range []struct{ prefix, command string }{{"洗版", "wash"}, {"搜索", "search"}, {"找资源", "search"}, {"观影", "gy"}, {"网盘", "wp"}, {"下载", "download"}, {"多份", "dup"}, {"订阅", "sub"}} {
-		if strings.HasPrefix(text, p.prefix) {
-			return p.command, strings.TrimSpace(strings.TrimPrefix(text, p.prefix))
+	if strings.HasPrefix(strings.ToLower(text), "生成strm") {
+		return "strm", strings.TrimSpace(text[len("生成strm"):])
+	}
+	if text != "确认解锁" {
+		for _, p := range []struct{ prefix, command string }{{"确认", "confirm"}, {"洗版", "wash"}, {"搜索", "search"}, {"找资源", "search"}, {"观影", "gy"}, {"网盘", "wp"}, {"下载", "download"}, {"转存", "transfer"}, {"多份", "dup"}, {"订阅", "sub"}} {
+			if strings.HasPrefix(text, p.prefix) {
+				return p.command, strings.TrimSpace(strings.TrimPrefix(text, p.prefix))
+			}
 		}
 	}
 	if len(botDownloadLinks(text)) > 0 {
@@ -123,6 +134,18 @@ func (b *tgConversation) handle(u tgUpdate) {
 		return
 	}
 	b.chat, b.user = m.Chat.ID, from.ID
+	if u.Callback != nil && strings.HasPrefix(u.Callback.Data, "c:") {
+		// 整理待确认 / 未识别的按钮：c:<记录 id>:<ok|p:type:tid|s|i>（orgconfirmbot.go）
+		text, edit := b.h.confirmTGCallback(b.flowKey(), u.Callback.Data)
+		if !edit {
+			b.reply(text)
+			return
+		}
+		if err := b.api.edit(b.ctx, b.chat, m.ID, text, nil); err != nil && b.ctx.Err() == nil {
+			b.reply(text)
+		}
+		return
+	}
 	if u.Callback != nil && strings.HasPrefix(u.Callback.Data, "w:") {
 		// 洗版待确认的按钮：w:<记录 id>:<f 强制洗版 | s 不洗版>，同样认数据库里的记录（orgwashask.go）
 		text := b.h.washTGCallback(u.Callback.Data)
@@ -147,6 +170,14 @@ func (b *tgConversation) handle(u tgUpdate) {
 		}
 		return
 	}
+	if u.Callback != nil && strings.HasPrefix(u.Callback.Data, "s:") {
+		// 115 分享「每次问」的按钮：s:<token>:<t 转存 | s 生成 STRM | c 取消>（sharestrmapi.go）
+		text := b.h.shareBotTGCallback(fmt.Sprintf("tg:%d:%d", b.chat, b.user), u.Callback.Data, b.replyForCurrentChat())
+		if err := b.api.edit(b.ctx, b.chat, m.ID, text, nil); err != nil && b.ctx.Err() == nil {
+			b.reply(text)
+		}
+		return
+	}
 	if u.Callback != nil {
 		// 按钮：f:<会话 token>:<操作>，操作结果编辑按钮所在的那条消息
 		parts := strings.SplitN(u.Callback.Data, ":", 3)
@@ -159,6 +190,25 @@ func (b *tgConversation) handle(u tgUpdate) {
 		b.show(v, &msg)
 		return
 	}
+	if u.Callback == nil {
+		// 刚点过「🔍 搜其他 / 指定 ID」，等待用户输入片名或 TMDB ID（发斜杠指令或取消时放行）
+		if recID, ok := confirmAskPeek(b.flowKey()); ok {
+			body := strings.TrimSpace(m.body())
+			if cmd == "cancel" || body == "取消" || strings.EqualFold(body, "q") {
+				confirmAskDrop(b.flowKey())
+				b.reply("已取消搜索指定。")
+				return
+			}
+			if !strings.HasPrefix(body, "/") {
+				confirmAskDrop(b.flowKey())
+				var msg int64
+				v := b.h.confirmBotSearch(b.flowKey(), recID, body, "tg", b.flowIO(&msg))
+				b.show(v, &msg)
+				return
+			}
+			confirmAskDrop(b.flowKey())
+		}
+	}
 	switch cmd {
 	case "flow":
 		var msg int64
@@ -169,6 +219,7 @@ func (b *tgConversation) handle(u tgUpdate) {
 		}
 		b.show(v, &msg)
 	case "cancel":
+		confirmAskDrop(b.flowKey())
 		botFlowDrop(b.flowKey(), nil)
 		b.reply("已关闭当前搜索；已提交的任务继续执行。")
 	case "search", "wp", "gy":
@@ -195,6 +246,24 @@ func (b *tgConversation) handle(u tgUpdate) {
 		b.reply(b.h.dupBotCommand(fmt.Sprintf("tg:%d:%d", b.chat, b.user), args)...)
 	case "wash":
 		b.reply(b.h.washBotCommand(fmt.Sprintf("tg:%d:%d", b.chat, b.user), args)...)
+	case "confirm":
+		if args == "" && strings.TrimSpace(m.body()) == "确认" {
+			if f := botFlowGet(b.flowKey()); f != nil {
+				var msg int64
+				v, ok := b.h.botAct(b.flowKey(), "y", "", b.flowIO(&msg))
+				if ok {
+					b.show(v, &msg)
+					return
+				}
+			}
+		}
+		var msg int64
+		v, buttons := b.h.confirmBotCommand(b.flowKey(), fmt.Sprintf("tg:%d:%d", b.chat, b.user), args, b.flowIO(&msg))
+		if len(buttons) > 0 {
+			b.send(v.text(), buttons)
+			return
+		}
+		b.show(v, &msg)
 	case "ptsignin":
 		b.h.botPtSignin(b.replyForCurrentChat())
 	case "update":
@@ -204,18 +273,41 @@ func (b *tgConversation) handle(u tgUpdate) {
 			buttons = [][]tgButton{{{Text: "更新到 " + target, Data: "u:a:" + target}}}
 		}
 		b.send(strings.Join(lines, "\n"), buttons)
-	case "sharepick":
-		// 发过 115 分享链接、按「每次问」等着选：转存 / STRM（sharestrmapi.go）
-		lower := strings.ToLower(strings.TrimSpace(m.body()))
-		if !b.h.shareBotPick(fmt.Sprintf("tg:%d:%d", b.chat, b.user), lower, b.replyForCurrentChat()) {
-			b.reply("未识别的指令，发送 /help 查看帮助。")
+	case "strm", "transfer":
+		userKey := fmt.Sprintf("tg:%d:%d", b.chat, b.user)
+		if args != "" {
+			b.h.botHandleShareAction(args, cmd, b.replyForCurrentChat())
+			return
+		}
+		if m.ReplyToMessage != nil {
+			if ref := strings.TrimSpace(m.ReplyToMessage.body()); ref != "" {
+				b.h.botHandleShareAction(ref, cmd, b.replyForCurrentChat())
+				return
+			}
+		}
+		if links := shareBotTake(userKey); len(links) > 0 {
+			b.h.botRunDownloads(links, cmd, b.replyForCurrentChat())
+			return
+		}
+		if cmd == "strm" {
+			b.reply("请在命令后粘贴 115 分享链接，例如 /strm https://115cdn.com/s/...（也可引用含分享链接的消息回复 /strm）")
+		} else {
+			b.reply("没有等着处理的 115 分享链接；可直接发送「转存 <115 分享链接>」或引用含分享链接的消息回复「转存」。")
 		}
 	case "download":
 		if args == "" {
 			b.reply("请在命令后填写链接。")
 			return
 		}
-		b.h.botHandleDownload(fmt.Sprintf("tg:%d:%d", b.chat, b.user), args, b.replyForCurrentChat())
+		ask := func(token string, count int) {
+			buttons := [][]tgButton{{
+				{Text: "转存并整理", Data: "s:" + token + ":t"},
+				{Text: "生成 STRM", Data: "s:" + token + ":s"},
+				{Text: "取消", Data: "s:" + token + ":c"},
+			}}
+			b.send(fmt.Sprintf("收到 %d 条 115 分享，要怎么处理？", count), buttons)
+		}
+		b.h.botHandleDownloadWithAsk(fmt.Sprintf("tg:%d:%d", b.chat, b.user), args, b.replyForCurrentChat(), ask)
 	case "status", "organize", "sync":
 		text := map[string]string{"status": "状态", "organize": "整理", "sync": "同步"}[cmd]
 		// 只允许明确列出的业务进入公共路由，中文别名同样不能绕进补全或建库。

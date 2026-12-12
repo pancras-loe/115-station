@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"115-station/internal/model"
 )
 
 func TestTGPrivateAuthorization(t *testing.T) {
@@ -396,5 +398,190 @@ func TestTGFlowButtonsEditInPlace(t *testing.T) {
 	press("pick:old:1")
 	if got := strings.Join(calls, ","); got != "editMessageText#7,sendMessage#0,sendMessage#0" {
 		t.Fatalf("调用顺序 %s", got)
+	}
+}
+
+func TestTGShareStrmCommandsAndButtons(t *testing.T) {
+	// 1. 命令解析：/strm、生成strm、/transfer、转存（带参数 / 换行 / 无参数）
+	for _, tc := range []struct{ text, cmd, arg string }{
+		{"/strm https://115cdn.com/s/sw123?password=abcd", "strm", "https://115cdn.com/s/sw123?password=abcd"},
+		{"/strm\nhttps://115cdn.com/s/sw123", "strm", "https://115cdn.com/s/sw123"},
+		{"STRM https://115cdn.com/s/sw123", "strm", "https://115cdn.com/s/sw123"},
+		{"生成STRM https://115cdn.com/s/sw123", "strm", "https://115cdn.com/s/sw123"},
+		{"生成strmhttps://115cdn.com/s/sw123", "strm", "https://115cdn.com/s/sw123"},
+		{"/strm", "strm", ""},
+		{"/transfer https://115cdn.com/s/sw123", "transfer", "https://115cdn.com/s/sw123"},
+		{"转存 https://115cdn.com/s/sw123", "transfer", "https://115cdn.com/s/sw123"},
+		{"转存https://115cdn.com/s/sw123", "transfer", "https://115cdn.com/s/sw123"},
+		{"转存", "transfer", ""},
+	} {
+		cmd, arg := tgCommand(tc.text)
+		if cmd != tc.cmd || arg != tc.arg {
+			t.Fatalf("解析 %q 得到 (%q, %q)，期望 (%q, %q)", tc.text, cmd, arg, tc.cmd, tc.arg)
+		}
+	}
+
+	// 2. 端到端 TG 交互：ask 模式发内联按钮 + 旧按钮防串单 + 取消按钮 + /strm 带链接/非分享链接 + 引用消息回复 /strm
+	newTestDB(t, "tg_sharestrm.db")
+	saveShareCfg := func(cfg shareStrmCfg) {
+		b, _ := json.Marshal(cfg)
+		model.DB.Where("`key` = ?", "sharestrm").Delete(&model.Setting{})
+		model.DB.Create(&model.Setting{Key: "sharestrm", Value: string(b)})
+	}
+	saveShareCfg(shareStrmCfg{Enabled: true, DefaultAction: "ask", Root: "分享"})
+
+	msgCfgCache.Lock()
+	old, at, oldErr := msgCfgCache.cfg, msgCfgCache.at, msgCfgCache.err
+	msgCfgCache.cfg = &MessageConfig{TG: TGConfig{Enabled: true, Token: "test", ChatID: "42"}}
+	msgCfgCache.at = time.Now()
+	msgCfgCache.Unlock()
+	defer func() {
+		msgCfgCache.Lock()
+		msgCfgCache.cfg, msgCfgCache.at, msgCfgCache.err = old, at, oldErr
+		msgCfgCache.Unlock()
+	}()
+
+	type sentReq struct {
+		method  string
+		text    string
+		msgID   int64
+		buttons [][]tgButton
+	}
+	var mu sync.Mutex
+	var reqs []sentReq
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			Text        string `json:"text"`
+			MessageID   int64  `json:"message_id"`
+			ReplyMarkup *struct {
+				InlineKeyboard [][]tgButton `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		req := sentReq{
+			method: r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:],
+			text:   p.Text,
+			msgID:  p.MessageID,
+		}
+		if p.ReplyMarkup != nil {
+			req.buttons = p.ReplyMarkup.InlineKeyboard
+		}
+		mu.Lock()
+		reqs = append(reqs, req)
+		mu.Unlock()
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":101}}`)
+	}))
+	defer server.Close()
+
+	h := &Handler{DB: model.DB}
+	b := &tgConversation{
+		h:   h,
+		api: &tgAPI{base: server.URL, token: "test", client: server.Client()},
+		cfg: TGConfig{Enabled: true, Token: "test", ChatID: "42"},
+		ctx: context.Background(),
+	}
+	lastReq := func() sentReq {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(reqs) == 0 {
+			t.Fatal("没有收到 TG 请求")
+		}
+		return reqs[len(reqs)-1]
+	}
+
+	// 2a. ask 模式发送 115 分享链接 → 弹出带 3 个按钮的消息
+	b.handle(tgUpdate{Message: &tgMessage{
+		ID: 1, From: tgUser{ID: 42}, Chat: tgChat{ID: 42, Type: "private"},
+		Text: "https://115cdn.com/s/swfirst111?password=1111",
+	}})
+	r1 := lastReq()
+	if r1.method != "sendMessage" || len(r1.buttons) != 1 || len(r1.buttons[0]) != 3 {
+		t.Fatalf("ask 模式应发 3 个内联按钮，实际: %+v", r1)
+	}
+	oldToken := strings.Split(r1.buttons[0][1].Data, ":")[1]
+
+	// 2b. 再发一条新分享，旧按钮点下去应提示已过期且不删新分享
+	b.handle(tgUpdate{Message: &tgMessage{
+		ID: 2, From: tgUser{ID: 42}, Chat: tgChat{ID: 42, Type: "private"},
+		Text: "https://115cdn.com/s/swsecond22?password=2222",
+	}})
+	r2 := lastReq()
+	newToken := strings.Split(r2.buttons[0][2].Data, ":")[1]
+	if newToken == oldToken {
+		t.Fatal("两次询问应生成不同 token")
+	}
+
+	b.handle(tgUpdate{Callback: &tgCallback{
+		From: tgUser{ID: 42}, Data: "s:" + oldToken + ":s",
+		Message: &tgMessage{ID: 101, Chat: tgChat{ID: 42, Type: "private"}},
+	}})
+	rOld := lastReq()
+	if rOld.method != "editMessageText" || !strings.Contains(rOld.text, "已过期或已处理") {
+		t.Fatalf("旧按钮应提示已过期，实际: %+v", rOld)
+	}
+
+	// 2c. 点新按钮「取消」：原地编辑且消费掉新分享
+	b.handle(tgUpdate{Callback: &tgCallback{
+		From: tgUser{ID: 42}, Data: "s:" + newToken + ":c",
+		Message: &tgMessage{ID: 102, Chat: tgChat{ID: 42, Type: "private"}},
+	}})
+	rCancel := lastReq()
+	if rCancel.method != "editMessageText" || !strings.Contains(rCancel.text, "已取消") {
+		t.Fatalf("取消按钮应原地编辑提示，实际: %+v", rCancel)
+	}
+	if left := shareBotTake("tg:42:42"); len(left) != 0 {
+		t.Fatalf("取消后不应残留待选分享: %+v", left)
+	}
+
+	// 2d. /strm 传磁力链接：明确提示仅支持 115 分享
+	b.handle(tgUpdate{Message: &tgMessage{
+		ID: 3, From: tgUser{ID: 42}, Chat: tgChat{ID: 42, Type: "private"},
+		Text: "/strm magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+	}})
+	if got := lastReq().text; !strings.Contains(got, "仅支持 115 分享链接") {
+		t.Fatalf("/strm 磁力应提示仅支持 115 分享，实际: %q", got)
+	}
+
+	// 2e. 无参 /strm 且无待选、无引用消息 → 给用法提示
+	b.handle(tgUpdate{Message: &tgMessage{
+		ID: 4, From: tgUser{ID: 42}, Chat: tgChat{ID: 42, Type: "private"},
+		Text: "/strm",
+	}})
+	if got := lastReq().text; !strings.Contains(got, "请在命令后粘贴 115 分享链接") {
+		t.Fatalf("无参 /strm 应给用法提示，实际: %q", got)
+	}
+
+	// 2f. 引用含隐藏 115 分享链接的转发消息回复 /strm（关闭开关验证确实进入了 addShareStrm 链路，无视 default_action=transfer）
+	saveShareCfg(shareStrmCfg{Enabled: false, DefaultAction: "transfer", Root: "分享"})
+	mu.Lock()
+	before := len(reqs)
+	mu.Unlock()
+	b.handle(tgUpdate{Message: &tgMessage{
+		ID: 5, From: tgUser{ID: 42}, Chat: tgChat{ID: 42, Type: "private"},
+		Text: "/strm",
+		ReplyToMessage: &tgMessage{
+			ID:      50,
+			Caption: "资源分享：点击跳转",
+			CaptionEntities: []tgEntity{{
+				Type: "text_link", Offset: 5, Length: 4,
+				URL: "https://115cdn.com/s/swref99999?password=9999",
+			}},
+		},
+	}})
+	// botRunDownloads 异步执行 addShareStrm，等回复到达
+	deadline := time.Now().Add(2 * time.Second)
+	var replyText string
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		if len(reqs) > before {
+			replyText = reqs[len(reqs)-1].text
+			mu.Unlock()
+			break
+		}
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(replyText, "分享 STRM 没开") {
+		t.Fatalf("引用消息回复 /strm 应进入 addShareStrm，实际回复: %q", replyText)
 	}
 }

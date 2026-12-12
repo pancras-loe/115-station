@@ -47,10 +47,49 @@ const items = ref<TmdbCandidate[]>([])
 const hint = ref('')
 const loading = ref(false)
 const picked = ref<TmdbCandidate | null>(null)
+/** 当前展示的是记录里自带的同名候选（点搜索后切为实时 TMDB 搜索结果） */
+const showingTwins = ref(false)
 
-/** 原名去掉扩展名和结尾的斜杠，当作搜索框的初始值 —— 多数情况下改两个字就能搜到 */
+/** 记录里自带的同名候选（hold_twin），转成与 /tmdb/search 同形态的候选卡片 */
+const twinCandidates = computed<TmdbCandidate[]>(() => {
+  const list = props.record?.twin_list
+  if (!list?.length) return []
+  const fallbackType: 'movie' | 'tv' = props.record?.media_type === 'movie' ? 'movie' : 'tv'
+  return list.map((t) => ({
+    id: t.id,
+    media_type: t.media_type === 'movie' || t.media_type === 'tv' ? t.media_type : fallbackType,
+    title: t.title,
+    year: t.year ?? '',
+    overview: t.overview ?? '',
+    poster: t.poster ?? '',
+    vote: t.vote ?? 0,
+  }))
+})
+
+function isTentative(it: TmdbCandidate) {
+  return (
+    !!props.record?.hold_twin &&
+    it.id === props.record.tmdb_id &&
+    (!props.record.media_type || it.media_type === props.record.media_type)
+  )
+}
+
+function showTwins() {
+  items.value = twinCandidates.value
+  showingTwins.value = true
+  hint.value = ''
+  picked.value = null
+}
+
+/**
+ * 搜索框的初始值：
+ *   - 老的 hold_twin 记录（没有 twin_list）不能拿中文暂定译名搜——多部英文同名剧中文译名各不相同，
+ *     搜中文译名只能搜出暂定那一部；改用原条目名（后端 /tmdb/search 会抽片名）才能把同名几部都搜出来。
+ *   - 其余情况沿用片名或原条目名，多数情况下改两个字就能搜到。
+ */
 const defaultKeyword = computed(() => {
-  const src = props.record?.title || props.record?.source || ''
+  const rec = props.record
+  const src = rec?.hold_twin ? rec.source || rec.title || '' : rec?.title || rec?.source || ''
   return src.replace(/\/$/, '').replace(/\.[a-z0-9]{2,4}$/i, '')
 })
 
@@ -58,10 +97,16 @@ watch(
   () => props.show,
   (v) => {
     if (!v) return
-    keyword.value = defaultKeyword.value
     items.value = []
     hint.value = ''
     picked.value = null
+    showingTwins.value = false
+    if (twinCandidates.value.length) {
+      keyword.value = ''
+      showTwins()
+      return
+    }
+    keyword.value = defaultKeyword.value
     if (keyword.value) search()
   },
 )
@@ -70,6 +115,7 @@ async function search() {
   const q = keyword.value.trim()
   if (!q) return
   loading.value = true
+  showingTwins.value = false
   items.value = []
   hint.value = ''
   picked.value = null
@@ -116,6 +162,13 @@ async function search() {
       </div>
 
       <template v-else>
+        <div v-if="twinCandidates.length" class="twin-bar">
+          <span v-if="showingTwins">以下为 TMDB 同名候选（共 {{ twinCandidates.length }} 部），可直接点选；若都不是可在上方重搜</span>
+          <template v-else>
+            <span>当前显示搜索结果</span>
+            <button type="button" class="twin-back" @click="showTwins">返回 {{ twinCandidates.length }} 部同名候选</button>
+          </template>
+        </div>
         <p v-if="hint" class="hint">{{ hint }}</p>
 
         <div class="cands" role="radiogroup" aria-label="TMDB 候选">
@@ -140,6 +193,7 @@ async function search() {
               <div class="cand-head">
                 <MediaTypeChip :type="it.media_type" />
                 <b class="cand-title">{{ it.title }}</b>
+                <span v-if="isTentative(it)" class="cand-tentative">暂定</span>
                 <span class="cand-year">{{ it.year }}</span>
                 <span class="cand-id">tmdb={{ it.id }}</span>
                 <span v-if="it.vote" class="cand-vote"><Star :size="12" />{{ it.vote.toFixed(1) }}</span>
@@ -207,6 +261,31 @@ async function search() {
   text-align: center;
   color: var(--muted);
   font-size: 13px;
+}
+.twin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.twin-back {
+  all: unset;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 500;
+}
+.twin-back:hover {
+  text-decoration: underline;
+}
+.cand-tentative {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warning-soft);
+  color: var(--warning-soft-foreground);
 }
 
 .cands {

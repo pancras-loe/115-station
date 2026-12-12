@@ -865,7 +865,7 @@ function shareOutText(o: ShareOutView): string {
                   @click="openPick(r)"
                 >
                   <template #icon><PencilLine /></template>
-                  重新指定
+                  {{ r.hold_twin && r.twin_list?.length ? '选择片目' : '重新指定' }}
                 </HButton>
                 <HPopconfirm confirm-text="忽略" :disabled="busy || !!queuedJob(r)" @confirm="ignoreOne(r)">
                   <HButton size="sm" variant="ghost" :disabled="busy || !!queuedJob(r)">

@@ -138,7 +138,10 @@ func finishOrganize(sink *orgSink, results []OrganizeResult, start time.Time) {
 	}
 	log.Printf("[整理] ✅ 整理完成（耗时 %s · %s）",
 		time.Since(start).Truncate(time.Second), organizeSummaryLine(sink, results))
-	if text := orgOutcomeNotifyText(sink.recordsSnapshot(), time.Now()); text != "" {
+	recs := sink.recordsSnapshot()
+	now := time.Now()
+	notifyConfirmBatch(recs, now)
+	if text := orgOutcomeNotifyText(recs, now); text != "" {
 		go NotifyMessage(kindOrganize, "📋 整理结果", text)
 	}
 }
@@ -174,8 +177,11 @@ func orgOutcomeNotifyText(recs []*model.OrganizeRecord, now time.Time) string {
 		if r == nil || r.Status == "success" {
 			continue
 		}
-		// 洗版待确认 / 同集多份停下时各自另推一条带按钮的（notifyWashHold / notifyDupHold），这里再列就重复了
+		// 洗版待确认 / 同集多份 / 其余待确认与未识别各自另推带按钮/指令的交互通知，这里再列就重复了
 		if r.Status == orgStatusAwaiting && (r.HoldWash || r.HoldDup) {
+			continue
+		}
+		if isConfirmBotRecord(r) {
 			continue
 		}
 		key := r.SourceFid + "|" + r.Status + "|" + r.Message

@@ -358,13 +358,14 @@ var shareBotPending = struct {
 }{m: map[string]shareBotAsk{}}
 
 type shareBotAsk struct {
+	token string
 	links []botDownloadLink
 	at    time.Time
 }
 
 const shareBotAskTTL = 10 * time.Minute
 
-func shareBotRemember(user string, links []botDownloadLink) {
+func shareBotRemember(user string, links []botDownloadLink) string {
 	shareBotPending.Lock()
 	defer shareBotPending.Unlock()
 	for k, v := range shareBotPending.m {
@@ -372,7 +373,9 @@ func shareBotRemember(user string, links []botDownloadLink) {
 			delete(shareBotPending.m, k)
 		}
 	}
-	shareBotPending.m[user] = shareBotAsk{links: links, at: time.Now()}
+	tok := botNewToken()
+	shareBotPending.m[user] = shareBotAsk{token: tok, links: links, at: time.Now()}
+	return tok
 }
 
 func shareBotTake(user string) []botDownloadLink {
@@ -384,6 +387,52 @@ func shareBotTake(user string) []botDownloadLink {
 		return nil
 	}
 	return v.links
+}
+
+// shareBotTakeByToken 按按钮里的 token 取出待选分享；旧消息的按钮不误消费后面新发的一批。
+func shareBotTakeByToken(user, token string) ([]botDownloadLink, bool) {
+	if token == "" {
+		return nil, false
+	}
+	shareBotPending.Lock()
+	defer shareBotPending.Unlock()
+	v, ok := shareBotPending.m[user]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(v.at) > shareBotAskTTL {
+		delete(shareBotPending.m, user)
+		return nil, false
+	}
+	if v.token != token {
+		return nil, false
+	}
+	delete(shareBotPending.m, user)
+	return v.links, true
+}
+
+// shareBotTGCallback 处理 TG「每次问」按钮：s:<token>:<t 转存 | s 生成 STRM | c 取消>
+func (h *Handler) shareBotTGCallback(user, data string, reply func(lines ...string)) string {
+	parts := strings.Split(data, ":")
+	if len(parts) != 3 || parts[0] != "s" {
+		return "按钮已失效，请重新发送链接。"
+	}
+	links, ok := shareBotTakeByToken(user, parts[1])
+	if !ok || len(links) == 0 {
+		return "该选择已过期或已处理，请重新发送链接。"
+	}
+	switch parts[2] {
+	case "t":
+		h.botRunDownloads(links, "transfer", reply)
+		return fmt.Sprintf("已选择：转存并整理（%d 条 115 分享）", len(links))
+	case "s":
+		h.botRunDownloads(links, "strm", reply)
+		return fmt.Sprintf("已选择：生成 STRM（%d 条 115 分享）", len(links))
+	case "c":
+		return fmt.Sprintf("已取消处理这 %d 条 115 分享。", len(links))
+	default:
+		return "按钮已失效，请重新发送链接。"
+	}
 }
 
 // shareBotPick 用户回了「转存」或「STRM」：认不出返回 false，交给别的指令

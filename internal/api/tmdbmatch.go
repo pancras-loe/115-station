@@ -54,11 +54,15 @@ type tmdbCand struct {
 	twins []tmdbTwin
 }
 
-// tmdbTwin 同名的另一部
+// tmdbTwin 同名的另一部（也用于落库 OrganizeRecord.TwinCandidates 供前端与机器人直接选片）
 type tmdbTwin struct {
-	ID    int
-	Title string
-	Year  string
+	ID        int     `json:"id"`
+	MediaType string  `json:"media_type,omitempty"`
+	Title     string  `json:"title"`
+	Year      string  `json:"year,omitempty"`
+	Poster    string  `json:"poster,omitempty"`
+	Overview  string  `json:"overview,omitempty"`
+	Vote      float64 `json:"vote,omitempty"`
 }
 
 func (t tmdbTwin) label() string {
@@ -125,12 +129,22 @@ func (c tmdbCand) media(kind string, d *tmdbDetail) *TmdbMedia {
 	if d != nil {
 		origCountry, prodCountry, extra, names = d.OriginCountry, d.ProductionCountries, d.tmdbClassExtra, d.Names
 	}
+	var twins []tmdbTwin
+	if len(c.twins) > 0 {
+		twins = make([]tmdbTwin, len(c.twins))
+		for i, t := range c.twins {
+			if t.MediaType == "" {
+				t.MediaType = kind
+			}
+			twins[i] = t
+		}
+	}
 	return &TmdbMedia{
 		TmdbID: c.ID, Title: c.Title, OriginalTitle: c.Original, Year: c.year(), MediaType: kind,
 		GenreIDs: c.GenreIDs, Overview: c.Overview, PosterPath: c.Poster, BackdropPath: c.Backdrop,
 		OrigLanguage: c.OrigLang, OrigCountry: origCountry, ProdCountry: prodCountry, VoteAverage: c.Vote,
 		Names: names, Keywords: extra.Keywords, Cast: extra.Cast, Directors: extra.Directors,
-		Twins: c.twins,
+		Twins: twins,
 	}
 }
 
@@ -533,7 +547,10 @@ func (tc *TmdbClient) choose(p tmdbPick, cands []tmdbCand) (*tmdbCand, *tmdbDeta
 		best := exact[0]
 		for _, s := range exact[1:] {
 			if s.score == best.score && (s.c.Poster != "" || s.c.Overview != "") {
-				best.c.twins = append(best.c.twins, tmdbTwin{ID: s.c.ID, Title: s.c.Title, Year: s.c.year()})
+				best.c.twins = append(best.c.twins, tmdbTwin{
+					ID: s.c.ID, Title: s.c.Title, Year: s.c.year(),
+					Poster: s.c.Poster, Overview: s.c.Overview, Vote: s.c.Vote,
+				})
 			}
 		}
 		return finish(best, chooseHowExact)

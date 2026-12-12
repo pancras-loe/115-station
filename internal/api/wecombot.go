@@ -229,6 +229,18 @@ func (h *Handler) handleBotCommand(user, text string, reply func(...string)) {
 	case strings.HasPrefix(lower, "dl "):
 		h.botHandleDownload(user, text[3:], reply)
 		return
+	case strings.HasPrefix(lower, "strm") && len(text) > 4 && strings.TrimSpace(text[4:5]) == "":
+		h.botHandleShareAction(strings.TrimSpace(text[4:]), "strm", reply)
+		return
+	case strings.HasPrefix(lower, "/strm") && len(text) > 5 && strings.TrimSpace(text[5:6]) == "":
+		h.botHandleShareAction(strings.TrimSpace(text[5:]), "strm", reply)
+		return
+	case strings.HasPrefix(lower, "生成strm") && len(strings.TrimSpace(text[len("生成strm"):])) > 0:
+		h.botHandleShareAction(strings.TrimSpace(text[len("生成strm"):]), "strm", reply)
+		return
+	case strings.HasPrefix(text, "转存") && len(strings.TrimSpace(strings.TrimPrefix(text, "转存"))) > 0:
+		h.botHandleShareAction(strings.TrimSpace(strings.TrimPrefix(text, "转存")), "transfer", reply)
+		return
 	}
 	if links := botDownloadLinks(text); len(links) > 0 {
 		h.botDownload(user, links, reply)
@@ -236,6 +248,17 @@ func (h *Handler) handleBotCommand(user, text string, reply func(...string)) {
 	}
 	// 刚发过 115 分享链接、按「每次问」等着回「转存」或「STRM」（sharestrmapi.go）
 	if h.shareBotPick(user, lower, reply) {
+		return
+	}
+	// 刚点过 / 发过「确认 <编号> 搜」，等待用户输入片名或 TMDB ID（orgconfirmbot.go）
+	if recID, ok := confirmAskPeek("bot:" + user); ok {
+		if lower == "取消" || lower == "cancel" || lower == "q" {
+			confirmAskDrop("bot:" + user)
+			reply("已取消搜索指定。")
+			return
+		}
+		confirmAskDrop("bot:" + user)
+		wecomShow(h.confirmBotSearch("bot:"+user, recID, text, "wecom", wecomFlowIO(reply)), reply)
 		return
 	}
 	// 找资源会话里的操作（序号 / 0 择优 / n p 翻页 / b r k q）。没有会话时照常当指令处理
@@ -249,7 +272,7 @@ func (h *Handler) handleBotCommand(user, text string, reply func(...string)) {
 	case lower == "帮助" || lower == "help" || lower == "?":
 		reply(
 			"可用指令：",
-			"直接发链接 — 同一条消息可发多条 115 分享、磁力或 ed2k，建议每行一条，提取码跟在对应链接后。磁力 / ed2k / HTTP 提交离线，115 分享按设置转存或生成 STRM（询问时回「转存」或「STRM」）",
+			"直接发链接 — 同一条消息可发多条 115 分享、磁力或 ed2k，建议每行一条，提取码跟在对应链接后。磁力 / ed2k / HTTP 提交离线，115 分享按设置转存或生成 STRM（询问时回「转存」或「STRM」）；也可直接发「strm <链接>」或「转存 <链接>」跳过询问",
 			"状态 — 任务状态 + 转存目录 + 离线任务",
 			"搜索 <片名> — 找资源：观影 / 盘搜 / TG 频道 / 不太灵 / RE0 一起搜，TMDB 选片后回序号转存或离线（可连续挑多条；RE0 要花积分的会先问，回 y 确认、c 取消）",
 			"观影 <片名> / 网盘 <片名> — 只搜观影 / 只搜网盘",
@@ -257,6 +280,7 @@ func (h *Handler) handleBotCommand(user, text string, reply func(...string)) {
 			"整理 / 同步 — 手动触发整理、增量同步",
 			"多份 — 同一集有几份文件、改名会重名时选择保留哪份（多份 <编号> <选择>）",
 			"洗版 — 手动转存的不如库里的、停下来问的：洗版 <编号> 是（强制洗版）/ 否（不洗版）",
+			"待确认 / 确认 — 整理待确认与未识别：确认 <编号> 是（入库）/ 1（选同名候选）/ 搜 片名 / tv/编号 / 忽略",
 			"订阅 <片名> — 订阅：定时找缺的集，转存后自动入库（找资源的列表里回复 s 订阅这部）",
 			"我的订阅 — 看进度；选一个后 a 立即搜索，e 改范围（全剧 / 第2季 / 追新），z 暂停 / 恢复，x 取消订阅",
 			"PT签到 — 立即给 PT 站签到一轮，跑完回复汇总",
@@ -351,6 +375,14 @@ func (h *Handler) handleBotCommand(user, text string, reply func(...string)) {
 
 	case strings.HasPrefix(text, "洗版"):
 		reply(h.washBotCommand(user, strings.TrimSpace(strings.TrimPrefix(text, "洗版")))...)
+
+	case lower == "待确认" || lower == "confirm" || strings.HasPrefix(text, "确认") && lower != "确认更新":
+		args := ""
+		if strings.HasPrefix(text, "确认") {
+			args = strings.TrimSpace(strings.TrimPrefix(text, "确认"))
+		}
+		v, _ := h.confirmBotCommand("bot:"+user, user, args, wecomFlowIO(reply))
+		wecomShow(v, reply)
 
 	case strings.HasPrefix(text, "多份"):
 		reply(h.dupBotCommand(user, strings.TrimSpace(strings.TrimPrefix(text, "多份")))...)

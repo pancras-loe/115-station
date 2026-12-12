@@ -84,15 +84,50 @@ func botBatchShareCode(link, tail string) string {
 }
 
 func (h *Handler) botHandleDownload(user, text string, reply func(...string)) {
+	h.botHandleDownloadWithAsk(user, text, reply, nil)
+}
+
+func (h *Handler) botHandleDownloadWithAsk(user, text string, reply func(...string), ask func(token string, count int)) {
 	links := botDownloadLinks(text)
 	if len(links) == 0 {
 		reply("✗ 无法识别链接类型，支持 115 分享 / 磁力 / ed2k / HTTP / 阿里云盘分享。")
 		return
 	}
-	h.botDownload(user, links, reply)
+	h.botDownloadWithAsk(user, links, reply, ask)
+}
+
+// botHandleShareAction 显式指定对 115 分享执行 strm 或 transfer，无视 default_action。
+func (h *Handler) botHandleShareAction(text, action string, reply func(...string)) {
+	links := botDownloadLinks(text)
+	if len(links) == 0 {
+		reply("✗ 未识别到 115 分享链接。")
+		return
+	}
+	var shares []botDownloadLink
+	for _, link := range links {
+		if link.kind == "share" {
+			shares = append(shares, link)
+		}
+	}
+	if len(shares) == 0 {
+		if action == "strm" {
+			reply("✗ /strm 仅支持 115 分享链接。")
+		} else {
+			reply("✗ 未识别到 115 分享链接。")
+		}
+		return
+	}
+	if skipped := len(links) - len(shares); skipped > 0 {
+		reply(fmt.Sprintf("已跳过 %d 条非 115 分享链接，仅处理 %d 条 115 分享。", skipped, len(shares)))
+	}
+	h.botRunDownloads(shares, action, reply)
 }
 
 func (h *Handler) botDownload(user string, links []botDownloadLink, reply func(...string)) {
+	h.botDownloadWithAsk(user, links, reply, nil)
+}
+
+func (h *Handler) botDownloadWithAsk(user string, links []botDownloadLink, reply func(...string), ask func(token string, count int)) {
 	action := loadShareStrmCfg().linkAction()
 	if action == "ask" {
 		var shares, other []botDownloadLink
@@ -104,10 +139,14 @@ func (h *Handler) botDownload(user string, links []botDownloadLink, reply func(.
 			}
 		}
 		if len(shares) > 0 {
-			shareBotRemember(user, shares)
-			reply(fmt.Sprintf("收到 %d 条 115 分享，要怎么处理？", len(shares)),
-				"回复「转存」— 转存这些分享并整理入库",
-				"回复「STRM」— 为这些分享生成 STRM")
+			tok := shareBotRemember(user, shares)
+			if ask != nil {
+				ask(tok, len(shares))
+			} else {
+				reply(fmt.Sprintf("收到 %d 条 115 分享，要怎么处理？", len(shares)),
+					"回复「转存」— 转存这些分享并整理入库",
+					"回复「STRM」— 为这些分享生成 STRM")
+			}
 			links = other
 		}
 	}

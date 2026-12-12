@@ -268,6 +268,8 @@ export interface OrganizeRecord {
   hold_ai?: boolean
   /** TMDB 上同名同分、分不出是哪一部而停下（与「人工确认」开关无关）；确认之后也留着，改指定不写识别记忆 */
   hold_twin?: boolean
+  /** 同名待确认的全部候选（第 0 项为暂定那部），供「重新指定」弹窗直接展示 */
+  twin_list?: TwinCandidate[]
   /** 同一次整理里几份不同的文件改出同一个名字，停下来等用户选（与「人工确认」开关无关） */
   hold_dup?: boolean
   dup_list?: DupGroup[]
@@ -292,6 +294,16 @@ export interface OrganizeRecord {
   deep_deletable?: boolean
   /** 来源链接；不是离线 / 分享提交进来的（手动丢进待整理等）没有 */
   link?: OrganizeRecordLink
+}
+
+export interface TwinCandidate {
+  id: number
+  media_type?: 'movie' | 'tv'
+  title: string
+  year?: string
+  poster?: string
+  overview?: string
+  vote?: number
 }
 
 export interface OrganizeRecordPage {

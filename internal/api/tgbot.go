@@ -120,6 +120,7 @@ type tgMessage struct {
 	Entities        []tgEntity     `json:"entities"`
 	CaptionEntities []tgEntity     `json:"caption_entities"`
 	ReplyMarkup     *tgReplyMarkup `json:"reply_markup"`
+	ReplyToMessage  *tgMessage     `json:"reply_to_message"`
 }
 
 // body 是这条消息的文字：普通消息取 text，带图的取 caption；

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -293,20 +294,9 @@ func rankTmdbCands(cands []manualCand, plan tmdbSearchPlan) []manualCand {
 	return out
 }
 
-// TmdbSearchMulti GET /tmdb/search?query=xxx
-// 片名 → 电影 + 剧集候选；编号 / 链接 → 直查详情
-func (h *Handler) TmdbSearchMulti(c *gin.Context) {
-	q := strings.TrimSpace(c.Query("query"))
-	if q == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入影视名称"})
-		return
-	}
-	tc, err := loadTmdbClient()
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error() + "（先在系统配置完成 TMDB 设置）"})
-		return
-	}
-
+// searchTmdbManual 按用户输入（片名 / TMDB ID / 链接）查 TMDB 候选。
+// 网页「重新指定」与机器人「待确认改指定」共用这一套解析与排序。
+func searchTmdbManual(tc *TmdbClient, q string) ([]manualCand, string, error) {
 	plan := planTmdbSearch(q, loadReplaceRules())
 	if id, kind := plan.id, plan.kind; id != "" {
 		kinds := []string{"tv", "movie"}
@@ -340,15 +330,14 @@ func (h *Handler) TmdbSearchMulti(c *gin.Context) {
 		}
 		// 两边都有时热门的那个排前面；类型标签在候选卡片上，挑错了一眼能看出来
 		sort.SliceStable(items, func(i, j int) bool { return items[i].popularity > items[j].popularity })
-		resp := gin.H{"data": items}
-		switch {
-		case len(items) == 0:
-			resp["hint"] = "未找到该 TMDB ID 对应的影视条目"
-		case len(items) == 2:
-			resp["hint"] = "这个编号在电影和剧集下各有一个条目，请按类型挑选（也可以输入 tv/" + id + " 或粘贴 TMDB 链接只查一边）"
+		hint := ""
+		switch len(items) {
+		case 0:
+			hint = "未找到该 TMDB ID 对应的影视条目"
+		case 2:
+			hint = "这个编号在电影和剧集下各有一个条目，请按类型挑选（也可以输入 tv/" + id + " 或粘贴 TMDB 链接只查一边）"
 		}
-		c.JSON(http.StatusOK, resp)
-		return
+		return items, hint, nil
 	}
 
 	type job struct{ query, kind string }
@@ -392,8 +381,32 @@ func (h *Handler) TmdbSearchMulti(c *gin.Context) {
 		all = append(all, results[i]...)
 	}
 	if failed == len(jobs) {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "TMDB 搜索失败: " + errs[0].Error()})
+		return nil, "", fmt.Errorf("TMDB 搜索失败: %w", errs[0])
+	}
+	return rankTmdbCands(all, plan), "", nil
+}
+
+// TmdbSearchMulti GET /tmdb/search?query=xxx
+// 片名 → 电影 + 剧集候选；编号 / 链接 → 直查详情
+func (h *Handler) TmdbSearchMulti(c *gin.Context) {
+	q := strings.TrimSpace(c.Query("query"))
+	if q == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入影视名称"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": rankTmdbCands(all, plan)})
+	tc, err := loadTmdbClient()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error() + "（先在系统配置完成 TMDB 设置）"})
+		return
+	}
+	items, hint, err := searchTmdbManual(tc, q)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	resp := gin.H{"data": items}
+	if hint != "" {
+		resp["hint"] = hint
+	}
+	c.JSON(http.StatusOK, resp)
 }
