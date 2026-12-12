@@ -14,6 +14,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -36,7 +37,10 @@ type mediaNotifEntry struct {
 	Rating     float64 // 评分（Emby 侧）
 	Quality    string  // 画质：2160P HDR BLURAY（整理侧）
 	Files      string  // 1 个文件 · 27.4 GB（整理侧）
-	Episodes   string  // E01-E12（全）（整理侧）
+	Episodes   string   // E01-E12（全）（整理侧）
+	Season     int      // 剧集季号（按季聚合用，0 表示未分季）
+	Eps        []int    // 这一季收到的集号集合
+	Paths      []string // 本地路径（Emby 入库已发送台账去重用）
 	Notes      []string
 	PosterURL  string // 公网封面 URL（TMDB）
 	PosterAlt  string // Emby 直链封面（内网，企微 picurl 可尝试）
@@ -52,15 +56,47 @@ type mediaNotifEntry struct {
 	orgBytes  int64
 }
 
+// addEpisodes 登记这一季收到的集号
+func (e *mediaNotifEntry) addEpisodes(eps ...int) {
+	seen := map[int]bool{}
+	for _, x := range e.Eps {
+		seen[x] = true
+	}
+	for _, ep := range eps {
+		if ep > 0 && !seen[ep] {
+			seen[ep] = true
+			e.Eps = append(e.Eps, ep)
+		}
+	}
+}
+
+func (e *mediaNotifEntry) formatSeasonEpisodes() {
+	if e.Episodes != "" || len(e.Eps) == 0 {
+		return
+	}
+	span := epSpanLabel(e.Eps)
+	if span == "" {
+		return
+	}
+	if e.Season > 0 {
+		e.Episodes = fmt.Sprintf("S%02d%s", e.Season, span)
+	} else {
+		e.Episodes = span
+	}
+}
+
 // mergeKey 同一部影视的合并键。
 // 剧集不带年份：整理侧拿的是首播年，Emby 单集事件给的是这一集的年份，
-// 带上年份反而合不到一起
+// 带上年份反而合不到一起；按季分卡时拼上季号。
 func (e mediaNotifEntry) mergeKey() string {
 	t := strings.ToLower(strings.TrimSpace(e.Title))
 	if t == "" {
 		return ""
 	}
 	if e.Kind == "剧集" {
+		if e.Season > 0 {
+			return fmt.Sprintf("tv:%s|s%d", t, e.Season)
+		}
 		return "tv:" + t
 	}
 	return "mv:" + t + "|" + e.Year
@@ -168,6 +204,17 @@ func (e *mediaNotifEntry) mergeFrom(o mediaNotifEntry) {
 			e.Notes = append(e.Notes, n)
 		}
 	}
+	if e.Season == 0 && o.Season > 0 {
+		e.Season = o.Season
+	}
+	if len(o.Eps) > 0 {
+		e.addEpisodes(o.Eps...)
+	}
+	for _, p := range o.Paths {
+		if p != "" && !containsStr(e.Paths, p) {
+			e.Paths = append(e.Paths, p)
+		}
+	}
 	if o.orgMedia != nil {
 		if e.orgMedia == nil {
 			e.orgMedia = o.orgMedia
@@ -204,6 +251,21 @@ var mediaNotif struct {
 }
 
 const mediaNotifSentWindow = 10 * time.Minute
+
+// mediaNotifQueued 检查某个合并键是否已在待发送队列中（用于一季多集入库跳过重复封面拉取）
+func mediaNotifQueued(key string) bool {
+	if key == "" {
+		return false
+	}
+	mediaNotif.mu.Lock()
+	defer mediaNotif.mu.Unlock()
+	for _, it := range mediaNotif.items {
+		if it.mergeKey() == key {
+			return true
+		}
+	}
+	return false
+}
 
 // QueueMediaNotif 入队入库通知（15 秒防抖；累计超 105 秒立即冲刷）
 func QueueMediaNotif(e mediaNotifEntry) {
@@ -298,7 +360,13 @@ func FlushMediaNotif() {
 	}
 	cfg, err := loadMessageConfig()
 	if err != nil {
-		// 配置读取失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
+		if errors.Is(err, errNoMessageConfig) {
+			// 从未配置任何通知渠道：主动选择，静默丢弃（与 NotifyMessage 同口径）。
+			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志
+			log.Printf("[通知] ○ 未配置消息渠道，%d 条媒体通知不再发送（到「消息配置」启用渠道后生效）", len(items))
+			return
+		}
+		// 真正的读取/解析失败不能静默吞掉整批：回灌队列并 60 秒后重试（此前直接
 		// return，整理 100 部片恰逢读取失败 = 100 条通知无声消失）
 		log.Printf("[通知] ✗ 消息配置读取失败，%d 条通知延迟 60 秒重试: %v", len(items), err)
 		mediaNotif.mu.Lock()
@@ -321,8 +389,14 @@ func FlushMediaNotif() {
 		}
 	}
 	mediaNotif.mu.Unlock()
+	var sentLocalPaths []string
 	for i := range items {
 		items[i].finalizeOrg()
+		items[i].formatSeasonEpisodes()
+		sentLocalPaths = append(sentLocalPaths, items[i].Paths...)
+	}
+	if len(sentLocalPaths) > 0 {
+		markSentPaths(sentLocalPaths)
 	}
 	if len(items) == 1 {
 		e := items[0]

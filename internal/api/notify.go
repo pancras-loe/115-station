@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -157,6 +158,8 @@ func invalidateMsgCfgCache() {
 }
 
 // loadMessageConfig 加载消息通知配置（YAML 优先/DB 回退，5 秒缓存）
+var errNoMessageConfig = errors.New("尚未保存过消息配置：请到「消息配置」页填写并点击保存配置")
+
 func loadMessageConfig() (*MessageConfig, error) {
 	msgCfgCache.Lock()
 	cached, cacheAt := msgCfgCache.cfg, msgCfgCache.at
@@ -168,7 +171,7 @@ func loadMessageConfig() (*MessageConfig, error) {
 	var cfg *MessageConfig
 	var err error
 	if raw == "" {
-		err = fmt.Errorf("尚未保存过消息配置：请到「消息配置」页填写并点击保存配置")
+		err = errNoMessageConfig
 	} else {
 		c := &MessageConfig{}
 		if jerr := json.Unmarshal([]byte(raw), c); jerr != nil {

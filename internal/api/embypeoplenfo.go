@@ -263,6 +263,11 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 				markUploadedStamp(model.DB, nfo, st)
 			}
 		}
+		if dir != "" {
+			markEmbyMetaRewrite(dir)
+		} else {
+			markEmbyMetaRewrite(nfo)
+		}
 		r.nfoStat.NFOs++
 		vlog("[演职人员] ✓ 《%s》NFO 演职人员名已换成中文", t.Name)
 	}

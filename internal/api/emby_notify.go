@@ -293,6 +293,33 @@ func embyEventCategory(event string) (category, title string) {
 	return "", ""
 }
 
+// isEmbyContainerType 判断条目是否属于目录/合集容器（不是具体影片或剧集），不应触发入库卡片
+func isEmbyContainerType(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "folder", "collectionfolder", "userview", "boxset", "aggregatefolder", "playlist":
+		return true
+	}
+	return false
+}
+
+var containerSkipLog = struct {
+	sync.Mutex
+	last map[string]time.Time
+}{last: map[string]time.Time{}}
+
+func noteContainerSkip(itemType, name, embyPath string) {
+	key := itemType + "|" + name
+	containerSkipLog.Lock()
+	if t, ok := containerSkipLog.last[key]; ok && time.Since(t) < 10*time.Minute {
+		containerSkipLog.last[key] = time.Now()
+		containerSkipLog.Unlock()
+		return
+	}
+	containerSkipLog.last[key] = time.Now()
+	containerSkipLog.Unlock()
+	log.Printf("[Emby Webhook] ○ 容器条目跳过入库通知（10 分钟节流）：Type=%q Name=%q Path=%s", itemType, name, embyPath)
+}
+
 // queueEmbyAddedNotif Emby 入库事件 → 聚合队列（Emby 封面优先 + 播放链接）
 func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	item, _ := payload["Item"].(map[string]interface{})
@@ -304,6 +331,7 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		}
 		return ""
 	}
+	deferredPath := ""
 	// 重新整理会先删掉错误标题目录，再让 Emby 扫入正确目录。Emby 可能在几分钟后
 	// 才把旧扫描任务的 library.new 送回来；旧路径此时已经不存在，不能再算一部入库。
 	if itemPath := str(item, "Path"); itemPath != "" {
@@ -319,24 +347,63 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 			log.Printf("[Emby Webhook] ○ 本站改名/移动的回声，跳过入库通知: %s", itemPath)
 			return
 		}
+		if embyMetaEcho(localPath) {
+			log.Printf("[Emby Webhook] ○ 本站刚写过该条目的元数据（NFO/演职人员），跳过入库回声: %s", itemPath)
+			return
+		}
+		if embySentPathEcho(localPath) {
+			vlog("[Emby Webhook] ○ 该片目已发送过入库通知，跳过 Emby 重推: %s", itemPath)
+			return
+		}
+		deferredPath = localPath
 	}
-	// 剧集条目用剧集名（单集标题没有辨识度）
+	itemType := str(item, "Type")
+	if isEmbyContainerType(itemType) {
+		noteContainerSkip(itemType, str(item, "Name"), str(item, "Path"))
+		return
+	}
+	// 剧集条目用剧集名（单集标题没有辨识度）；载荷缺 SeriesName 时从 STRM 路径反推
+	var ep epInfo
+	if deferredPath != "" {
+		ep = parseEpFromStrmPath(deferredPath)
+	}
+	if s, ok := item["ParentIndexNumber"].(float64); ok && s > 0 && ep.Season == 0 {
+		ep.Season = int(s)
+	}
+	if n, ok := item["IndexNumber"].(float64); ok && n > 0 && ep.Ep == 0 {
+		ep.Ep = int(n)
+	}
 	title := str(item, "SeriesName")
 	year := ""
+	if title == "" && (itemType == "Episode" || itemType == "Season") && ep.Series != "" {
+		title = ep.Series
+	}
 	if title == "" {
 		title = str(item, "Name")
 	}
 	if y, ok := item["ProductionYear"].(float64); ok && y > 0 {
 		year = fmt.Sprintf("%d", int(y))
+	} else if ep.Year != "" {
+		year = ep.Year
 	}
 	if title == "" {
 		return
 	}
 	typeLabel := "电影"
-	if t := str(item, "Type"); t == "Episode" || t == "Series" || t == "Season" {
+	if itemType == "Episode" || itemType == "Series" || itemType == "Season" {
 		typeLabel = "剧集"
 	}
-	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby"}
+	entry := mediaNotifEntry{Title: title, Year: year, Kind: typeLabel, Source: "emby", Season: ep.Season}
+	if deferredPath != "" {
+		entry.Paths = append(entry.Paths, normalizeSentPath(deferredPath)...)
+	}
+	if ep.Ep > 0 && ep.Season > 0 {
+		entry.addEpisodes(ep.Ep)
+	}
+	if entry.Season > 0 && mediaNotifQueued(entry.mergeKey()) {
+		QueueMediaNotif(entry)
+		return
+	}
 	if r, ok := item["CommunityRating"].(float64); ok && r > 0 {
 		entry.Rating = r
 	}

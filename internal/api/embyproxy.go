@@ -169,8 +169,9 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 		// 起播耗时排查：Emby 处理 PlaybackInfo 用了多久（STRM 缺媒体信息时它会当场 ffprobe），
 		// 媒体源各自什么容器、带没带轨道。每次播放一行，不走详细日志
 		timing := playbackInfoTiming{item: match[1], status: resp.StatusCode, ua: resp.Request.UserAgent(),
-			took: stationElapsed(resp.Request)}
-		defer timing.log()
+			ip: playForwardedIP(resp.Request), took: stationElapsed(resp.Request)}
+		// PlaybackInfo 也用于详情页预取，不能视为实际播放；取流日志由视频入口输出。
+		_ = timing
 		if resp.StatusCode != http.StatusOK {
 			return nil
 		}
@@ -197,6 +198,8 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			restore()
 			return nil
 		}
+		// 日志里显示片名而不是只有 Emby 的 GUID（timing.log 是 defer，这里赋值来得及）
+		timing.title, _ = root["Name"].(string)
 		rememberEmbyResponseUser(resp.Request)
 		sources, _ := root["MediaSources"].([]interface{})
 		timing.sources = describePlaybackSources(db, cfg, sources)
@@ -249,12 +252,11 @@ func rewritePlaybackInfo(db *gorm.DB, cfg *config.Config) func(*http.Response) e
 			if container := directURLContainer(strmPath); container != "" && container != "strm" {
 				ms["Container"] = container
 			}
-			vlog("[播放] ✓ 播放地址已交给 302 视频入口")
+			// 这里只准备播放地址，尚未请求视频流，不输出播放成功信息。
 			changed = true
 			rewritten++
 		}
-		// 拦截摘要：无论是否改写都留痕，排查"改写没生效"时一眼可见
-		vlog("[Emby直连] PlaybackInfo 拦截: 媒体源 %d 个，改写 %d 个", len(sources), rewritten)
+		// 改写结果不在详情预取阶段输出；实际流请求另有日志。
 		if !changed {
 			restore()
 			return nil
@@ -285,7 +287,9 @@ func stationElapsed(req *http.Request) time.Duration {
 
 // playbackInfoTiming 一次 PlaybackInfo 的耗时摘要（defer 打印：改写中途返回的分支也要留一行）
 type playbackInfoTiming struct {
+	title     string // 片名（响应里的 Name）
 	item, ua  string
+	ip        string
 	status    int
 	took      time.Duration
 	sources   string
@@ -301,8 +305,13 @@ func (t *playbackInfoTiming) log() {
 	if src == "" {
 		src = "无"
 	}
-	log.Printf("[播放] ⏱ PlaybackInfo 条目 %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个，UA=%q",
-		t.item, took, t.status, src, t.rewritten, t.ua)
+	// 片名在前、item id 在后：日志是给人看的，GUID 只在核对 Emby 时才有用
+	who := t.title
+	if who == "" {
+		who = "（未知片名）"
+	}
+	log.Printf("[播放] ⏱ PlaybackInfo - %s [%s] - %s - %s：Emby 用时 %s（HTTP %d），媒体源 %s，改写 %d 个",
+		who, t.item, playClientLabel(t.ip, t.ua), hostOnly(t.ip), took, t.status, src, t.rewritten)
 }
 
 // describePlaybackSources 媒体源摘要：「iso 无轨道、mkv 视频1/音频2/字幕3」。
