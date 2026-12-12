@@ -514,16 +514,49 @@ func (w *transferWatch) decide(h *Handler, pending int, now time.Time) {
 
 // StartOfflineTaskMonitor 离线任务监视器：30 秒轮询 115 离线任务列表。
 // 磁力下载不是百分百成功（资源失效/任务报错都常见），且完成时间不可控：
-//   - 任务完成（status=2）→ 立即触发整理（不等 60 秒目录轮询）
-//   - 任务失败（status=-1）→ 推通知（此前静默失败，用户永远等不到）。
-//     这是异步失败的唯一出口：提交那一刻 115 还没报错，界面上也没有别处能看到
+//   - 本站提交的任务完成（status=2）→ 推通知 + 立即触发整理（不等 60 秒目录轮询）
+//   - 本站提交的任务失败（status=-1）→ 推通知 + 订阅标记失败
+//   - 外部工具提交的任务完成（status=2）→ 不发离线通知，按 wp_path_id 自动判落点：
+//     落入转存目录则立刻触发整理，直接落入媒体库则排定向同步（见 offline_sync.go）
 //
 // 状态码语义与 LitePan/openapi 一致：-1 失败 / 0 排队 / 1 下载中 / 2 完成
 func StartOfflineTaskMonitor(h *Handler) {
 	go func() {
-		bootAt := time.Now().Unix()    // 只处理本进程启动之后完成的任务
-		lastStatus := map[string]int{} // info_hash/url → 上次状态
-		notified := map[string]bool{}  // 已处理过的终态任务（避免重复告警/触发）
+		mon := newOfflineMonitor(time.Now().Unix())
+		clip := func(names []string, keep int) string {
+			if len(names) <= keep {
+				return strings.Join(names, "\n")
+			}
+			return strings.Join(names[:keep], "\n") + fmt.Sprintf("\n…等共 %d 个", len(names))
+		}
+		deps := offlineMonitorDeps{
+			roles: h.offlineDropRoles,
+			resolveChain: func(cid string) ([]browseCrumb, error) {
+				return h.resolveBrowseChain(cid, nil)
+			},
+			triggerOrganize: func() {
+				go h.triggerOrganizeAndSync()
+			},
+			enqueueDirSync: h.enqueueOfflineDirSync,
+			armFastPoll:    offlineArmFastPoll,
+			syncDownloadLink: func(t offlineTaskInfo) {
+				dlLinkSyncTask(h, t)
+			},
+			markSubFailed: func(t offlineTaskInfo) {
+				if row, err := dlLinkFindByTask(h.DB, t); err == nil {
+					subMarkOfflineFailed(h.DB, row.ID, t.name)
+				}
+			},
+			notifyDone: func(doneNames []string) {
+				NotifyMessage(kindTransfer, "✓ 离线下载完成", fmt.Sprintf("%d 个任务完成，已开始整理入库（完成后另行通知）：\n%s",
+					len(doneNames), clip(doneNames, 15)))
+			},
+			notifyFailed: func(failedNames []string) {
+				// ed2k / HTTP 同样走离线任务，标题别写死成「磁力」
+				NotifyMessage(kindTransfer, "✗ 离线下载失败", fmt.Sprintf("%d 个任务失败（115 离线任务报错，请检查资源或重新提交）：\n%s",
+					len(failedNames), clip(failedNames, 15)))
+			},
+		}
 		for {
 			select {
 			case <-stopCh:
@@ -538,78 +571,8 @@ func StartOfflineTaskMonitor(h *Handler) {
 			if err != nil {
 				continue // 网络抖动/接口拒绝：下轮再看
 			}
-			mine := offlineMineLoad(h) // 115-Station 提交的归属标记（App 里提交的不在标记内 → 不通知）
-			// 本轮新完成的任务（聚合为一条通知+一次整理触发，防止批量完成时
-			// 一秒内发几十条企微消息、并发几十个整理触发）
-			var doneNames, failedNames []string
-			for _, t := range tasks {
-				key := t.key
-				prev, seen := lastStatus[key]
-				lastStatus[key] = t.status
-				if notified[key] || (seen && prev == t.status) {
-					continue
-				}
-				// 归属过滤：只响应 115-Station 内提交的任务（用户直接在 115 App
-				// 提交的磁力/链接不发通知、不触发整理）
-				if !offlineMineMatch(h, mine, key, t.name) {
-					continue
-				}
-				// 来源链接回填：补任务名与产物 fid（整理认领靠它），
-				// 数据都出自这次轮询，不额外请求 115。放在下面的「启动前旧任务」
-				// 闸门之前——重启前提交、重启后才完成的任务不通知不整理，但该回填还是要填
-				dlLinkSyncTask(h, t)
-				// 排队 → 下载中：115 真正开始下载，再给 5 次快速轮询
-				//（完成后 10 秒内即可发现并整理）
-				if seen && prev == 0 && t.status == 1 {
-					offlineArmFastPoll()
-				}
-				// !seen 且已终态的任务：只处理「本进程启动之后完成的」——
-				// 115 任务列表会长期保留全部历史任务，重启后首轮若不加时间
-				// 门槛，会把陈年旧账全部当成新完成的通知+触发整理（刷屏事故）
-				if !seen {
-					if t.delTime == 0 || t.delTime <= bootAt {
-						continue
-					}
-				}
-				switch t.status {
-				case 2: // 完成
-					log.Printf("[离线] 下载完成: %s，开始整理入库", truncateStr(t.name, 60))
-					notified[key] = true
-					doneNames = append(doneNames, truncateStr(t.name, 80))
-				case -1: // 失败
-					log.Printf("[离线] 下载失败: %s（资源问题或 115 任务报错，请重新提交）", truncateStr(t.name, 60))
-					failedNames = append(failedNames, truncateStr(t.name, 80))
-					notified[key] = true
-					// 订阅提交的离线任务：不用等 3 天超时，这里就判失败，下一轮换别的资源
-					if row, err := dlLinkFindByTask(h.DB, t); err == nil {
-						subMarkOfflineFailed(h.DB, row.ID, t.name)
-					}
-				}
-			}
-			// 聚合通知：本轮全部新完成/失败合并为一条（名称列表截断防超长）
-			clip := func(names []string, keep int) string {
-				if len(names) <= keep {
-					return strings.Join(names, "\n")
-				}
-				return strings.Join(names[:keep], "\n") + fmt.Sprintf("\n…等共 %d 个", len(names))
-			}
-			if len(doneNames) > 0 {
-				NotifyMessage(kindTransfer, "✓ 离线下载完成", fmt.Sprintf("%d 个任务完成，已开始整理入库（完成后另行通知）：\n%s",
-					len(doneNames), clip(doneNames, 15)))
-				go h.triggerOrganizeAndSync()
-			}
-			if len(failedNames) > 0 {
-				// ed2k / HTTP 同样走离线任务，标题别写死成「磁力」
-				NotifyMessage(kindTransfer, "✗ 离线下载失败", fmt.Sprintf("%d 个任务失败（115 离线任务报错，请检查资源或重新提交）：\n%s",
-					len(failedNames), clip(failedNames, 15)))
-			}
-			// 终态表防膨胀：只保留最近一轮见到的任务
-			if len(notified) > 500 {
-				notified = map[string]bool{}
-			}
-			if len(lastStatus) > 1000 {
-				lastStatus = map[string]int{}
-			}
+			mine := offlineMineLoad(h)
+			mon.tick(tasks, mine, deps)
 		}
 	}()
 }
@@ -710,16 +673,17 @@ func unwrapItems(v interface{}) ([]map[string]interface{}, bool) {
 
 // offlineTaskInfo 离线任务摘要
 type offlineTaskInfo struct {
-	key     string // info_hash 优先，空则 name
-	hash    string // 115 的 info_hash（删任务要它；没给就是空）
-	name    string
-	url     string // 提交的原始链接（认是不是本站提交的）
-	fileID  string // 产物落在转存目录里的 fid（115 的 file_id），台账与整理记录靠它对账
-	status  int
-	percent int   // 下载进度 0-100（下载中提示用）
-	delTime int64 // 完成时间戳（秒；115 任务列表会长期保留历史任务，用它区分新旧）
-	addTime int64 // 添加时间戳（秒）
-	size    int64
+	key      string // info_hash 优先，空则 name
+	hash     string // 115 的 info_hash（删任务要它；没给就是空）
+	name     string
+	url      string // 提交的原始链接（认是不是本站提交的）
+	fileID   string // 产物落在目标目录里的 fid（115 的 file_id），台账与定向同步靠它对账
+	wpPathID string // 目标目录 cid（115 的 wp_path_id），外部离线任务按它判落点
+	status   int
+	percent  int   // 下载进度 0-100（下载中提示用）
+	delTime  int64 // 完成/最近更新时间戳（秒；115 任务列表会长期保留历史任务，用它区分新旧）
+	addTime  int64 // 添加时间戳（秒）
+	size     int64
 }
 
 // offlineQuota115 115 离线下载剩余 / 总配额（GET /web/lixian/?ac=get_quota_info，只要 cookie）。
@@ -804,9 +768,14 @@ func parseOfflineTasks(raws []map[string]interface{}) []offlineTaskInfo {
 				break
 			}
 		}
+		doneAt := anyUnix(m["del_time"])
+		if doneAt == 0 {
+			doneAt = anyUnix(m["last_update"])
+		}
 		tasks = append(tasks, offlineTaskInfo{key: key, hash: hash, name: name, url: firstStr(m, "url"),
-			fileID: firstStr(m, "file_id", "fileId"), status: status, percent: percent,
-			delTime: anyUnix(m["del_time"]), addTime: anyUnix(m["add_time"]), size: anyUnix(m["size"])})
+			fileID: firstStr(m, "file_id", "fileId"), wpPathID: firstStr(m, "wp_path_id", "wpPathId"),
+			status: status, percent: percent,
+			delTime: doneAt, addTime: anyUnix(m["add_time"]), size: anyUnix(m["size"])})
 	}
 	return tasks
 }
