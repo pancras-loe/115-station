@@ -362,7 +362,15 @@ func FlushMediaNotif() {
 	if err != nil {
 		if errors.Is(err, errNoMessageConfig) {
 			// 从未配置任何通知渠道：主动选择，静默丢弃（与 NotifyMessage 同口径）。
-			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志
+			// 不能回灌重试——配置不会凭空出现，回灌 = 每 60 秒白刷一次错误日志；
+			// 但仍需登记已处理路径台账，避免 Emby 后续重推同路径时反复建卡刷日志
+			var sentLocalPaths []string
+			for i := range items {
+				sentLocalPaths = append(sentLocalPaths, items[i].Paths...)
+			}
+			if len(sentLocalPaths) > 0 {
+				markSentPaths(sentLocalPaths)
+			}
 			log.Printf("[通知] ○ 未配置消息渠道，%d 条媒体通知不再发送（到「消息配置」启用渠道后生效）", len(items))
 			return
 		}
