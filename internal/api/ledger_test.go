@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -8,6 +10,9 @@ import (
 )
 
 // ledgerTestDB 临时库 + 指定的分类规则（替换 InitDB 播种的默认规则）+ 台账行
+// 同时把本地根指到一个空临时目录：scanLedgerTitles 现在会剔除「片目目录整个不在」的
+// 残影（dropVanishedLedgerTitles），不指根的话根是 /media，测试台账行的目录全都不存在，
+// 全部被剔走。要测「目录不在被剔」的行为用本地根下真的缺目录的用例（TestDropVanishedLedgerTitles）
 func ledgerTestDB(t *testing.T, rules []model.CategoryRule, files []model.SyncedFile) {
 	t.Helper()
 	previousDB := model.DB
@@ -22,6 +27,23 @@ func ledgerTestDB(t *testing.T, rules []model.CategoryRule, files []model.Synced
 	}
 	t.Cleanup(func() { sqlDB.Close() })
 	seedCategoryRules(t, rules...)
+	// 本地根：空临时目录 + 逐个建出台账行声明的标题目录，让聚合与真实磁盘一致。
+	// 用不到本地根的老测试（不入库 full 的）根落在 /media，标题目录不存在——
+	// dropVanishedLedgerTitles 会把它们全剔走，所以 full 一律要写
+	mediaRoot := t.TempDir()
+	full, _ := json.Marshal(map[string]string{"local_path": filepath.ToSlash(mediaRoot)})
+	if err := db.Create(&model.Setting{Key: "full", Value: string(full)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	layout := buildLibCategoryLayout(rules)
+	for _, f := range files {
+		if key, _, _, _, ok := layout.titleOf(f.RelPath); ok && !isSoloTitleKey(key) {
+			dir := filepath.Join(mediaRoot, filepath.FromSlash(titleDirKey(key)))
+			if err := os.MkdirAll(dir, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if len(files) > 0 {
 		if err := db.Create(&files).Error; err != nil {
 			t.Fatal(err)
