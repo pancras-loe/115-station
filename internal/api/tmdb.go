@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/gin-gonic/gin"
 	"115-station/internal/model"
+	"github.com/gin-gonic/gin"
 )
 
 // ==================== TMDB 客户端 ====================
@@ -33,27 +33,33 @@ type TmdbClient struct {
 
 // TmdbMedia TMDB 识别结果
 type TmdbMedia struct {
-	TmdbID      int                `json:"tmdb_id"`
-	Title       string             `json:"title"`
-	OriginalTitle string           `json:"original_title"`
-	Year        string             `json:"year"`
-	MediaType   string             `json:"media_type"` // movie, tv
-	GenreIDs    []int              `json:"genre_ids"`
-	Overview    string             `json:"overview"`
-	PosterPath  string             `json:"poster_path"`
-	BackdropPath string           `json:"backdrop_path"`
-	OrigLanguage string           `json:"original_language"`
-	OrigCountry []string          `json:"origin_country"`
-	ProdCountry []string          `json:"production_countries"` // 制片国家代码，只供二级分类用；搜索接口没有，来自详情
-	VoteAverage float64           `json:"vote_average"`
+	IMDbID        string `json:"imdb_id,omitempty"`
+	IMDbCountry   string `json:"imdb_country_raw,omitempty"`
+	RegionSource  string `json:"region_source,omitempty"`
+	RegionStatus  string `json:"region_status,omitempty"`
+	SortingSource string `json:"-"` // 整理策略扩展名匹配的原文件名
+
+	TmdbID        int      `json:"tmdb_id"`
+	Title         string   `json:"title"`
+	OriginalTitle string   `json:"original_title"`
+	Year          string   `json:"year"`
+	MediaType     string   `json:"media_type"` // movie, tv
+	GenreIDs      []int    `json:"genre_ids"`
+	Overview      string   `json:"overview"`
+	PosterPath    string   `json:"poster_path"`
+	BackdropPath  string   `json:"backdrop_path"`
+	OrigLanguage  string   `json:"original_language"`
+	OrigCountry   []string `json:"origin_country"`
+	ProdCountry   []string `json:"production_countries"` // 制片国家代码，只供二级分类用；搜索接口没有，来自详情
+	VoteAverage   float64  `json:"vote_average"`
 	// 以下只供二级分类用（catrule.go），来自详情的 alternative_titles / translations / keywords / credits
 	Names     []string `json:"names,omitempty"`     // 别名与各语言译名（keywords / series_keywords 的片名干草堆）
 	Keywords  []string `json:"keywords,omitempty"`  // TMDB 标签名（include_keywords）
 	Cast      []string `json:"cast,omitempty"`      // 演员，按 TMDB 的顺序（series_actors 只看前 6 位）
 	Directors []string `json:"directors,omitempty"` // 导演（剧集另加主创 created_by；series_directors 只看前 6 位）
 	// TV 专属
-	SeasonNum   int                `json:"season_number,omitempty"`
-	EpisodeNum  int                `json:"episode_number,omitempty"`
+	SeasonNum  int `json:"season_number,omitempty"`
+	EpisodeNum int `json:"episode_number,omitempty"`
 
 	// 识别出处（整理记录上的标注与 AI 判定的确认策略用，不对外输出）：
 	// Via 为 ai_title（模型改写片名后搜中）/ ai_pick（模型从候选里选中），其余为空
@@ -154,6 +160,7 @@ func (tc *TmdbClient) get(endpoint string, params map[string]string) ([]byte, er
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json")
+        paceTmdbRequest()
 		resp, err = tc.httpClient.Do(req)
 		if err == nil {
 			break
@@ -234,21 +241,23 @@ func (tc *TmdbClient) getByTmdbID(id int, isTV bool) (*TmdbMedia, error) {
 		return nil, err
 	}
 	var d struct {
-		ID            int      `json:"id"`
-		Title         string   `json:"title"`
-		Name          string   `json:"name"`
-		OriginalTitle string   `json:"original_title"`
-		OriginalName  string   `json:"original_name"`
-		ReleaseDate   string   `json:"release_date"`
-		FirstAirDate  string   `json:"first_air_date"`
-		Genres        []struct{ ID int `json:"id"` } `json:"genres"`
-		Overview      string   `json:"overview"`
-		PosterPath    string   `json:"poster_path"`
-		BackdropPath  string   `json:"backdrop_path"`
-		OriginalLanguage string `json:"original_language"`
-		OriginCountry []string `json:"origin_country"`
+		ID            int    `json:"id"`
+		Title         string `json:"title"`
+		Name          string `json:"name"`
+		OriginalTitle string `json:"original_title"`
+		OriginalName  string `json:"original_name"`
+		ReleaseDate   string `json:"release_date"`
+		FirstAirDate  string `json:"first_air_date"`
+		Genres        []struct {
+			ID int `json:"id"`
+		} `json:"genres"`
+		Overview            string           `json:"overview"`
+		PosterPath          string           `json:"poster_path"`
+		BackdropPath        string           `json:"backdrop_path"`
+		OriginalLanguage    string           `json:"original_language"`
+		OriginCountry       []string         `json:"origin_country"`
 		ProductionCountries []tmdbISOCountry `json:"production_countries"`
-		VoteAverage   float64  `json:"vote_average"`
+		VoteAverage         float64          `json:"vote_average"`
 	}
 	if err := json.Unmarshal(body, &d); err != nil {
 		return nil, err
@@ -291,7 +300,7 @@ func (tc *TmdbClient) getByTmdbID(id int, isTV bool) (*TmdbMedia, error) {
 		OrigLanguage: d.OriginalLanguage, OrigCountry: d.OriginCountry,
 		ProdCountry: isoCountries(d.ProductionCountries),
 		VoteAverage: d.VoteAverage,
-		Names: extra.Names, Keywords: extra.Keywords, Cast: extra.Cast, Directors: extra.Directors,
+		Names:       extra.Names, Keywords: extra.Keywords, Cast: extra.Cast, Directors: extra.Directors,
 	}, nil
 }
 
@@ -405,10 +414,10 @@ func (tc *TmdbClient) SeasonEpisodeNumbers(tvID, season int) (map[int]bool, erro
 
 // ParsedName 从文件名解析出的信息
 type ParsedName struct {
-	Title      string
-	Year       string
-	Season     int
-	Episode    int
+	Title   string
+	Year    string
+	Season  int
+	Episode int
 	// EpisodeEnd 一个文件装两集（S04E01-02 / E01-E02 / 第1-2集）时的结束集号，单集为 0。
 	// 只认相邻两集：跨度更大的多半是合集包的目录名，按 MoviePilot 的口径退回单集
 	EpisodeEnd int
@@ -1313,7 +1322,8 @@ func titleCandidates(title string) []string {
 
 // splitCJKLatin 把中英混合标题拆成中文名与英文名（各自取最长连续段）。
 // "骗不了人的男人[国日多音轨+中文字幕] Softie Conman"
-//   → ("骗不了人的男人", "Softie Conman")
+//
+//	→ ("骗不了人的男人", "Softie Conman")
 func splitCJKLatin(title string) (cjk, latin string) {
 	isCJK := func(r rune) bool {
 		return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r)

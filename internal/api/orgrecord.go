@@ -107,7 +107,9 @@ func recordFidsInLedger(db *gorm.DB, recs []model.OrganizeRecord) map[string]boo
 func (h *Handler) ListOrganizeRecords(c *gin.Context) {
 	q := h.DB.Model(&model.OrganizeRecord{})
 	if st := strings.TrimSpace(c.Query("status")); st != "" && st != "all" {
-		if st == "problem" {
+        if st == "manual" {
+            q=q.Where("status IN ?",[]string{"awaiting","unrecognized","failed"})
+		} else if st == "problem" {
 			// 「需要处理」= 失败 + 未识别：用户最常看的就是这一档
 			q = q.Where("status IN ?", []string{"failed", "unrecognized"})
 		} else if st == "staged" {
@@ -263,7 +265,16 @@ type redoOpts struct {
 	strictDup bool
 }
 
+// 已落库记录不再作为分类整理的输入；失败但已有目标目录的部分落库也保护。
+func organizeRecordLanded(rec *model.OrganizeRecord) bool {
+	return rec != nil && (rec.Status == "success" || rec.Status == "exists" || rec.TargetCid != "" || rec.TargetDir != "" || rec.StrmCreated > 0)
+}
+
 func (h *Handler) redoOrganizeWith(rec *model.OrganizeRecord, tmdbID int, mediaType string, opt *redoOpts) error {
+	if organizeRecordLanded(rec) {
+		log.Printf("[整理] ○ 跳过已入库条目：%s；分类整理仅处理设定的转存/待整理目录", rec.Title)
+		return nil
+	}
 	if opt == nil {
 		opt = &redoOpts{}
 	}
@@ -334,7 +345,19 @@ func (h *Handler) redoOrganizeWith(rec *model.OrganizeRecord, tmdbID int, mediaT
 	// ---- 1) 先把新布局算出来 ----
 	// 顺序很重要：破坏性动作（删本地产物、动网盘）必须排在计算之后。
 	// 此前先删本地再算，中途任何一步失败都会让用户落得「STRM 没了还报错」
+	mediaCopy := *media
+	media = &mediaCopy
+	for _, f := range unmarshalRecordFiles(rec.Files) {
+		if f.Kind == "video" {
+			media.SortingSource = f.Orig
+			if media.SortingSource == "" {
+				media.SortingSource = f.Name
+			}
+			break
+		}
+	}
 	category, libVal := classifyTargetFor(cfg, media)
+    if assigned:=assignedRecordCategory(rec);assigned!=""{category,libVal=assigned,"";log.Printf("[整理] 手动指定分类：%s → %s",media.Title,category)}
 	newLibCid, bySource, err := redoLibOf(cfg, sink, rec, libVal)
 	if err != nil {
 		return err
@@ -622,7 +645,11 @@ func planRedoWash(media *TmdbMedia, st *washStrategy, groups map[string][]orgRec
 			if g.Kind != "video" {
 				continue
 			}
-			plan := decideWash(media, washFile{Name: g.Name, Size: g.Size}, "", rel, st, lib, nil, onLog)
+			name := g.Name
+			if loadMediaCopiesConfig().configured {
+				name = copyJudgeName(g.Name, copyJudgeName(g.Orig, g.Dir))
+			}
+			plan := decideWash(media, washFile{Name: name, Size: g.Size}, "", rel, st, lib, nil, onLog)
 			if plan.decision != washReplaced {
 				continue
 			}
@@ -910,7 +937,8 @@ func planRedoLayoutOpt(media *TmdbMedia, category string, files []orgRecordFile,
 	}
 	cands := make([]remoteFile, 0, len(vlist))
 	for _, v := range vlist {
-		cands = append(cands, remoteFile{Fid: v.f.Fid, Name: v.f.Name, Size: v.f.Size, Sha1: v.f.Sha1})
+		cands = append(cands, remoteFile{Fid: v.f.Fid, Name: v.f.Name, Size: v.f.Size, Sha1: v.f.Sha1,
+			CopyHint: probeJudgeName(copyJudgeName(v.f.Name, copyJudgeName(origOf[v.f.Fid], v.f.Dir)), v.parsed.Media)})
 	}
 	// 洗版策略只在真撞名、要给用户排推荐时才读（大多数重新整理根本不撞）
 	var st *washStrategy
@@ -924,6 +952,8 @@ func planRedoLayoutOpt(media *TmdbMedia, category string, files []orgRecordFile,
 		}
 		return washRankIn(st, name)
 	}
+	var batchDrops []remoteFile
+	cands, batchDrops = selectMediaCopies(cands, func(f remoteFile) string { return copyIdentity(media.MediaType, f, byFid[f.Fid].mediaRel) }, nil)
 	dup := settleCollisions(cands, func(rf remoteFile) (string, string) {
 		v := byFid[rf.Fid]
 		ep := ""
@@ -932,6 +962,7 @@ func planRedoLayoutOpt(media *TmdbMedia, category string, files []orgRecordFile,
 		}
 		return v.mediaRel + "/" + finalName(v, ""), ep
 	}, rankOf, po.choice)
+	dup.drop = append(dup.drop, batchDrops...)
 	var unresolved []dupGroup
 	for _, g := range dup.held {
 		same := !po.strict

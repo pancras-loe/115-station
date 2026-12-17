@@ -112,7 +112,7 @@ func (h *Handler) newOrgSink(libCid string) *orgSink {
 func (h *Handler) newOrgSinkFor(cfg *OrgConfig) *orgSink {
 	s := h.newOrgSink(cfg.Library)
 	if cfg.LibID != 0 {
-		s.libName, s.libResolved = cfg.LibLocal, true
+		s.libName, s.libResolved = cfg.LibLocal, cfg.LibLocal!=""
 		s.libID, s.acct = cfg.LibID, cfg.Account
 	}
 	return s
@@ -214,6 +214,16 @@ func (s *orgSink) libRelIn(cid, rel string) string {
 // mediaRel = rootRel 提交一次。此前这里按文件类型把所有 NFO 都放标题目录，
 // 集 NFO 在网盘上跟着视频进了季目录，本地却落在标题目录，两边对不上
 func (s *orgSink) commit(ops *pan115Ops, media *TmdbMedia, rootRel, mediaRel string, videos, assets []remoteFile) (strmCreated, downloaded int) {
+ if !orgStepEnabled("strm"){
+  key:=s.libRel(rootRel)
+  s.mu.Lock()
+  if s.jobs==nil{s.jobs=map[string]scrapeJob{}}
+  if media!=nil&&media.TmdbID>0{s.jobs[key]=scrapeJob{Key:key,Kind:media.MediaType,Title:media.Title,Year:media.Year,TmdbID:media.TmdbID}}
+  s.refreshDirs=append(s.refreshDirs,key)
+  s.mu.Unlock()
+  log.Printf("[整理] ○ 跳过本站 STRM 写入；后续刮削与刷新使用最终目录中的外部 STRM")
+  return 0,0
+ }
 	if len(videos) == 0 && len(assets) == 0 {
 		return 0, 0
 	}
@@ -318,6 +328,7 @@ func (s *orgSink) willScrape() bool {
 }
 
 func (s *orgSink) flushScrape() {
+ if !orgStepEnabled("scrape"){return}
 	s.mu.Lock()
 	jobs := s.autoScrapeJobsLocked()
 	s.mu.Unlock()
@@ -339,6 +350,7 @@ func (s *orgSink) flushScrape() {
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].Key < jobs[j].Key })
 	// Emby 刷新尽量交给刮削：刮完只刷一次，Emby 第一次扫到这部片时 NFO 已经在了
 	refresh, landed := s.refreshTarget()
+	if !orgStepEnabled("emby"){refresh=nil;landed=nil}
 	if enqueueAutoScrape(s.h.DB, jobs, s.scrapeCfg, refresh, landed) {
 		s.mu.Lock()
 		s.refreshHandedOff = true
@@ -373,6 +385,7 @@ func (s *orgSink) refreshTarget() (dirs []string, landed []string) {
 
 // flushRefresh 通知 Emby 刷新。必须排在 flushScrape 之后：刷新交给了刮削任务的话这里不再刷
 func (s *orgSink) flushRefresh() {
+ if !orgStepEnabled("emby"){return}
 	s.mu.Lock()
 	handedOff := s.refreshHandedOff
 	s.mu.Unlock()
@@ -709,6 +722,11 @@ func (s *orgSink) note(rec *model.OrganizeRecord) {
 		return
 	}
 	dropRetryLeftovers(model.DB, rec.SourceFid, rec.ID)
+	if rec.Status == "success" {
+		if err := learnReleaseGroupsFromRecord(model.DB, rec); err != nil {
+			log.Printf("[识别规则] 发布组学习失败: %v", err)
+		}
+	}
 	s.mu.Lock()
 	s.records = append(s.records, rec)
 	s.mu.Unlock()

@@ -188,6 +188,7 @@ type SyncEvent struct {
 
 // SyncedFile 已同步到本地的文件台账（ strm 与附属文件），供 move/delete 事件精确定位
 type SyncedFile struct {
+ LocalSignature string `json:"-" gorm:"size:80"`
 	ID       uint   `json:"id" gorm:"primaryKey"`
 	FileID   string `json:"file_id" gorm:"uniqueIndex;size:64;not null"` // 115 文件 id
 	PickCode string `json:"pick_code" gorm:"size:64"`
@@ -885,8 +886,14 @@ type Library struct {
 	// 空 = 未配置挂载（dual 模式下回退 strm302 行为）
 	MountRoot string `json:"mount_root" gorm:"size:500"`
 	// StagingCid 转存/待整理文件夹（和网盘目录同一个账号）；空 = 只同步不整理
-	StagingCid  string `json:"staging_cid" gorm:"size:64"`
-	StagingPath string `json:"staging_path" gorm:"size:1000"`
+	LocalPaths string `json:"local_paths" gorm:"type:text"`
+ LocalPending string `json:"local_pending"`
+ LocalUnrecognized string `json:"local_unrecognized"`
+ MonitorExtensions string `json:"monitor_extensions"`
+ UnrecognizedCid  string `json:"unrecognized_cid" gorm:"size:64"`
+	UnrecognizedPath string `json:"unrecognized_path" gorm:"size:500"`
+	StagingCid       string `json:"staging_cid" gorm:"size:64"`
+	StagingPath      string `json:"staging_path" gorm:"size:1000"`
 	// SchemeID 分类方案（CategoryScheme.ID）；0 = 不分类，整理直接放进网盘目录下
 	SchemeID uint `json:"scheme_id" gorm:"default:0"`
 	// Depth 不分类时片目在库下第几层（1–3，0 按 1）。整理进来的就是 1；只同步的库是用户自己的目录结构，要声明

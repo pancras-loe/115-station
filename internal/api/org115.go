@@ -38,6 +38,8 @@ func (h *Handler) executeOrganizeHeld() (stepsOut []gin.H, detailsOut []Organize
 	if msg := mediaRootProblem(); msg != "" {
 		return nil, nil, nil, fmt.Errorf("未执行：%s", msg)
 	}
+    if err:=h.syncBeforeOrganize();err!=nil{return nil,nil,nil,err}
+	h.organizeLocalDirectoryLibraries()
 	orgStart := time.Now()
 	log.Printf("[整理] ▶ 开始整理 %s", time.Now().Format("15:04:05"))
 	steps := []gin.H{}
@@ -70,6 +72,8 @@ func (h *Handler) executeOrganizeHeld() (stepsOut []gin.H, detailsOut []Organize
 		}
 		sink.flushScrape()
 		sink.flushRefresh()
+		if orgStepEnabled("wall"){invalidateLedgerTitles()}
+		if orgStepEnabled("cover"){dirs,_:=sink.refreshTarget();h.noteIncrCoverChanged(dirs)}
 		finishOrganize(sink, results, orgStart)
 		all = append(all, results...)
 		heldOut = append(heldOut, sink.heldSkips...)

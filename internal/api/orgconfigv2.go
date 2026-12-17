@@ -64,7 +64,7 @@ func (h *Handler) accountWorkspace(acct uint) (existing, redundant string, err e
 	mainEx, mainRe := jsonStrField(basic, "existing"), jsonStrField(basic, "redundant")
 	if acct == acctMain {
 		if mainEx == "" || mainRe == "" {
-			return "", "", errors.New("还没设已存在 / 冗余文件夹（自动整理 → 基础配置，或账号与媒体库页一键创建）")
+			return "", "", errors.New("已存在 / 冗余目录尚未保存完整：请在自动整理 → 基础配置选择并保存，或一键创建；允许同一父目录下的两个子目录")
 		}
 		return mainEx, mainRe, nil
 	}
@@ -144,9 +144,11 @@ func (h *Handler) orgConfigFor(lib model.Library, libs []model.Library) (*OrgCon
 		return nil, fmt.Errorf("媒体库「%s」：%v", lib.Name, err)
 	}
 	cfg.Existing, cfg.Redundant = ex, re
+	cfg.Unrecognized = lib.UnrecognizedCid
 	cfg.Pending, cfg.ShareCid = lib.StagingCid, lib.StagingCid
 	cfg.Library, cfg.Fallback = lib.Cid, lib.Cid
 	cfg.LibID, cfg.Account, cfg.PinLib, cfg.LibLocal = lib.ID, lib.Account, true, normLibLocal(lib.Local)
+ if cfg.LibLocal==""{cfg.LibLocal=normLibLocal(vicetkLocalNameOfLib(lib))}
 	// 同一个账号里别的库与它们的转存文件夹：保护子树（不当条目、不被空目录清理）
 	for _, o := range libs {
 		if o.ID == lib.ID || o.Account != lib.Account {

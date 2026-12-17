@@ -51,7 +51,7 @@ func (r *awaitingRef) kind() string {
 	case r.wash:
 		return "洗版待确认"
 	case r.dup:
-		return "同集多份待选"
+		return "同片多份待选"
 	case r.twin:
 		return "同名待指定"
 	case r.ai:
@@ -180,8 +180,26 @@ func (c *orgCtx) releaseAwaiting(ref *awaitingRef) {
 // media 为 nil 表示没识别出来，需要用户手动指定；reason 是这种情况下给用户看的原因
 func (c *orgCtx) holdForConfirm(source, fid, kind string, media *TmdbMedia, parsed *ParsedName,
 	sample string, files []orgRecordFile, reason string) OrganizeResult {
+	sourceCID := c.cfg.Pending
+	if media == nil && c.cfg.Unrecognized != "" && c.cfg.Unrecognized != c.cfg.Pending {
+		fids := []string{fid}
+		if kind == "file" {
+			fids = nil
+			for _, f := range files {
+				if f.Fid != "" {
+					fids = append(fids, f.Fid)
+				}
+			}
+		}
+		if err := c.ops.moveFiles(c.cfg.Unrecognized, fids); err != nil {
+			reason += "；移入未识别目录失败，保留原处：" + err.Error()
+		} else {
+			sourceCID = c.cfg.Unrecognized
+			reason += "；已移入未识别目录"
+		}
+	}
 	rec := &model.OrganizeRecord{
-		Source: source, SourceFid: fid, SourceKind: kind, SourceCid: c.cfg.Pending,
+		Source: source, SourceFid: fid, SourceKind: kind, SourceCid: sourceCID,
 		Status: orgStatusAwaiting, Stage: "confirm", Files: marshalRecordFiles(files),
 	}
 	for _, f := range files {
@@ -263,6 +281,7 @@ type confirmPick struct {
 // confirmAwaiting 按确认结果把一批待确认条目走完后半条流水线。
 // pick 非空 = 用户改指定（只用于单条）。返回每条记录处理后的最新状态
 func (h *Handler) confirmAwaiting(recs []model.OrganizeRecord, pick *confirmPick) ([]model.OrganizeRecord, error) {
+ if len(recs)==1&&recs[0].SourceKind=="local"{r,e:=h.confirmLocalDirectoryRecord(recs[0],pick);return []model.OrganizeRecord{r},e}
 	// 一个库一组（orgconfigv2.go）：每条记录回它自己那个库的配置与账号通道
 	type group struct {
 		cfg  *OrgConfig

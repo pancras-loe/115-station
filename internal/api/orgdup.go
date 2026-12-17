@@ -35,7 +35,7 @@ import (
 // 洗版策略是「新的替换旧的」时，问的就是用哪份去替换：只有保留下来的那份（几份）去让旧版让位。
 
 // reVariantTail 文件基名末尾的后缀字母（「xxx#A」）
-var reVariantTail = regexp.MustCompile(`#[A-Z]$`)
+var reVariantTail = regexp.MustCompile(`#(?:[A-Z]|[0-9]+)$`)
 
 // withVariant 给文件名加后缀字母：「xxx.mkv」+ A →「xxx#A.mkv」
 func withVariant(name, v string) string {
@@ -84,7 +84,9 @@ type dupOutcome struct {
 	copies   int               // sha1 相同自动去掉的份数（日志用）
 }
 
-func (o dupOutcome) changed() bool { return len(o.drop) > 0 || len(o.held) > 0 || len(o.libDrop) > 0 }
+func (o dupOutcome) changed() bool {
+	return len(o.drop) > 0 || len(o.held) > 0 || len(o.libDrop) > 0 || len(o.variants) > 0
+}
 
 // dupChoiceDrop / dupChoiceKeep DupChoice 里的两种取值，其余是后缀字母 A..Z
 const (
@@ -154,6 +156,47 @@ func settleCollisions(videos []remoteFile, targetOf func(remoteFile) (string, st
 			continue
 		}
 		g := buildDupGroup(t, episodeOf[t], distinct, rankOf, libFids)
+		if loadMediaCopiesConfig().configured && !choiceCovers(choice, distinct) {
+			kept, dropped := selectMediaCopies(distinct, func(remoteFile) string { return t }, nil)
+			for _, v := range dropped {
+				if libFids[v.Fid] {
+					out.libDrop = append(out.libDrop, v)
+				} else {
+					out.drop = append(out.drop, v)
+				}
+			}
+			keep(kept...)
+			if len(kept) > 1 {
+				used := map[string]bool{}
+				for _, v := range kept {
+					if libFids[v.Fid] {
+						stem := strings.TrimSuffix(v.Name, pathExt(v.Name))
+						l := "A"
+						if reVariantTail.MatchString(stem) {
+							l = strings.TrimPrefix(reVariantTail.FindString(stem), "#")
+						}
+						used[l] = true
+					}
+				}
+				for _, v := range kept {
+					if libFids[v.Fid] {
+						continue
+					}
+					for i := 0; ; i++ {
+						l := string(rune('A' + i))
+						if i >= 26 {
+							l = fmt.Sprintf("%d", i+1)
+						}
+						if !used[l] {
+							out.variants[v.Fid] = l
+							used[l] = true
+							break
+						}
+					}
+				}
+			}
+			continue
+		}
 		if !choiceCovers(choice, distinct) {
 			out.held = append(out.held, g)
 			for _, v := range distinct {
@@ -353,8 +396,14 @@ func libraryClashes(targets map[string]string, rowsOf func(dir string) []model.S
 			if skip[sf.FileID] || libTarget[sf.FileID] != "" || !ledgerIsVideo(sf) {
 				continue
 			}
-			if b := path.Base(sf.RelPath); b != strmNameOf(name) && b != legacyStrmNameOf(name) {
-				continue
+			b := path.Base(sf.RelPath)
+			if b != strmNameOf(name) && b != legacyStrmNameOf(name) {
+				stem := strings.TrimSuffix(b, ".strm")
+				plain := strings.TrimSuffix(strmNameOf(name), ".strm")
+				legacyStem := strings.TrimSuffix(stem, pathExt(name))
+				if !loadMediaCopiesConfig().configured || (stripVariant(stem) != plain && stripVariant(legacyStem) != plain) {
+					continue
+				}
 			}
 			shown := ledgerName(sf)
 			if classifyFile(shown) != FileTypeVideo {
@@ -409,7 +458,7 @@ func dropLibraryCopies(ops washFileOps, cfg *OrgConfig, media *TmdbMedia, libDro
 	if len(plans) == 0 {
 		return nil
 	}
-	onLog(fmt.Sprintf("○ 同集多份：库里 %d 份用户不要了，移到冗余", len(libDrop)))
+	onLog(fmt.Sprintf("○ 同片多份：库里 %d 份用户不要了，移到冗余", len(libDrop)))
 	return applyWashPlans(ops, cfg, media, &washStrategy{OldVersionTarget: "redundant"}, plans, onLog, notifyEmbyDeleted)
 }
 
@@ -547,7 +596,7 @@ func parseDupChoice(s string) map[string]string {
 // 机器人与超时传 false，只认还没选过的 —— 谁先选算谁的，后到的不能把人刚选的盖掉
 func (h *Handler) submitDupChoice(rec *model.OrganizeRecord, actions []dupAction, source string, override bool) (model.TaskJob, error) {
 	if !rec.HoldDup {
-		return model.TaskJob{}, errors.New("这条记录不在「同集多份待选」状态（可能已经处理过）")
+		return model.TaskJob{}, errors.New("这条记录不在「同片多份待选」状态（可能已经处理过）")
 	}
 	choice, err := buildDupChoice(parseDupGroups(rec.DupGroups), actions)
 	if err != nil {
@@ -605,5 +654,5 @@ func (h *Handler) SubmitDupChoice(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	h.queuedReply(c, job, "同集多份")
+	h.queuedReply(c, job, "同片多份")
 }

@@ -124,6 +124,7 @@ func placeEntryFiles(media *TmdbMedia, category, rootRel, fallbackRel string, vi
 				rel = specialsRel(media, base, rootRel, p, v.Name)
 			}
 		}
+        if !orgStepEnabled("rename") {rel=fallbackRel}
 		pl.relOf[v.Fid] = rel
 	}
 

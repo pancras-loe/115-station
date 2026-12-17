@@ -1,6 +1,7 @@
 package api
 
 import (
+ "errors"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -36,10 +37,11 @@ type OrganizeResult struct {
 
 // OrgConfig 整理配置（从数据库加载）
 type OrgConfig struct {
-	Pending   string `json:"pending"`   // 扫描根：转存/待整理目录 cid（loadOrgConfig 取 share.folder；重新整理等场景会换成别的目录）
-	Library   string `json:"library"`   // 我的影视库 cid（整理后最终归宿）
-	Existing  string `json:"existing"`  // 已存在目录 cid（洗版重复）
-	Redundant string `json:"redundant"` // 冗余目录 cid（识别失败等）
+	Unrecognized string `json:"-"`
+	Pending      string `json:"pending"`   // 扫描根：转存/待整理目录 cid（loadOrgConfig 取 share.folder；重新整理等场景会换成别的目录）
+	Library      string `json:"library"`   // 我的影视库 cid（整理后最终归宿）
+	Existing     string `json:"existing"`  // 已存在目录 cid（洗版重复）
+	Redundant    string `json:"redundant"` // 冗余目录 cid（识别失败等）
 	// ManualConfirm 人工确认：识别完只登记「待确认」记录、文件原地不动，
 	// 用户在整理记录里确认（或改指定 TMDB 条目）之后才继续后面的流水线
 	ManualConfirm bool `json:"manual_confirm"`
@@ -80,7 +82,7 @@ type OrgConfig struct {
 // workspaceRootCids 整理引擎永不当条目处理的根：媒体库（全部）、待整理、已存在、冗余、转存
 func (cfg *OrgConfig) workspaceRootCids() map[string]bool {
 	out := map[string]bool{}
-	for _, cid := range append([]string{cfg.Library, cfg.Existing, cfg.Redundant, cfg.Pending, cfg.ShareCid}, cfg.OtherLibs...) {
+	for _, cid := range append([]string{cfg.Library, cfg.Existing, cfg.Redundant, cfg.Unrecognized, cfg.Pending, cfg.ShareCid}, cfg.OtherLibs...) {
 		if cid != "" {
 			out[cid] = true
 		}
@@ -137,6 +139,7 @@ type orgCtx struct {
 
 // washStrategyFor 这一部用哪条洗版策略：用户确认过「强制洗版」的换成 forceWashStrategy
 func (c *orgCtx) washStrategyFor(mediaType, category string) *washStrategy {
+ if !orgStepEnabled("wash"){return nil}
 	if c.washChoice == washChoiceForce {
 		c.onLog("⚡ 已确认强制洗版：不看洗版策略，库里同一部电影 / 同一集原有的版本进 115 回收站")
 		return forceWashStrategy()
@@ -159,10 +162,15 @@ func (c *orgCtx) probeSessionFor(media *TmdbMedia) *probeSession {
 // 库认不出时返回错误，调用方要在任何网盘写之前停下
 func (c *orgCtx) classify(media *TmdbMedia) (string, error) {
 	// VICETK: 记录识别出的媒体类型，共享待整理模式的跨库路由要查映射表（vicetkshared.go）
+	if !orgStepEnabled("classify") { c.enterLib(c.cfg.Library);return categoryFlat,nil }
+	enrichRegionForSorting(media)
 	c.mediaType = media.MediaType
+	if category, matched, err := c.globalSortingTarget(media); matched || err != nil {
+		return category, err
+	}
 	// VICETK: 分类记忆 —— 同一部片整理过就沿用上次的库与分类，不走分类规则（organizememory.go）。
 	// 记忆失效或没整理过时照常走规则引擎；不做网盘探测，目标目录没了由 ensurePath 失败自然回退。
-	if mem := vicetkRecallCategoryMemory(media.TmdbID, media.MediaType); mem != nil {
+	if mem := vicetkRecallCategoryMemory(media.TmdbID, media.MediaType); mem != nil && !sortingPolicyActive(c.cfg) {
 		if cid, bySource, err := c.pickLibByMemory(mem); err == nil {
 			c.enterLib(cid)
 			c.sink.bySource = bySource
@@ -391,9 +399,9 @@ type RenameConfig struct {
 // 避免前后端默认值漂移后同一份资源在不同入口得到不同路径。
 func defaultRenameConfig() *RenameConfig {
 	return &RenameConfig{
-		MovieFolder: "{title}.{year}<.[[tmdbid={tmdb_id}]]>",
+		MovieFolder: "{title}({year}).{tmdbid={tmdb_id}}",
 		MovieFile:   "{title}<.{en_title.replace('.', ' ')}>.{year}<.{resource_type}><.{resource_effect.replace('.', ' ')}><.{resource_pix}><.{video_encode}><.{audio_encode}>{ext}",
-		TVFolder:    "{title}.{year}<.[[tmdbid={tmdb_id}]]>/Season {season_num}",
+		TVFolder:    "{title}({year}).{tmdbid={tmdb_id}}/Season {season_num}",
 		TVFile:      "{title}<.{en_title.replace('.', ' ')}>.{season_episode}<.{resource_pix}><.{fps}><.{resource_version}><.{resource_source}><.{resource_type}><.{resource_effect}><.{video_encode}><.{audio_encode}>{ext}",
 	}
 }
@@ -598,6 +606,7 @@ func applySeasonHint(p, hint *ParsedName) {
 // variants 是同一集几份都保留时分到的后缀字母（orgdup.go），没有就是 nil
 func renameBeforeMove(ops *pan115Ops, media *TmdbMedia, videoFiles, files []remoteFile, eps map[string]*ParsedName,
 	variants map[string]string, onLog func(string)) map[string]string {
+	if !orgStepEnabled("rename") { return map[string]string{} }
 	videoNewName := func(vf remoteFile) (string, bool) {
 		n := plannedVideoName(media, vf, eps[vf.Fid], variants[vf.Fid])
 		return n, n != vf.Name
@@ -679,6 +688,7 @@ func templateVideoName(media *TmdbMedia, vf remoteFile, p *ParsedName) string {
 
 // plannedVideoName 视频整理后实际叫什么：模板新名（套不上模板的保持原名），再加同集多份的后缀字母
 func plannedVideoName(media *TmdbMedia, vf remoteFile, p *ParsedName, variant string) string {
+ if !orgStepEnabled("rename"){return vf.Name}
 	n := templateVideoName(media, vf, p)
 	if n == "" {
 		n = vf.Name
@@ -859,7 +869,7 @@ const categoryFlat = "/"
 // classifyTargetFor 按整理配置分类：库没选方案 → categoryFlat；选了 → 那套方案；老口径的配置 → 方案「默认」
 func classifyTargetFor(cfg *OrgConfig, media *TmdbMedia) (category, library string) {
 	if cfg != nil && cfg.Flat {
-		return categoryFlat, ""
+		return organizeCollectionCategory(categoryFlat,media), ""
 	}
 	scheme := primarySchemeID()
 	if cfg != nil && cfg.SchemeID != 0 {
@@ -869,7 +879,7 @@ func classifyTargetFor(cfg *OrgConfig, media *TmdbMedia) (category, library stri
 	if cfg != nil && cfg.PinLib {
 		library = "" // V2：库不由规则定
 	}
-	return category, library
+	return organizeCollectionCategory(category,media), library
 }
 
 // classifyMediaFor 同 classifyMedia，按整理配置的方案
@@ -899,6 +909,9 @@ func classifyTarget(media *TmdbMedia) (category, library string) {
 
 // classifyTargetIn 同 classifyTarget，按指定的分类方案
 func classifyTargetIn(scheme uint, media *TmdbMedia) (category, library string) {
+	if dir, active := sortingTarget(scheme, media); active {
+		return dir, ""
+	}
 	// 电影和电视剧分开查询
 	mediaType := "movie"
 	if media.MediaType == "tv" {
@@ -1086,7 +1099,10 @@ func buildNewName(media *TmdbMedia, parsed *ParsedName, ext string) string {
 }
 
 // buildNewNameWithTemplate 用模板引擎生成目标路径（Handler 方法，可读配置）
+func unchangedEntryPath(sourceDir,filename string)string{return libSubPath(pathBase(strings.TrimRight(sourceDir,"/")),pathBase(filename))}
+
 func buildNewNameWithTemplate(media *TmdbMedia, parsed *ParsedName, originalName string) string {
+	if !orgStepEnabled("rename") { folder:=sanitizeName(media.Title);if media.Year!=""{folder+=" ("+media.Year+")"};if media.MediaType=="tv"{return libSubPath(folder,fmt.Sprintf("Season %02d",parsed.Season),pathBase(originalName))};return libSubPath(folder,pathBase(originalName)) }
 	media.Title = sanitizeName(media.Title)
 	if renameTpl == nil {
 		return buildNewName(media, parsed, pathExt(originalName)) // 降级到硬编码
@@ -1714,7 +1730,7 @@ func newOrgGuards(cookie, scanCid string, cfg *OrgConfig) *orgGuards {
 	if cookie == "" {
 		return g
 	}
-	for _, cid := range append([]string{cfg.Library, cfg.Existing, cfg.Redundant}, cfg.OtherLibs...) {
+	for _, cid := range append([]string{cfg.Library, cfg.Existing, cfg.Redundant, cfg.Unrecognized}, cfg.OtherLibs...) {
 		if cid == "" {
 			continue
 		}
@@ -1776,8 +1792,14 @@ func (g *orgGuards) skip(cid string) bool {
 // 按目录级别整理：识别视频→分类→移动整个目录（视频+字幕+NFO+标准图片）到影视库
 func runOrganizeEngine(ops *pan115Ops, cfg *OrgConfig, sink *orgSink, onLog func(string)) ([]OrganizeResult, int) {
 	results := []OrganizeResult{}
+	if !orgStepEnabled("recognize") || !orgStepEnabled("move") { onLog("○ 自动整理跳过：识别或移动步骤已关闭，源文件保持原位");return results,0 }
 	successCount := 0
 
+	// 扫描根不能直接指向媒体库；只允许配置的转存/待整理来源。
+	if cfg.Pending == "" || cfg.Pending == cfg.Library {
+		onLog("○ 跳过：扫描目录为空或为已入库媒体库，仅整理转存/待整理目录")
+		return results, 0
+	}
 	// 加载 TMDB 客户端
 	tc, err := loadTmdbClient()
 	if err != nil {
@@ -2154,7 +2176,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 		onLog(fmt.Sprintf("✦ 人工确认: %s → %s (%s)", shortLogName(dir.Name), media.Title, media.Year))
 	} else {
 		if parsed.Title == "" && parsed.TmdbID == 0 {
-			if ctx.holdable() {
+			if ctx.holdable() || cfg.Unrecognized != "" {
 				return append(results, ctx.holdForConfirm(dir.Name+"/", dir.Fid, "dir", nil, parsed, mainVideo.Name,
 					snapshot(nil), "文件名与目录名都提取不出片名，请手动指定 TMDB 条目"))
 			}
@@ -2197,7 +2219,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 					fail("failed", "recognize", "TMDB 暂时不可达，留在待整理目录下轮重试: "+err.Error())
 					return results
 				}
-				if ctx.holdable() {
+				if ctx.holdable() || cfg.Unrecognized != "" {
 					return append(results, ctx.holdForConfirm(dir.Name+"/", dir.Fid, "dir", nil, parsed, mainVideo.Name,
 						snapshot(nil), "TMDB 未找到匹配条目，请手动指定"))
 				}
@@ -2224,9 +2246,13 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 		}
 	}
 
-	// 分类 + 选库先于去重：去重查的、洗版比的、文件搬去的，都是这个条目将要落进的那个媒体库
+	// 分类 + 选库先于去重
+	mediaCopy := *media
+	media = &mediaCopy
+	media.SortingSource = mainVideo.Name
 	category, lerr := ctx.classify(media)
 	if lerr != nil {
+        if errors.Is(lerr,errSortingUnmatched)&&cfg.Unrecognized!=""{if e:=ops.moveFiles(cfg.Unrecognized,[]string{dir.Fid});e==nil{failMedia("unrecognized","classify","未命中整理策略，已移到未识别目录",media,"","");return append(results,OrganizeResult{FileName:dir.Name+"/",Status:"unrecognized",Message:"未命中整理策略，已移到未识别目录"})}else{lerr=fmt.Errorf("转入未识别目录失败: %w",e)}}
 		onLog(fmt.Sprintf("✗ %s/ - %v", dir.Name, lerr))
 		results = append(results, OrganizeResult{FileName: dir.Name + "/", Status: "failed", Message: lerr.Error()})
 		failMedia("failed", "move", lerr.Error(), media, category, "")
@@ -2259,6 +2285,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 	// 目标目录先算出来：洗版要按「这个新文件将要落到哪个库内目录」去查
 	// 库内现有版本，不能再依赖 MediaLibrary 记录（同步建起来的库没有那张表的行）
 	newPath := buildNewNameWithTemplate(media, parsed, mainVideo.Name)
+    if !orgStepEnabled("rename") {newPath=unchangedEntryPath(dir.Name,mainVideo.Name)}
 	targetDir := libSubPath(categoryDir(media.MediaType, category), pathDir(newPath))
 	holdingDir := recognizedHoldingDir(media, parsed, mainVideo.Name)
 	if holdingDir == "" {
@@ -2276,7 +2303,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 	for _, vf := range videoFiles {
 		if p := eps[vf.Fid]; p != nil {
 			p.Media = probes.overlayFor(vf, vf.Name)
-			judgeName[vf.Name] = probeJudgeName(vf.Name, p.Media)
+			judgeName[vf.Name] = probeJudgeName(copyJudgeName(vf.Name, dir.Name+"/"+vf.Path), p.Media)
 		}
 	}
 	probes.done()
@@ -2348,7 +2375,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 			accepted = append(accepted, vf)
 			continue
 		}
-		if plan.decision == washNotBetter && ask {
+		if plan.decision == washNotBetter && ask && !copyAudioCovered(plan.why) {
 			excluded[vf.Fid] = true
 			asked = append(asked, vf)
 			askItems = append(askItems, washAskItem{Fid: vf.Fid, Name: vf.Name, Old: plan.oldName, Why: plan.why})
@@ -2384,7 +2411,35 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 			leaving[v.FileID] = true
 		}
 	}
+	var batchDrops []remoteFile
+	for i := range accepted {
+		accepted[i].CopyHint = judgeOf(accepted[i].Name)
+	}
+	var copyRules []washRule
+	if st != nil {
+		copyRules = st.PriorityLevel
+	}
+	accepted, batchDrops = selectMediaCopies(accepted, func(f remoteFile) string { return copyIdentity(media.MediaType, f, vplace.relOf[f.Fid]) }, copyRules)
+	// 只有最终入库版本的让位计划才生效；筛掉的版本不能把旧版提前算作离开。
+	leaving = map[string]bool{}
+	for _, f := range accepted {
+		if p := planOf[f.Fid]; p != nil {
+			for _, v := range p.victims {
+				leaving[v.FileID] = true
+			}
+		}
+	}
+	targets = map[string]string{}
+	for _, vf := range accepted {
+		targets[vf.Fid] = vplace.relOf[vf.Fid] + "/" + plannedVideoName(media, vf, eps[vf.Fid], "")
+	}
 	libClash, libTarget := libraryClashes(targets, sc.libFiles, leaving)
+	if loadMediaCopiesConfig().configured {
+		for i := range libClash {
+			rows := sc.libFiles(pathDir(libTarget[libClash[i].Fid]))
+			libClash[i].CopyHint = copyLedgerNames(media, rows)[libClash[i].Fid]
+		}
+	}
 	dup := settleCollisions(accepted, func(vf remoteFile) (string, string) {
 		if t, ok := libTarget[vf.Fid]; ok {
 			return t, ""
@@ -2395,6 +2450,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 		}
 		return targets[vf.Fid], ep
 	}, func(name string) int { return washRankIn(st, judgeOf(name)) }, ctx.dupChoice, libClash...)
+	dup.drop = append(dup.drop, batchDrops...)
 	// 源目录里还有等着选 / 等着回答的文件：收尾不收拾源目录
 	holdLeft := len(dup.held) > 0 || len(asked) > 0 || ctx.keepSource
 	if len(asked) > 0 {
@@ -2760,7 +2816,7 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 		f.Name = nameOf(f)
 		kind := recordFileKind(f.Name)
 		recFiles = append(recFiles, orgRecordFile{
-			Fid: f.Fid, Name: f.Name, Orig: recordOrig(orig, f.Name), Kind: kind,
+			Fid: f.Fid, Name: f.Name, Orig: recordOrig(orig, f.Name), Dir: dir.Name + "/" + f.Path, Kind: kind,
 			PickCode: f.PickCode, Size: f.Size, Sha1: f.Sha1, Variant: dup.variants[f.Fid],
 		})
 		if !movedFids[f.Fid] {
@@ -3064,13 +3120,13 @@ func organizeIdentifiedFile(ctx *orgCtx, f remoteFile, mainResult OrganizeResult
 
 	// 洗版判定：每集各判一次（主文件赢了不代表这一集也该顶掉库内的）
 	force := ctx.washChoice == washChoiceForce
-	switch decision, why, oldName := tryWashReplace(ops, cfg, ctx.libName(), media, probeJudgeName(f.Name, parsed.Media), f.Size, f.Sha1, targetDir, targetDir+"/"+pathBase(newPath), force, onLog); decision {
+	switch decision, why, oldName := tryWashReplace(ops, cfg, ctx.libName(), media, probeJudgeName(copyJudgeName(f.Name, f.Path), parsed.Media), f.Size, f.Sha1, targetDir, targetDir+"/"+pathBase(newPath), force, onLog); decision {
 	case washFailed:
 		return fail("洗版旧版让位失败")
 	case washReplaced:
 		// 旧版已让位，落入下方正常入库
 	case washNotBetter, washSameFile:
-		if decision == washNotBetter && ctx.washAsk(f.Fid, f.Name) {
+		if decision == washNotBetter && !copyAudioCovered(why) && ctx.washAsk(f.Fid, f.Name) {
 			// 手动提交的、判输了：原地不动，由 organizeSiblings 汇成一条洗版待确认
 			return sibOutcome{result: OrganizeResult{FileName: f.Name, Status: orgStatusAwaiting, Message: why},
 				ask: &washAskItem{Fid: f.Fid, Name: f.Name, Old: oldName, Why: why}, video: f}
@@ -3092,6 +3148,14 @@ func organizeIdentifiedFile(ctx *orgCtx, f remoteFile, mainResult OrganizeResult
 			files: files, decision: decision, holding: holdingDir}
 	}
 
+	// 兄弟集走独立整理入口，洗版允许共存后同样要在改名之前避开库内落点。
+	if loadMediaCopiesConfig().configured {
+		rowsOf := func(dir string) []model.SyncedFile { return libraryFilesOf(dir, ctx.libName()) }
+		target := targetDir + "/" + pathBase(newPath)
+		if clashes, _ := libraryClashes(map[string]string{f.Fid: target}, rowsOf, nil); len(clashes) > 0 {
+			newPath = pathDir(newPath) + "/" + nextCopyName(pathBase(newPath), rowsOf(targetDir))
+		}
+	}
 	targetCid, err := ops.ensurePath(ctx.libCid(), targetDir)
 	if err != nil {
 		return fail("创建目录失败: " + err.Error())
@@ -3116,7 +3180,7 @@ func organizeIdentifiedFile(ctx *orgCtx, f remoteFile, mainResult OrganizeResult
 	video := f
 	video.Name = finalName
 	strmCreated, _ := ctx.sink.commit(ops, media, rootRel, targetDir, []remoteFile{video}, nil)
-	recFiles := []orgRecordFile{{Fid: f.Fid, Name: finalName, Orig: recordOrig(f.Name, finalName),
+	recFiles := []orgRecordFile{{Fid: f.Fid, Name: finalName, Orig: recordOrig(f.Name, finalName), Dir: f.Path,
 		Kind: "video", PickCode: f.PickCode, Size: f.Size, Sha1: f.Sha1}}
 
 	result.Category = category
@@ -3266,7 +3330,7 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 		onLog(fmt.Sprintf("✦ 人工确认: %s → %s (%s)", shortLogName(f.Name), media.Title, media.Year))
 	} else {
 		if parsed.Title == "" && parsed.TmdbID == 0 {
-			if ctx.holdable() {
+			if ctx.holdable() || cfg.Unrecognized != "" {
 				return ctx.holdForConfirm(f.Name, f.Fid, "file", nil, parsed, f.Name, holdFiles(),
 					"文件名提取不出片名，请手动指定 TMDB 条目"), nil
 			}
@@ -3297,7 +3361,7 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 			return fail("failed", "recognize", "TMDB 暂时不可达，留在待整理目录下轮重试: "+err.Error())
 		}
 		if media == nil {
-			if ctx.holdable() {
+			if ctx.holdable() || cfg.Unrecognized != "" {
 				return ctx.holdForConfirm(f.Name, f.Fid, "file", nil, parsed, f.Name, holdFiles(),
 					"TMDB 未找到匹配条目，请手动指定"), nil
 			}
@@ -3338,8 +3402,12 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 	result.Title = media.Title
 	result.Year = media.Year
 	result.MediaType = media.MediaType
+	mediaCopy := *media
+	media = &mediaCopy
+	media.SortingSource = f.Name
 	category, lerr := ctx.classify(media)
 	if lerr != nil {
+        if errors.Is(lerr,errSortingUnmatched)&&cfg.Unrecognized!=""{if e:=ops.moveFiles(cfg.Unrecognized,[]string{f.Fid});e==nil{return fail("unrecognized","classify","未命中整理策略，已移到未识别目录")}else{lerr=fmt.Errorf("转入未识别目录失败: %w",e)}}
 		onLog(fmt.Sprintf("✗ %s - %v", f.Name, lerr))
 		result.Status, result.Message = "failed", lerr.Error()
 		return fail("failed", "move", lerr.Error())
@@ -3380,14 +3448,14 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 	if force {
 		onLog("⚡ 已确认强制洗版：不看洗版策略，库里同一部电影 / 同一集原有的版本进 115 回收站")
 	}
-	switch decision, why, oldName := tryWashReplace(ops, cfg, ctx.libName(), media, probeJudgeName(f.Name, parsed.Media), f.Size, f.Sha1, targetDir, targetDir+"/"+pathBase(newPath), force, onLog); decision {
+	switch decision, why, oldName := tryWashReplace(ops, cfg, ctx.libName(), media, probeJudgeName(copyJudgeName(f.Name, f.Path), parsed.Media), f.Size, f.Sha1, targetDir, targetDir+"/"+pathBase(newPath), force, onLog); decision {
 	case washFailed:
 		result.Status, result.Message = "failed", "洗版旧版让位失败"
 		return fail("failed", "move", result.Message)
 	case washReplaced:
 		// 旧版已让位，落入下方正常入库
 	case washNotBetter, washSameFile:
-		if decision == washNotBetter && ctx.washAsk(f.Fid, f.Name) {
+		if decision == washNotBetter && !copyAudioCovered(why) && ctx.washAsk(f.Fid, f.Name) {
 			// 手动提交的、判输了：原地不动，停下来问（同前缀的兄弟集各自作为条目再判）
 			res := ctx.holdWash(f.Name, f.Fid, "file", media, category, rootRel, []remoteFile{f}, []remoteFile{f},
 				[]washAskItem{{Fid: f.Fid, Name: f.Name, Old: oldName, Why: why}})
@@ -3435,6 +3503,10 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 				ep = fmt.Sprintf("S%02d%s", parsed.Season, parsed.episodeTag())
 			}
 			st := matchWashStrategy(media.MediaType, category)
+			f.CopyHint = probeJudgeName(copyJudgeName(f.Name, f.Path), parsed.Media)
+			for i := range libClash {
+				libClash[i].CopyHint = copyLedgerNames(media, rowsOf(targetDir))[libClash[i].Fid]
+			}
 			dup := settleCollisions([]remoteFile{f}, func(rf remoteFile) (string, string) {
 				if t, ok := libTarget[rf.Fid]; ok {
 					return t, ""
@@ -3533,7 +3605,7 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 	onLog(fmt.Sprintf("✓ %s - 落盘完成：STRM %d 个、附属 %d 个 → %s", f.Name, strmCreated, len(attachments),
 		filepath.Join(ctx.sink.localRoot, filepath.FromSlash(ctx.sink.libRel(targetDir)))))
 
-	recFiles := []orgRecordFile{{Fid: f.Fid, Name: finalName, Orig: recordOrig(f.Name, finalName),
+	recFiles := []orgRecordFile{{Fid: f.Fid, Name: finalName, Orig: recordOrig(f.Name, finalName), Dir: f.Path,
 		Kind: "video", PickCode: f.PickCode, Size: f.Size, Sha1: f.Sha1, Variant: variant}}
 	for _, a := range attachments {
 		recFiles = append(recFiles, orgRecordFile{Fid: a.Fid, Name: a.Name, Kind: recordFileKind(a.Name), PickCode: a.PickCode, Sha1: a.Sha1})
@@ -3936,6 +4008,7 @@ func missingAired(aired []int, have map[int]bool) []int {
 // notifyMediaStoredFull 整理入库 → 入库卡片（TMDB 封面 + 画质/文件数/集数）。
 // Emby 扫描完成后 webhook 那条会并进同一张卡片，不会各推一条
 func notifyMediaStoredFull(media *TmdbMedia, category string, videoFiles []remoteFile, mainVideoName string, movedCount int, movedBytes int64) {
+ if !orgStepEnabled("notify"){return}
 	if media == nil {
 		return
 	}

@@ -55,11 +55,16 @@ type RenameContext struct {
 	EpisodeName  string
 	CustomRegex  string
 	// EnTitle {en_title} 的值，模板用到时由 fillEnTitle 填（enTitleOf 的规则）
-	EnTitle string
+	EnTitle     string
+	AudioTracks string
+	Subtitles   string
 }
 
 // buildRenameContext 构建重命名上下文
 func buildRenameContext(media *TmdbMedia, parsed *ParsedName, originalName string) *RenameContext {
+	if parsed == nil {
+		parsed = &ParsedName{}
+	}
 	ctx := &RenameContext{
 		OriginalName: originalName,
 		Ext:          pathExt(originalName),
@@ -67,10 +72,60 @@ func buildRenameContext(media *TmdbMedia, parsed *ParsedName, originalName strin
 		Parsed:       parsed,
 		Resource:     ParseResourceInfo(originalName),
 	}
+	ctx.AudioTracks, ctx.Subtitles = renameLanguageLabels(originalName, parsed)
 	if parsed != nil && parsed.Media != nil {
 		ctx.Resource = parsed.Media.apply(ctx.Resource) // 文件名没写的画质信息由整理时读到的补上
 	}
 	return ctx
+}
+
+// renameLanguageLabels 文件名优先，缺失时从原目录逐级补充；未知语言不按 TMDB 猜测。
+func renameLanguageLabels(name string, parsed *ParsedName) (string, string) {
+	facts := mediaCopyFactsOf(name)
+	if parsed != nil {
+		for _, hint := range append([]string{parsed.Source}, parsed.Context...) {
+			f := mediaCopyFactsOf(hint)
+			if len(facts.Audio) == 0 {
+				facts.Audio = f.Audio
+			}
+			if len(facts.Subtitles) == 0 {
+				facts.Subtitles = f.Subtitles
+			}
+		}
+	}
+	var langs []string
+	words := map[string]string{"国": "国语", "粤": "粤语", "英": "英语", "日": "日语", "韩": "韩语", "法": "法语", "德": "德语", "俄": "俄语"}
+	for _, k := range []string{"国", "粤", "英", "日", "韩", "法", "德", "俄"} {
+		if facts.Audio[k] {
+			langs = append(langs, k)
+		}
+	}
+	audio := ""
+	if len(langs) == 1 {
+		audio = words[langs[0]] + "音轨"
+	} else if len(langs) > 1 {
+		audio = strings.Join(langs, "") + "多音轨"
+	}
+	var subs []string
+	for _, k := range []string{"简", "繁"} {
+		if facts.Subtitles[k] {
+			subs = append(subs, k)
+		}
+	}
+	if len(subs) == 0 && facts.Subtitles["中"] {
+		subs = append(subs, "中")
+	}
+	if facts.Subtitles["英"] {
+		subs = append(subs, "英")
+	}
+	subtitle := ""
+	if len(subs) > 0 {
+		subtitle = strings.Join(subs, "") + "字幕"
+		if subtitle == "中字幕" {
+			subtitle = "中文字幕"
+		}
+	}
+	return audio, subtitle
 }
 
 // ApplyTemplate 应用重命名模板，替换所有变量
@@ -85,7 +140,7 @@ func (ctx *RenameContext) ApplyTemplate(template string) string {
 	if strings.Contains(template, "{season_name") || strings.Contains(template, "{season_year") {
 		ctx.fillSeasonInfo()
 	}
-	if strings.Contains(template, "{en_title") {
+	if strings.Contains(template, "{en_title") || strings.Contains(template, "{en_name") {
 		ctx.fillEnTitle()
 	}
 	replacements := ctx.allReplacements()
@@ -224,6 +279,8 @@ func processBlocks(template string, replacements map[string]string) string {
 func (ctx *RenameContext) allReplacements() map[string]string {
 	return map[string]string{
 		// 原始文件信息
+		"{audio_tracks}":       ctx.AudioTracks,
+		"{subtitles}":          ctx.Subtitles,
 		"{original_name}":      ctx.OriginalName,
 		"{ext}":                ctx.Ext,
 		"{custom_regex_match}": ctx.CustomRegex,
@@ -234,7 +291,8 @@ func (ctx *RenameContext) allReplacements() map[string]string {
 		// 此前只有部分调用方洗了 Title，en_title 一直原样进文件名
 		// （2026-09-28「Scooby-Doo 2: Monsters Unleashed」）。只洗变量值，模板自己的 / 分层不受影响
 		"{title}":        sanitizeName(ctx.Media.Title),
-		"{en_title}":     sanitizeName(ctx.EnTitle),
+		"{en_title}":     sanitizeName(strings.Join(strings.Fields(ctx.EnTitle), ".")),
+		"{en_name}":      sanitizeName(strings.Join(strings.Fields(strings.ReplaceAll(ctx.EnTitle, ".", " ")), " ")),
 		"{year}":         ctx.Media.Year,
 		"{tmdb_id}":      fmt.Sprintf("%d", ctx.Media.TmdbID),
 		"{first_letter}": titleFirstLetter(ctx.Media.Title),

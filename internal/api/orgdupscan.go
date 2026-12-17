@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// ==================== 库内同集多份体检 ====================
+// ==================== 库内同片多份体检 ====================
 //
 // orgdup.go 管的是「这次整理撞上的」；在它之前入库的，已经有并排躺在库里的了：
 //   - 两份同名（越狱 S04E22 那种）：网盘上同目录两个一模一样的名字，本地一个是 xxx.strm、一个是 xxx.mkv.strm；
@@ -86,7 +86,7 @@ type dupScanItem struct {
 	RecordID uint `json:"record_id,omitempty"`
 }
 
-// DupScan GET /organize/dup-scan 库内疑似同集多份（只读台账）
+// DupScan GET /organize/dup-scan 库内疑似同片多份（只读台账）
 func (h *Handler) DupScan(c *gin.Context) {
 	var rows []model.SyncedFile
 	h.DB.Select("id, file_id, rel_path, kind, size, sha1, orphan_at").Find(&rows)
@@ -164,7 +164,7 @@ func (h *Handler) DupScanRedo(c *gin.Context) {
 	}
 	job, err := enqueueJob(h.DB, jobSpec{
 		Kind:      "redo",
-		Title:     fmt.Sprintf("同集多份体检《%s》", shortTitle(rec.Source)),
+		Title:     fmt.Sprintf("同片多份体检《%s》", shortTitle(rec.Source)),
 		DedupeKey: fmt.Sprintf("record:%d", rec.ID),
 		Source:    "web", Priority: jobPriorityManual,
 		Params: jobParams{RecordIDs: []uint{rec.ID}, TmdbID: rec.TmdbID, MediaType: rec.MediaType, StrictDup: true},
@@ -173,5 +173,5 @@ func (h *Handler) DupScanRedo(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	h.queuedReply(c, job, "同集多份体检")
+	h.queuedReply(c, job, "同片多份体检")
 }

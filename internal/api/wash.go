@@ -282,7 +282,9 @@ func washDecision(newName string, libraryNames []string, rules []washRule) bool 
 }
 
 // ledgerWashFile 台账行的可比名字与体积
-func ledgerWashFile(sf model.SyncedFile) washFile { return washFile{Name: ledgerName(sf), Size: sf.Size} }
+func ledgerWashFile(sf model.SyncedFile) washFile {
+	return washFile{Name: ledgerName(sf), Size: sf.Size}
+}
 
 // libraryFilesOf 从台账取某片目录下的现有文件（含大小，max/min_size 模式用）。
 // 台账 rel_path 带库名层（如 "俱乐部/电影/…"），而库内相对路径不带——必须拼上
@@ -703,6 +705,44 @@ func decideWash(media *TmdbMedia, nf washFile, newSha1, targetDir string, st *wa
 		plan.decision, plan.victims, plan.oldName = washReplaced, victims, ledgerName(cands[0])
 		return plan
 	}
+	copyCfg := loadMediaCopiesConfig()
+	copyNames := map[string]string{}
+	copyRelations := map[string]int{}
+	if copyCfg.configured {
+		copyNames = copyLedgerNames(media, cands)
+		newFacts := mediaCopyFactsOf(newName)
+		var comparable []model.SyncedFile
+		for _, sf := range cands {
+			r := copyCfg.relation(newFacts, mediaCopyFactsOf(copyNames[sf.FileID]))
+			if r == -2 {
+				continue
+			}
+			copyRelations[sf.FileID] = r
+			if r == -3 {plan.decision,plan.oldName,plan.why=washNotBetter,ledgerName(sf),"库内已有更高分辨率版本";return plan}
+			if r == -1 {
+				plan.decision, plan.oldName, plan.why = washNotBetter, ledgerName(sf), copyAudioCoveredReason
+				onLog("○ 同片多份：" + plan.why)
+				return plan
+			}
+			comparable = append(comparable, sf)
+		}
+		cands = comparable
+	}
+	oldFile := func(sf model.SyncedFile) washFile {
+		f := ledgerWashFile(sf)
+		if n := copyNames[sf.FileID]; n != "" {
+			f.Name = n
+		}
+		return f
+	}
+	compareNew := func(sf model.SyncedFile) int {
+		if copyRelations[sf.FileID] == 1 || copyRelations[sf.FileID] == 3 {
+			return 1
+		}
+		c, _ := washCompareFiles(nf, oldFile(sf), st.PriorityLevel)
+		return c
+	}
+	newWins = func(sf model.SyncedFile) bool { return compareNew(sf) > 0 }
 	// scope=group：按分辨率分组，组内各留一个最优。新分辨率没有同组文件 → 共存入库
 	if st.Scope == "group" {
 		newPix := strings.ToLower(ParseResourceInfo(newName).Pix)
@@ -735,13 +775,17 @@ func decideWash(media *TmdbMedia, nf washFile, newSha1, targetDir string, st *wa
 	// （此前拿台账查出来的第一行比，同一部片留过多版本时比谁纯看查询顺序）
 	best := cands[0]
 	for _, c := range cands[1:] {
-		if c2, _ := washCompareFiles(ledgerWashFile(c), ledgerWashFile(best), st.PriorityLevel); c2 > 0 {
+		if c2, _ := washCompareFiles(oldFile(c), oldFile(best), st.PriorityLevel); c2 > 0 {
 			best = c
 		}
 	}
 	oldName := ledgerName(best)
 	// 全部打平时保守不替换；体积只在规则写了 size_prefer 时比（见 washquality.go）
-	if c, why := washCompareFiles(nf, ledgerWashFile(best), st.PriorityLevel); c <= 0 {
+	c, why := washCompareFiles(nf, oldFile(best), st.PriorityLevel)
+	if copyRelations[best.FileID] == 1 {
+		c, why = 1, "新版音轨包含库内音轨并增加语言"
+	}
+	if c <= 0 {
 		onLog(fmt.Sprintf("○ 《%s》洗版判定：新版 %s 不优于库内 %s（%s），不洗版",
 			media.Title, shortLogName(newName), shortLogName(oldName), why))
 		plan.decision, plan.oldName = washNotBetter, oldName

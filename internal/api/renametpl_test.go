@@ -2,6 +2,43 @@ package api
 
 import "testing"
 
+func TestRenameEnglishNameVariants(t *testing.T) {
+	ctx := buildRenameContext(&TmdbMedia{Title: "钢铁侠"}, &ParsedName{}, "movie.mkv")
+	for _, name := range []string{"Iron Man", "Iron.Man"} {
+		ctx.EnTitle = name
+		if got := ctx.ApplyTemplate("{en_title}|{en_name}"); got != "Iron.Man|Iron Man" {
+			t.Fatalf("%s: %s", name, got)
+		}
+	}
+}
+
+func TestRenameLiteralTmdbTag(t *testing.T) {
+	ctx := buildRenameContext(&TmdbMedia{Title: "钢铁侠", Year: "2008", TmdbID: 1726}, &ParsedName{}, "movie.mkv")
+	if got := ctx.ApplyTemplate("{title}({year}).{tmdbid={tmdb_id}}"); got != "钢铁侠(2008).{tmdbid=1726}" {
+		t.Fatalf("literal TMDB tag: %s", got)
+	}
+}
+
+func TestRenameAudioSubtitleVariables(t *testing.T) {
+	media := &TmdbMedia{Title: "电影", MediaType: "movie"}
+	for _, tt := range []struct {
+		name   string
+		parsed *ParsedName
+		want   string
+	}{
+		{"电影.[国粤多音轨+简繁英字幕].mkv", nil, "电影.国粤多音轨.简繁英字幕.mkv"},
+		{"电影.[粤语配音+中英字幕].mkv", nil, "电影.粤语音轨.中英字幕.mkv"},
+		{"电影.mkv", &ParsedName{Context: []string{"电影.国语音轨.中文字幕"}}, "电影.国语音轨.中文字幕.mkv"},
+		{"电影.mkv", nil, "电影.mkv"},
+		{"电影.中英字幕.mkv", nil, "电影.中英字幕.mkv"},
+	} {
+		ctx := buildRenameContext(media, tt.parsed, tt.name)
+		if got := ctx.ApplyTemplate("{title}<.{audio_tracks}><.{subtitles}>{ext}"); got != tt.want {
+			t.Errorf("%s: %s want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
 // [[ ]] 是花括号的字面量转义。前端示例渲染（webui/src/utils/rename.ts）一直
 // 实现着这条规则，后端却没有——用户照着前端示例配好模板，整理出来的却是
 // 「片名.1992.[[tmdbid=20382]]」。两边必须一致
@@ -93,7 +130,7 @@ func TestEnTitleOf(t *testing.T) {
 		{"", "호프", ""},
 		{"Hope", "호프", "Hope"},
 		{"", "Iron Man", "Iron Man"},
-		{"", "2046", ""}, // 没有字母
+		{"", "2046", ""},       // 没有字母
 		{"凡人修仙传", "凡人修仙传", ""}, // 英文翻译里填的不是英文，不用
 	} {
 		if got := enTitleOf(c.en, c.orig); got != c.want {
@@ -123,13 +160,13 @@ func TestApplyTemplateSanitizesTmdbValues(t *testing.T) {
 
 func TestDefaultRenameConfig(t *testing.T) {
 	cfg := defaultRenameConfig()
-	if cfg.MovieFolder != "{title}.{year}<.[[tmdbid={tmdb_id}]]>" {
+	if cfg.MovieFolder != "{title}({year}).{tmdbid={tmdb_id}}" {
 		t.Errorf("电影文件夹默认规则不正确: %q", cfg.MovieFolder)
 	}
 	if cfg.MovieFile != "{title}<.{en_title.replace('.', ' ')}>.{year}<.{resource_type}><.{resource_effect.replace('.', ' ')}><.{resource_pix}><.{video_encode}><.{audio_encode}>{ext}" {
 		t.Errorf("电影文件默认规则不正确: %q", cfg.MovieFile)
 	}
-	if cfg.TVFolder != "{title}.{year}<.[[tmdbid={tmdb_id}]]>/Season {season_num}" {
+	if cfg.TVFolder != "{title}({year}).{tmdbid={tmdb_id}}/Season {season_num}" {
 		t.Errorf("剧集文件夹默认规则不正确: %q", cfg.TVFolder)
 	}
 	if cfg.TVFile != "{title}<.{en_title.replace('.', ' ')}>.{season_episode}<.{resource_pix}><.{fps}><.{resource_version}><.{resource_source}><.{resource_type}><.{resource_effect}><.{video_encode}><.{audio_encode}>{ext}" {
@@ -273,7 +310,7 @@ func TestBuildNewNameSeasonDirNotDuplicated(t *testing.T) {
 		folder string
 		want   string
 	}{
-		{defaultRenameConfig().TVFolder, "海贼王.1999.{tmdbid=2}/Season 1/海贼王.S01E02.mkv"},
+		{defaultRenameConfig().TVFolder, "海贼王(1999).{tmdbid=2}/Season 1/海贼王.S01E02.mkv"},
 		{"{title}/Season 01", "海贼王/Season 01/海贼王.S01E02.mkv"},
 		{"{title}/第一季", "海贼王/第一季/海贼王.S01E02.mkv"},
 	} {

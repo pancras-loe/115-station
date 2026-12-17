@@ -113,6 +113,7 @@ func (h *Handler) strmOwnedByOther(rel, fid string) bool {
 
 // localRelOrEmpty 本地绝对路径 → 相对库根的 / 分隔路径，越界返回空
 func localRelOrEmpty(root, full string) string {
+ for _,l:=range loadLibraries(){if !vicetkIsLocalLib(l)||l.LocalPaths==""{continue};for _,r:=range localDirectoryRoots(l){rel,e:=filepath.Rel(r,full);if e==nil&&rel!=".."&&!strings.HasPrefix(rel,".."+string(filepath.Separator)){return localRootKey(l,r)+"/"+filepath.ToSlash(rel)}}}
 	rel, err := filepath.Rel(root, full)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return ""

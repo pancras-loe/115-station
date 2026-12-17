@@ -15,9 +15,9 @@ import (
 	"115-station/internal/model"
 )
 
-// ==================== 同集多份：通知、机器人确认、超时 ====================
+// ==================== 同片多份：通知、机器人确认、超时 ====================
 //
-// orgdup.go 停下来的「同集多份待选」要能在手机上选：
+// orgdup.go 停下来的「同片多份待选」要能在手机上选：
 //   - TG：通知带按钮，点了原地编辑那条消息。按钮数据「d:<记录 id>:<组>:<操作>」认的是数据库里的记录，
 //     不是找资源那种 10 分钟的内存会话 —— 几个小时之后点也得管用；
 //   - 企微：文字说明 + 回复「多份 <id> <选择>」，TG 私聊里同样能这么回；
@@ -147,7 +147,7 @@ func dupNoticeLines(rec *model.OrganizeRecord, groups []dupGroup, picks []string
 	if rec.Year != "" {
 		title += " (" + rec.Year + ")"
 	}
-	lines := []string{fmt.Sprintf("⏸ 同集多份待选 · %s", title),
+	lines := []string{fmt.Sprintf("⏸ 同片多份待选 · %s", title),
 		fmt.Sprintf("记录 #%d：下面几集各有几份不同的文件，按命名规则会改成同一个名字，请选择保留哪份。", rec.ID)}
 	for gi, g := range groups {
 		what := g.Episode
@@ -256,7 +256,7 @@ func notifyDupHold(rec *model.OrganizeRecord) {
 					lines = append(append([]string(nil), body...), "", "组数较多，逐组选择请"+web)
 				}
 				if err := tgDupSend(tg, id, strings.Join(lines, "\n"), dupTGButtons(rec.ID, groups, nil)); err != nil {
-					log.Printf("[通知] ✗ TG 同集多份通知失败: %v", err)
+					log.Printf("[通知] ✗ TG 同片多份通知失败: %v", err)
 				}
 				return
 			}
@@ -450,9 +450,9 @@ func (h *Handler) dupBotCommand(user, args string) []string {
 		h.DB.Where("status = ? AND hold_dup = ? AND (dup_choice = '' OR dup_choice IS NULL)", orgStatusAwaiting, true).
 			Order("id ASC").Limit(10).Find(&recs)
 		if len(recs) == 0 {
-			return []string{"没有等着选的同集多份。"}
+			return []string{"没有等着选的同片多份。"}
 		}
-		lines := []string{"等着选的同集多份："}
+		lines := []string{"等着选的同片多份："}
 		for i := range recs {
 			gs := parseDupGroups(recs[i].DupGroups)
 			if len(gs) == 0 {
@@ -531,12 +531,12 @@ func (h *Handler) dupAutoTick() {
 		actions, _ := dupPicksToActions(groups, picks)
 		job, err := h.submitDupChoice(rec, actions, "auto", false)
 		if err != nil {
-			log.Printf("[整理] ✗ 同集多份 #%d 超时自动处理失败: %v", rec.ID, err)
+			log.Printf("[整理] ✗ 同片多份 #%d 超时自动处理失败: %v", rec.ID, err)
 			continue
 		}
 		lines := dupSubmitLines(groups, picks, job)
-		log.Printf("[整理] ○ 同集多份 #%d 等了 %d 小时没人选，%s", rec.ID, ac.Hours, lines[0])
-		NotifyMessage(kindOrganize, fmt.Sprintf("⏱ 同集多份超时自动处理 · %s", rec.Title),
+		log.Printf("[整理] ○ 同片多份 #%d 等了 %d 小时没人选，%s", rec.ID, ac.Hours, lines[0])
+		NotifyMessage(kindOrganize, fmt.Sprintf("⏱ 同片多份超时自动处理 · %s", rec.Title),
 			fmt.Sprintf("记录 #%d 等了 %d 小时没人选。\n%s", rec.ID, ac.Hours, strings.Join(lines, "\n")))
 	}
 }
