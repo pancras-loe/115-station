@@ -160,7 +160,8 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 
 	// 启动监控上传引擎（开着上传的库：本地新产生的 NFO / 图片回传 115，libupload.go）
 	StartMonitorUploader(h)
-	vicetkMonitorStart() // VICETK: 实时监控目录引擎（vicetkmonitor.go，配置开了才真启动）
+	h.startLocalDirectoryMonitor()
+ vicetkMonitorStart() // VICETK: 实时监控目录引擎（vicetkmonitor.go，配置开了才真启动）
 
 	// 认证（账号由环境变量 AUTH_USER/AUTH_PASSWORD 提供或启动时自动生成，
 	// 网页注册已移除）
@@ -265,7 +266,9 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.POST("/sync/tasks/:id/run", h.RunSyncTask)
 		protected.GET("/sync/tasks/:id/logs", h.GetSyncLogs)
 		protected.POST("/sync/full", h.RunFullSync)
-		protected.POST("/sync/incremental", h.RunIncrementalSync)
+		protected.GET("/organize/records/:id/category", h.AssignRecordCategory)
+        protected.POST("/organize/records/:id/category", h.AssignRecordCategory)
+        protected.POST("/sync/incremental", h.RunIncrementalSync)
 		// 增量事件流状态与探针（回答「为什么没同步」：门禁/通道/游标/上一轮结果）
 		protected.GET("/sync/incr-status", h.IncrStatus)
 		protected.POST("/sync/incr-probe", h.IncrProbe)
@@ -455,9 +458,19 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		// 深度删除：删这条记录整理出来的网盘源文件（进回收站），与上面「只删记录」两回事
 		protected.POST("/organize/records/:id/deep-delete", h.DeepDeleteOrganizeRecord)
 		protected.POST("/organize/records/clear", h.ClearOrganizeRecords)
+		protected.POST("/organize/sorting-bound", h.CreateBoundSorting)
+		protected.DELETE("/organize/sorting-bound/:id", h.RemoveBoundSorting)
+		protected.GET("/organize/sorting-global", h.GetGlobalSorting)
+		protected.PUT("/organize/sorting-global", h.ActivateGlobalSorting)
+		protected.GET("/organize/sorting-options", h.SortingOptions)
+		protected.GET("/organize/sorting-policies/:id", h.GetSortingPolicy)
+		protected.PUT("/organize/sorting-policies/:id", h.SaveSortingPolicy)
 		protected.GET("/organize/recognize-memory", h.ListRecognizeMemory)
 		protected.DELETE("/organize/recognize-memory/:id", h.DeleteRecognizeMemory)
 		protected.POST("/organize/recognize-memory/clear", h.ClearRecognizeMemory)
+		protected.GET("/organize/release-groups", h.ListReleaseGroups)
+		protected.DELETE("/organize/release-groups/:group", h.DeleteReleaseGroup)
+		protected.PUT("/organize/release-groups/:group", h.RenameReleaseGroup)
 
 		// TMDB 搜索（影视转存页与整理记录的「重新整理」共用：名称或 TMDB ID → 条目选择）
 		protected.GET("/tmdb/search", h.TmdbSearchMulti)
@@ -1911,6 +1924,12 @@ func (h *Handler) SaveSetting(c *gin.Context) {
 	// 待整理已并进转存（stagingdir.go）：老前端整存 org-basic 时带回来的 pending 不落库
 	if req.Key == "org-basic" {
 		req.Value, _ = stripOrgPending(req.Value)
+		value, err := normalizeMediaCopiesSetting(req.Value)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		req.Value = value
 	}
 	// 媒体库 / 转存（待整理）/ 已存在 / 冗余 必须互不包含，见 workspace.go
 	if err := h.guardWorkspaceSetting(req.Key, req.Value); err != nil {

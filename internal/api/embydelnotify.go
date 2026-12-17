@@ -3,6 +3,8 @@ package api
 import (
 	"fmt"
 	"log"
+ "os"
+ "path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -189,6 +191,23 @@ func trackEmbyDeleteCard(key, title, content string, card *deleteCard, run func(
 		}
 	}
 	n := embyDelNotices[key]
+    // 网盘整目录删除与影片文件删除来自同一次操作，Folder与Movie的路径不同。
+    // 仅在网盘目录通知与其直属电影之间建立别名，不合并两个不同媒体文件。
+    if n==nil&&card!=nil&&strings.HasPrefix(key,"path:") {
+        current:=strings.TrimPrefix(key,"path:")
+        for otherKey,other:=range embyDelNotices{
+            if other.card==nil||!strings.HasPrefix(otherKey,"path:")||now.Sub(other.at)>embyDelWindow{continue}
+            otherPath:=strings.TrimPrefix(otherKey,"path:")
+            directoryFirst:=other.card.Note==panDeleteNoteText&&other.card.DirectoryEvent&&card.Kind=="电影"&&path.Dir(current)==otherPath
+            movieFirst:=card.Note==panDeleteNoteText&&card.DirectoryEvent&&other.card.Kind=="电影"&&path.Dir(otherPath)==current
+            if directoryFirst||movieFirst{n=other;embyDelNotices[key]=n;break}
+        }
+    }
+    if n!=nil&&!n.sent&&n.card!=nil&&n.card.DirectoryEvent&&card!=nil&&card.Kind=="电影"&&!card.DirectoryEvent {card.Note=n.card.Note;n.card=card}
+    if n!=nil&&!n.sent&&card!=nil&&card.Note==panDeleteNoteText {
+        if card.DirectoryEvent {n.title=title}
+        if n.card!=nil{n.card.Note=panDeleteNoteText}else{n.card=card}
+    }
 	newEpisodes := false
 	// 已发送的整剧删除覆盖其下所有季集；迟到的子项即使没有登记过集号，
 	// 在去重窗口内仍属于整剧回声。部分集删除才按新集号开启下一批。
@@ -266,6 +285,7 @@ func flushEmbyDelete(n *embyDelNotice) {
 	title, content, out, card := n.title, n.content, n.out, n.card
 	embyDelMu.Unlock()
 
+    if title!=""&&card!=nil&&card.LocalDeletePath!=""{if err:=verifyDeleteNotification(*card);err!=nil{log.Printf("[通知] 删除未完成：%v",err);go NotifyMessage(kindDelete,"本地删除未完成",content+"\n"+err.Error());return}}
 	lines := deepDelOutcomeLines(out)
 	if title == "" {
 		// 自产删除的回声不报，但深删在这上面被拦下 / 失败还是要让用户知道
@@ -288,6 +308,13 @@ func flushEmbyDelete(n *embyDelNotice) {
 		return
 	}
 	embyDelSend(title, content)
+}
+
+func verifyLocalDeleteGone(root,local string)error{
+ root=filepath.Clean(root);local=filepath.Clean(local);rel,e:=filepath.Rel(root,local)
+ if e!=nil||rel=="."||rel==".."||strings.HasPrefix(rel,".."+string(filepath.Separator)){return fmt.Errorf("无法确认删除路径位于本地媒体库内: %s",local)}
+ if _,e=os.Lstat(local);os.IsNotExist(e){return nil}else if e!=nil{return fmt.Errorf("本地删除状态无法核实: %s: %v",local,e)}
+ return fmt.Errorf("本地同步尚未完成，路径仍存在: %s（可能含STRM、NFO或图片）",local)
 }
 
 func mergeDeepDelOutcome(a, b deepDelOutcome) deepDelOutcome {

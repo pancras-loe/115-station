@@ -401,7 +401,7 @@ func (h *Handler) collectSyncFiles(
 		if !ok {
 			log.Printf("[同步] ○ 已选快速模式但不可用（%s），改用标准模式", reason)
 		} else {
-			progress("快速模式：拉取递归文件列表与目录表…")
+			progress("网盘清单读取：快速模式正在获取目录表和文件列表，请求遵守限速间隔。")
 			// 只收视频的调用方（整理库扫描）会传 assets=nil，不能无脑解引用
 			v, a := snapshotFiles(videos), snapshotFiles(assets)
 			complete, err := list115SubtreeFast(cookie, cid, libName, videos, assets, f, skipCids, main)
@@ -414,7 +414,7 @@ func (h *Handler) collectSyncFiles(
 			log.Printf("[同步] ⚠ 快速模式失败（%v），降级为标准模式重跑", err)
 		}
 	}
-	progress("正在遍历 115 媒体库（已发现视频可在日志查看）…")
+	progress("正在读取网盘媒体清单；网盘请求会按限速间隔等待，完成后开始生成本地文件。")
 	// 标准模式是全有全无的：任一目录列失败就直接返回错误，所以无错即完整
 	// 起点位置已在开头备好；仍查不到就不记目录
 	ctl := &walkCtl{}

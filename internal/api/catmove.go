@@ -578,6 +578,11 @@ type catMoveJobParams struct {
 
 // CatMoveApply POST /category/move {scheme_id?, keys?} → 入主队列，202。执行时重新算一遍、不拿预演的结果
 func (h *Handler) CatMoveApply(c *gin.Context) {
+	c.JSON(200, gin.H{"message": "已跳过：已入库影片和剧集不重新分类，仅整理设定的转存/待整理目录", "skipped": true})
+}
+
+// 保留旧实现用于回退，HTTP 入口不再执行库内分类搬移。
+func (h *Handler) catMoveApplyLegacy(c *gin.Context) {
 	var req catMoveJobParams
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})

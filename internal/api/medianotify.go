@@ -69,6 +69,7 @@ type mediaNotifEntry struct {
 	// 「已发送」路径台账（medianotifsent.go），长期拦截 Emby 重启后的整批重推。
 	// 收事件时只攒不记（防抖窗口内同片几十条事件），发出时统一落台账
 	Paths []string
+ VerifyAttempts int
 
 	// 整理侧的原始数据：同一部剧一轮里可能分几个条目整理（散文件一集一个、多季合集一季一个），
 	// 每个条目各排一张卡片，合并时要累加，Files / Episodes 在冲刷时按累加后的重算。
@@ -573,6 +574,8 @@ func FlushMediaNotif() {
 	// 同一部剧既有「剧卡」（Emby 的 Series 事件，季号未知）又有「季卡」时，
 	// 把剧卡当成这一季的补充信息并进季卡，本身不再单独发 —— 否则一部剧
 	// 会先收一张「异人之下（2023）」再收「异人之下 第一季」
+    items=confirmedIngestNotifications(items)
+    if len(items)==0{return}
 	items = collapseSeriesCards(items)
 	// 「已发送」路径台账在**冲刷一开始**就记（发不出去也一样记）：这批卡已经
 	// 走完了全部回声检查，后面的重推（Emby 重启整批回扫，间隔远超 10 分钟窗口）

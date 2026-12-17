@@ -491,6 +491,10 @@ func embyExtractPath(cfg embyRefreshCfg, e embyExtractEntry) (alive bool) {
 		todo = append(todo, it)
 	}
 	probeReportPlanned(jobs, len(todo))
+    var localItems,remoteItems []embyExtractItem
+    for _,it:=range todo{if localProbeEligible(cfg,it){localItems=append(localItems,it)}else{remoteItems=append(remoteItems,it)}}
+    if len(localItems)>0{log.Printf("[本地探测] ▶ %d条真实本地文件，4路并发，无网盘请求间隔",len(localItems));probeLocalItems(cfg,localItems,jobs,manual,e.auto)}
+    todo=remoteItems
 	if len(todo) == 0 {
 		if held > 0 {
 			vlog("[Emby探测] %s：%d 个条目刚请求过或自动探测次数已用完，不重复探测", embyPathBase(p), held)
@@ -1039,9 +1043,9 @@ func extractTitleTargets(embyPaths []string, localRoot string, layout libCategor
 	var skipped, unknown []string
 	for _, p := range embyPaths {
 		local := strings.TrimRight(filepath.ToSlash(toLocal(p)), "/")
-		isFile := strings.EqualFold(path.Ext(local), ".strm")
-		if root != "" && strings.HasPrefix(local, root+"/") {
-			probe := local[len(root)+1:]
+		isFile := strings.EqualFold(path.Ext(local), ".strm") || vicetkIsVideoFile(path.Base(local))
+		if rel:=localRelOrEmpty(root,filepath.FromSlash(local));root!=""&&rel!="" {
+			probe := rel
 			if !isFile {
 				probe += "/_" // titleOf 要求标题目录之下还有一段
 			}
@@ -1207,6 +1211,13 @@ var embyExtractClient = &http.Client{Timeout: embyExtractTimeout}
 func embyExtractOne(cfg embyRefreshCfg, it embyExtractItem, src embyMediaSource) (ok bool, errMsg string, fileFault bool) {
 	start := time.Now()
 	linksBefore := playbackLinksServed.Load()
+    // 双库入口也必须走挂载真实文件探测，不能手动入口又退回STRM直链。
+    if len(it.MediaSources)<=1 {
+        if rel:=embyPathToLedgerRel(it.Path);rel!=""&&dualLibOfRel(rel)!=nil{
+            if dualProbeOne(dualProbeItem{EmbyPath:it.Path,Label:it.label()}){return true,"",false}
+            return false,"挂载直探未写入轨道，请查看挂载库探测日志",true
+        }
+    }
 	q := embyAuthQuery(nil, cfg.APIKey)
 	if src.ID != "" {
 		q.Set("MediaSourceId", src.ID)
@@ -1246,7 +1257,7 @@ func embyExtractOne(cfg embyRefreshCfg, it embyExtractItem, src embyMediaSource)
 				log.Printf("[Emby探测] ○ %s：直链正常，但 Emby 的 ffprobe 读不了这个文件（%s）—— %s；不计入连续失败", label, took, cause)
 				return false, embyProbeErrUnreadable + "：" + cause, true
 			}
-			log.Printf("[Emby探测] ○ %s：直链已取到，但 Emby 没提取到音视频轨道（%s）—— 多半是 Emby 的 ffprobe 读不了这个文件（如不支持的音轨编码），看 Emby 日志里这条 STRM 的 ffprobe 报错；不计入连续失败",
+			log.Printf("[Emby探测] 未取得有效轨道：%s（%s）；直链已返回，具体原因请查看 Emby 的 ffprobe 日志；本条未计入连续失败计数",
 				label, took)
 			return false, embyProbeErrUnreadable, true
 		}

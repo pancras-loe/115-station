@@ -1,12 +1,29 @@
 package api
 
 import (
+ "os"
+ "path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+func TestDeleteSuccessRequiresLocalDirectoryGone(t *testing.T){
+ root:=t.TempDir();dir:=filepath.Join(root,"movie");os.Mkdir(dir,0755);os.WriteFile(filepath.Join(dir,"poster.jpg"),[]byte("image"),0644)
+ if verifyLocalDeleteGone(root,dir)==nil{t.Fatal("仅剩刮削图片也不能报整部删除成功")}
+ if verifyLocalDeleteGone(root,root)==nil{t.Fatal("媒体根不能认定为删除片目")}
+ if verifyLocalDeleteGone(root,filepath.Join(root,"absent"))!=nil{t.Fatal("确认路径不存在才允许成功")}
+}
+func TestPanDirectoryAndMovieDeleteOneCard(t *testing.T) {
+ for _,reverse:=range []bool{false,true}{t.Run(map[bool]string{false:"folder-first",true:"movie-first"}[reverse],func(t *testing.T){
+ _,wait:=captureEmbyDel(t);old:=embyDelCardSend;var mu sync.Mutex;var cards []deleteCard;embyDelCardSend=func(c deleteCard,_,_ string){mu.Lock();cards=append(cards,c);mu.Unlock()};t.Cleanup(func(){embyDelCardSend=old})
+ folder:="/media/电影/血钻(2006){tmdb=1372}";movie:=folder+"/血钻.1080p.strm";run:=func()deepDelOutcome{return deepDelOutcome{}}
+ sendFolder:=func(){trackEmbyDeleteCard(embyDeleteNoticeKey(folder,"folder-id"),"网盘删除","血钻",&deleteCard{Title:"血钻",DirectoryEvent:true,Note:panDeleteNoteText},run)}
+ sendMovie:=func(){trackEmbyDeleteCard(embyDeleteNoticeKey(movie,"movie-id"),"Emby删除","血钻",&deleteCard{Title:"血钻",Kind:"电影"},run)}
+ if reverse{sendMovie();sendFolder()}else{sendFolder();sendMovie()};wait();sendMovie();wait();mu.Lock();defer mu.Unlock();if len(cards)!=1||cards[0].Note!=panDeleteNoteText{t.Fatalf("应只发一张网盘删除卡片: %+v",cards)}
+ })}
+}
 func TestDeleteDifferentChannelIdsMergeByPath(t *testing.T) {
 	got, wait := captureEmbyDel(t)
 	p := "/media/film/a.strm"

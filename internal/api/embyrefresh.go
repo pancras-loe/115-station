@@ -345,7 +345,7 @@ func notifyEmbyDirect(cfg embyRefreshCfg, localPaths []string, kind embyRefreshK
 		lib, paths := byID[libID], buckets[libID]
 		if kind == embyRefreshAdded && !namedVerify {
 			for _, t := range paths {
-				verify = append(verify, t.path)
+                verify = append(verify, embyVerifyTargets(t.path,lib.Locations)...)
 			}
 		}
 		// 少量变更精确到条目刷（目标在库之上时没这个选项，只能整库刷）
@@ -379,7 +379,7 @@ func notifyEmbyDirect(cfg embyRefreshCfg, localPaths []string, kind embyRefreshK
 			}
 		}
 		if embyRefreshItem(cfg, lib.ID) {
-			log.Printf("[Emby] ○ 已提交媒体库刷新（%s）：%s", kind.label(), lib.Name)
+			log.Printf("[Emby] 媒体库扫描已提交（%s）：%s；等待 Emby 扫描，尚未确认入库", kind.label(), lib.Name)
 			continue
 		}
 		log.Printf("[Emby] ✗ 媒体库刷新失败：%s（%s），回退路径通知", lib.Name, lib.ID)
@@ -525,6 +525,14 @@ func embyVerifyRelease(paths []string) {
 	}
 }
 
+// 父级存储根不一定是Emby条目。将其展开为实际媒体库目录，精确文件/片目保持原样。
+func embyVerifyTargets(p string,locations []string)[]string{
+ if embyPathUnder(p,locations){return []string{p}}
+ var out []string
+ for _,loc:=range locations{if embyPathUnder(loc,[]string{p}){out=append(out,loc)}}
+ return dedupeStrings(out)
+}
+
 // embyVerifyIngest 提交刷新之后回查：Emby 到底收进去没有。
 // 这是本项目自己加的一层，参考项目都没有 —— 但它是纯只读的，不改变 Emby 行为。
 //
@@ -551,6 +559,8 @@ func embyVerifyIngest(cfg embyRefreshCfg, paths []string) {
 	start := time.Now()
 	pending := append([]string(nil), paths...)
 	lastType := map[string]string{}
+    var verifyLibs []embyMediaFolder
+    verifyLibsLoaded:=false
 	// 入库确认了的路径交给提前探测（embyIngestConfirmed）。
 	// 放在 defer 里：回查中途 return 的那几种出口都要把已确认的交出去
 	var extract []string
@@ -565,6 +575,13 @@ func embyVerifyIngest(cfg embyRefreshCfg, paths []string) {
 		for _, p := range pending {
 			hits := embyItemsByPath(cfg, p)
 			if len(hits) == 0 {
+                if !verifyLibsLoaded{verifyLibs=embyMediaFolders(cfg);verifyLibsLoaded=true}
+                rootConfirmed:=false
+                for _,lib:=range verifyLibs{for _,loc:=range lib.Locations{if embyDelKey(loc)==embyDelKey(p){if child,ok:=embyMediaChildOf(cfg,lib.ID);ok{log.Printf("[Emby] 媒体库内容已可见：%s（%s）；目录级确认不代表本轮所有新增影片均已入库",lib.Name,child.Type);rootConfirmed=true;break}}};if rootConfirmed{break}}
+                if rootConfirmed{extract=append(extract,p);continue}
+                var nested []string
+                for _,lib:=range verifyLibs{for _,loc:=range lib.Locations{if embyDelKey(loc)!=embyDelKey(p)&&embyPathUnder(loc,[]string{p}){nested=append(nested,loc)}}}
+                if len(nested)>0{rest=append(rest,dedupeStrings(nested)...);log.Printf("[Emby] 入库回查目标调整：%s 是存储父目录，改查 %d 个实际媒体库目录",p,len(dedupeStrings(nested)));continue}
 				rest = append(rest, p)
 				continue
 			}
@@ -595,7 +612,7 @@ func embyVerifyIngest(cfg embyRefreshCfg, paths []string) {
 				"检查这个目录是不是在某个媒体库的范围内、库类型是不是「电影/剧集」", p, t)
 			continue
 		}
-		log.Printf("[Emby] ✗ 入库未完成：刷新提交 %s 后 Emby 仍查不到 %s 的任何条目 —— "+
+		log.Printf("[Emby] 入库确认超时：已等待 %s，尚未查到路径 %s 对应条目；本次回查结束，不能据此判定文件同步失败 —— "+
 			"检查「EMBY 管理」的本地路径映射，以及 Emby 那边的媒体库目录是否包含它（之后 Emby 推来入库事件会再补一次确认）",
 			time.Since(start).Truncate(time.Second), p)
 	}

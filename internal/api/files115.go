@@ -53,6 +53,7 @@ func isHTTPStatus(err error, code int) bool {
 
 // remoteFile 115 网盘上的一个文件
 type remoteFile struct {
+	CopyHint string `json:"-"` // 本轮重命名前的技术信息，不改写实际文件名
 	Fid      string `json:"fid"`
 	Name     string `json:"name"`
 	Path     string `json:"path"` // 相对媒体库根目录的路径
@@ -358,9 +359,9 @@ func walk115DirDepth(ops entryLister, cid, basePath, panAbs string, videos, asse
 		ctl.pages++
 		// 等待时长并入目录行；简洁模式静默逐目录遍历
 		if w := throttle115LastWait(); w > 0 {
-			vlog("%s 同步%s（等 %.1fs）", ctl.logTag(), dirLabel, w.Seconds())
+			vlog("[网盘读取] 正在读取目录：%s（请求限速等待 %.1f 秒）", dirLabel, w.Seconds())
 		} else {
-			vlog("%s 同步%s", ctl.logTag(), dirLabel)
+			vlog("[网盘读取] 正在读取目录：%s",dirLabel)
 		}
 		var seenDirs []model.PathCache
 		for _, d := range entries {

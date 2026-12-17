@@ -135,44 +135,101 @@ func vicetkBaseName(name string) string {
 // 移除 = 上次在台账、这次磁盘上没有的行（置 OrphanAt，与 strm 库失效标记同口径，
 // 海报墙自动隐藏，不删行——文件可能只是暂时下线）。
 func vicetkScanLocalLib(lib model.Library) (added, orphaned int, err error) {
+ return vicetkScanLocalLibMode(lib,true)
+}
+func vicetkScanLocalLibMode(lib model.Library,markOrphans bool)(added,orphaned int,err error){
 	if !vicetkIsLocalLib(lib) {
 		return 0, 0, fmt.Errorf("「%s」不是本地库", lib.Name)
 	}
+	if lib.LocalPaths != "" {
+		totalA, totalO := 0, 0
+		for _, root := range localDirectoryRoots(lib) {
+			one := lib
+			one.LocalPaths = ""
+			one.Local = localRootKey(lib, root)
+			one.Path = root
+			a, o, e := vicetkScanLocalLibMode(one,markOrphans)
+			totalA += a
+			totalO += o
+			if e != nil {
+				return totalA, totalO, e
+			}
+		}
+		return totalA, totalO, nil
+	}
 	root := filepath.Join(mediaRoot(), normLibLocal(lib.Local))
+	if strings.Contains(lib.Local, "/root-") && filepath.IsAbs(lib.Path) {
+		root = lib.Path
+	}
 	if _, serr := os.Stat(root); serr != nil {
 		return 0, 0, fmt.Errorf("本地目录 %s 不存在: %w", root, serr)
 	}
 	prefix := normLibLocal(lib.Local) + "/"
 	seen := map[string]bool{}
+    var oldRows []model.SyncedFile
+    model.DB.Where("file_id LIKE 'local:%' AND rel_path LIKE ?", prefix+"%").Find(&oldRows)
+    bySignature:=map[string]*model.SyncedFile{}
+    for i:=range oldRows{if key:=localRenameIdentity(oldRows[i].LocalSignature);key!=""{if _,exists:=bySignature[key];exists{bySignature[key]=nil}else{bySignature[key]=&oldRows[i]}}}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			log.Printf("[VICETK本地库] ○ 访问 %s 失败，跳过: %v", p, werr)
-			return nil // IO 错误不中止整库扫描
+			return werr // 无法完整读取时禁止将未访问文件标记为删除
 		}
 		if d.IsDir() {
+            if p!=root&&strings.HasPrefix(d.Name(),"."){return filepath.SkipDir}
 			return nil
 		}
-		if !vicetkIsVideoFile(d.Name()) {
+        if d.Type()&os.ModeSymlink!=0{return nil}
+		if vicetkMonitorTempName(d.Name()) {
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".strm") {
+			b, e := os.ReadFile(p)
+			if e != nil {
+				return e
+			}
+			u := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
+			if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+                rel,_:=filepath.Rel(root,p);seen[vicetkLocalFileID(prefix+filepath.ToSlash(rel))]=true
+				return nil
+			}
+		}
+		if !localDirectoryExtension(lib, d.Name()) {
 			return nil // 只登记视频；NFO/海报等附属文件不进台账（刮削产物自己管理）
 		}
-		rel, rerr := filepath.Rel(mediaRoot(), p)
+		rel, rerr := filepath.Rel(root, p)
 		if rerr != nil {
 			return nil
 		}
-		rel = filepath.ToSlash(rel)
+		rel = prefix + filepath.ToSlash(rel)
 		fid := vicetkLocalFileID(rel)
 		var row model.SyncedFile
 		if e := model.DB.Where("file_id = ?", fid).First(&row).Error; e != nil {
-			info, _ := d.Info()
+			info, infoErr := d.Info();if infoErr!=nil{return infoErr}
+            signature:=localFileSignature(info)
+            if prev:=bySignature[localRenameIdentity(signature)];prev!=nil&&prev.LocalSignature==signature&&prev.RelPath!=rel{
+                oldRel:=strings.TrimPrefix(prev.RelPath,prefix);oldAbs:=filepath.Join(root,filepath.FromSlash(oldRel))
+                if _,statErr:=os.Lstat(oldAbs);os.IsNotExist(statErr){
+                    if e:=renameLocalSidecars(oldAbs,p);e!=nil{return e}
+                    prev.FileID,prev.RelPath,prev.OrphanAt=fid,rel,nil
+                    if e:=model.DB.Save(prev).Error;e!=nil{return e};row=*prev;seen[fid]=true;return nil
+                }
+            }
 			row = model.SyncedFile{
 				FileID: fid, Kind: "video", RelPath: rel,
 				Size: info.Size(),
 			}
 			if e2 := model.DB.Create(&row).Error; e2 != nil {
 				log.Printf("[VICETK本地库] ✗ 登记 %s 失败: %v", rel, e2)
-				return nil
+				return e2
 			}
 			added++
+		}
+		if info, e := d.Info(); e == nil {
+			signature := localFileSignature(info)
+			if row.Size != info.Size() || row.LocalSignature != signature {
+				model.DB.Model(&row).Updates(map[string]interface{}{"size": info.Size(), "local_signature": signature})
+			}
 		}
 		seen[fid] = true
 		return nil
@@ -180,6 +237,7 @@ func vicetkScanLocalLib(lib model.Library) (added, orphaned int, err error) {
 	if err != nil {
 		return added, orphaned, err
 	}
+    if !markOrphans{return added,0,nil}
 	// 本库不在磁盘上的行 → 置失效标记
 	var rows []model.SyncedFile
 	model.DB.Where("file_id LIKE 'local:%' AND rel_path LIKE ?", prefix+"%").Find(&rows)

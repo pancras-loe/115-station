@@ -310,7 +310,7 @@ type probeGroup struct {
 
 func newProbeSession(ops *pan115Ops, mediaType string, onLog func(string)) *probeSession {
 	cfg := loadMediaProbeCfg()
-	if !cfg.Enabled || ops == nil {
+	if !cfg.Enabled || ops == nil || !orgStepEnabled("probe") {
 		return nil
 	}
 	if onLog == nil {

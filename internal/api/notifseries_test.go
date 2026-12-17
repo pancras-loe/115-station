@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+func TestSeasonContainerDoesNotQueueSeparateCard(t *testing.T){
+ mediaNotif.mu.Lock();before:=len(mediaNotif.items);mediaNotif.mu.Unlock()
+ (&Handler{}).queueEmbyAddedNotif(map[string]interface{}{"Item":map[string]interface{}{"Type":"Season","Name":"第 1 季","SeriesName":"踩过界","ProductionYear":float64(2017)}})
+ mediaNotif.mu.Lock();after:=len(mediaNotif.items);mediaNotif.mu.Unlock();if after!=before{t.Fatal("季容器不应新增独立入库通知")}
+}
 func TestSeriesBatchHundredEpisodes(t *testing.T) {
 	items := []mediaNotifEntry{{Title: "齐丑无艳", Year: "2018", Kind: "剧集", WholeSeries: true, Overview: "整剧剧情", Countries: []string{"中国"}, Genres: []string{"喜剧", "剧情"}}}
 	for s := 1; s <= 2; s++ {

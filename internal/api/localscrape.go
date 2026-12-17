@@ -1,6 +1,8 @@
 package api
 
 import (
+ "context"
+ "sync"
 	"bytes"
 	"encoding/xml"
 	"errors"
@@ -54,6 +56,8 @@ type fileScrapeOpts struct {
 
 // localScrapeParams 刮削任务参数：台账片目 key（含库名前缀，与 ledgerTitleEntry.Key 同口径）
 type localScrapeParams struct {
+    FullSyncTail bool `json:"full_sync_tail,omitempty"`
+ OrganizeSteps map[string]bool `json:"organize_steps,omitempty"`
 	Keys   []string       `json:"keys,omitempty"`
 	Scrape fileScrapeOpts `json:"scrape"`
 	// Hints 整理后刮削：整理当时识别到的条目。重命名模板不带 {tmdbid} 时目录名里没有编号，
@@ -74,7 +78,7 @@ type localScrapeParams struct {
 }
 
 // strict 目录名里没有 TMDB 编号时只接受片名完全相等的识别结果（recognizeStrict）
-func (p *localScrapeParams) strict() bool { return p != nil && p.Origin == scrapeOriginSync }
+func (p *localScrapeParams) strict() bool { return p != nil && (p.Origin == scrapeOriginSync || p.Origin == "local") }
 
 // scrapeHint 整理时识别到的片目信息
 type scrapeHint struct {
@@ -264,13 +268,13 @@ func ledgerScrapeTitle(tc *TmdbClient, e *ledgerTitleEntry, localRoot, libCid st
 		return strings.TrimPrefix(rel, e.LibName+"/")
 	}
 	dirKey := e.dirKey()
-	t.Dir = metaDest{Local: filepath.Join(localRoot, filepath.FromSlash(dirKey)), CloudBase: libCid, CloudRel: cloudRel(dirKey)}
+	t.Dir = metaDest{Local: resolveLocalMediaPath(localRoot, dirKey), CloudBase: libCid, CloudRel: cloudRel(dirKey)}
 	t.Solo = e.solo()
 	for _, sf := range scrapeDirVideoRows(e.Key) {
 		dir := path.Dir(sf.RelPath)
 		t.Videos = append(t.Videos, scrapeVideo{
 			Name: vicetkBaseName(path.Base(sf.RelPath)),
-			Dir:  metaDest{Local: filepath.Join(localRoot, filepath.FromSlash(dir)), CloudBase: libCid, CloudRel: cloudRel(dir)},
+			Dir:  metaDest{Local: resolveLocalMediaPath(localRoot, dir), CloudBase: libCid, CloudRel: cloudRel(dir)},
 		})
 	}
 	if t.Solo && len(t.Videos) == 0 {
@@ -407,6 +411,7 @@ func (w *fileScrapeWriter) skip(d metaDest, name string) bool {
 var errMetaDirGone = errors.New("本地目录已不在")
 
 func (w *fileScrapeWriter) put(d metaDest, name string, data []byte) (bool, error) {
+ unlockFile:=lockMediaFile(filepath.Join(d.Local,name));defer unlockFile()
 	localPath := ""
 	if d.Local != "" {
 		if st, err := os.Stat(d.Local); err != nil || !st.IsDir() {
@@ -720,7 +725,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		}
 	}
 	rep := &jobScrapeReporter{}
-	sess := newScrapeSession(tc, o, w, rep)
+	// 每个片目独立writer/session，结束后合并账单。
 	where := "本地媒体库"
 	if o.Upload {
 		where += "，并上传网盘"
@@ -731,11 +736,19 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 
 	res := fileScrapeResult{}
 	done, canceled := 0, false
-	for i, tg := range targets {
-		if rep.stopped() {
-			canceled = true
-			break
-		}
+    var aggregateMu sync.Mutex
+    aggregateW,aggregateRep:=w,rep
+    workers:=4;if o.Upload{workers=1} // 网盘上传继续沿用单路与既有风控
+    ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+    batchErr:=runPipelineBatch(ctx,len(targets),workers,func(i int)error{
+        tg:=targets[i]
+        if aggregateRep.stopped(){aggregateMu.Lock();canceled=true;aggregateMu.Unlock();cancel();return nil}
+        unlock:=lockMediaPath(filepath.Join(localRoot,filepath.FromSlash(tg.e.Key)));defer unlock()
+        w:=newFileScrapeWriter(cloud,o.Force,o.Upload);w.localRoot=localRoot;w.auditRepair=lp.AuditRepair;w.markHandled=aggregateW.markHandled
+        rep:=&jobScrapeReporter{}
+        sess:=newScrapeSession(tc,o,w,rep)
+        defer func(){aggregateMu.Lock();defer aggregateMu.Unlock();done++;aggregateW.stat.Local+=w.stat.Local;aggregateW.stat.Uploaded+=w.stat.Uploaded;aggregateW.stat.Skipped+=w.stat.Skipped;for k,v:=range w.localDirs{aggregateW.localDirs[k]=v};aggregateRep.n+=rep.n;aggregateRep.errs=append(aggregateRep.errs,rep.errs...)}()
+        addProblem:=func(s string){aggregateMu.Lock();problems=append(problems,s);aggregateMu.Unlock()}
 		name := tg.e.Title
 		scrapeLane.set("刮削", i, len(targets), truncateStr(name, 60))
 		// 片目逐个现解析（视频列表现查台账），不在开头一次性算好：
@@ -746,47 +759,49 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		}
 		libCid := ""
 		// 分享 STRM 的片目没有网盘落点（分享不是自己的）：只写本地，libCid 留空 = 不传
-		if o.Upload && !isShareTitleKey(e.Key) {
+		if o.Upload && !isShareTitleKey(e.Key) && lp.Origin!="local" {
 			root, ok := libRootNamed(libRoots, e.LibName)
 			if !ok {
-				problems = append(problems, fmt.Sprintf("%s：认不出它在哪个网盘媒体库（库目录「%s」），没有刮削", name, e.LibName))
-				continue
+				addProblem(fmt.Sprintf("%s：认不出它在哪个网盘媒体库（库目录「%s」），没有刮削", name, e.LibName))
+				return nil
 			}
 			c, err := cloudOf(root.Account)
 			if err != nil {
-				problems = append(problems, fmt.Sprintf("%s：所在库的 115 账号用不了，没有刮削（%v）", name, err))
-				continue
+				addProblem(fmt.Sprintf("%s：所在库的 115 账号用不了，没有刮削（%v）", name, err))
+				return nil
 			}
 			w.ops = c
 			libCid = rawLibCid(root)
 		}
 		t, err := ledgerScrapeTitle(tc, &e, localRoot, libCid, pick, lp.strict())
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("%s：%v", name, err))
+			addProblem(fmt.Sprintf("%s：%v", name, err))
 			log.Printf("[影视刮削] ✗ %s：%v", name, err)
-			continue
+			return nil
 		}
 		if !t.alive() {
-			problems = append(problems, name+"：本地片目目录里已经没有 STRM（被移走或删除了）")
+			addProblem(name+"：本地片目目录里已经没有 STRM（被移走或删除了）")
 			log.Printf("[影视刮削] ○ %s：本地片目目录里已经没有 STRM，跳过 → %s", name, t.Dir.Local)
-			continue
+			return nil
 		}
 		start := time.Now()
 		log.Printf("[影视刮削] ▶ 《%s》(%s) [tmdb=%d] %s，视频 %d 个 → %s",
 			t.Title, t.Year, t.TmdbID, map[string]string{"tv": "剧集", "movie": "电影"}[t.Kind], len(t.Videos), t.Dir.Local)
 		st := sess.scrapeTitleMeta(t)
-		if o.Probe && !isAutoScrapeKey(job.DedupeKey) && !isShareTitleKey(t.Key) { // 分享片目不顺手探测：每次探测都要取一次分享直链
+		if o.Probe && (!isAutoScrapeKey(job.DedupeKey)||lp.Origin=="local") && !isShareTitleKey(t.Key) { // 分享片目不顺手探测：每次探测都要取一次分享直链
 			if cfg, ok := loadEmbyRefreshCfg(); ok {
-				extract = append(extract, embyPathOf(cfg, t.localPath()))
+				aggregateMu.Lock();extract = append(extract, embyPathOf(cfg, t.localPath()));aggregateMu.Unlock()
 			}
 		}
 		if t.TmdbID > 0 && !st.Gone && (len(st.Wrote) > 0 || !isAutoScrapeKey(job.DedupeKey)) {
-			people = append(people, personTarget{Kind: t.Kind, TmdbID: t.TmdbID, Title: t.Title, Year: t.Year})
+			aggregateMu.Lock();people = append(people, personTarget{Kind: t.Kind, TmdbID: t.TmdbID, Title: t.Title, Year: t.Year});aggregateMu.Unlock()
 		}
 		reclaimed := scrapeCompensate(t, st.written, localRoot)
+        aggregateMu.Lock()
 		res.Reused += st.Reused
 		res.Placeholder += st.Placeholder
 		res.Reclaimed += reclaimed
+        aggregateMu.Unlock()
 		mark := "✓"
 		if st.Failed > 0 || st.Gone {
 			mark = "○"
@@ -809,7 +824,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 		}
 		if st.Gone {
 			// 此前只进详细日志：任务显示完成，这部片其实只刮了一半
-			problems = append(problems, fmt.Sprintf("%s：刮削中途片目目录不见了（被整理挪走或删除），剩下的产物没写", t.Title))
+			addProblem(fmt.Sprintf("%s：刮削中途片目目录不见了（被整理挪走或删除），剩下的产物没写", t.Title))
 		}
 		// VICETK（对齐 ETK processed_log + refresh 闭环，vicetktransmark.go）：
 		// 本轮写入了元数据的片目 → 写「已翻译」标记（翻译开着才记，下次跳过 AI
@@ -821,9 +836,9 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 				}
 			}
 		}
-		done = i + 1
-		time.Sleep(150 * time.Millisecond) // TMDB 限速保护
-	}
+        return nil
+    })
+    if batchErr!=nil&&batchErr!=context.Canceled{problems=append(problems,batchErr.Error())}
 	scrapeLane.set("", done, progressKeep, "")
 	for _, pr := range problems {
 		if len(res.Problems) < scrapeMaxErrs {
@@ -865,7 +880,7 @@ func execScrapeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	}
 	// 先提交刷新，再让独立人物队列读取新元数据；取消后不追加人物任务。
 	refresh()
-	if len(people) > 0 && !canceled {
+	if len(people) > 0 && !canceled && !lp.FullSyncTail {
 		if pj, ok, err := enqueuePersonAfterScrapeWithAudit(h, people, lp.AuditRepair); err != nil {
 			msg += "；演职人员补全任务没建成：" + err.Error()
 		} else if ok {
@@ -978,7 +993,7 @@ const scrapeAutoDedupe = "auto"
 // 否则调用方自己刷。只在刮削队列空闲时接：前面排着一大批手动刮削的话，
 // 等它跑完新片要晚很久才进 Emby，不如整理当场刷
 func enqueueAutoScrape(db *gorm.DB, jobs []scrapeJob, cfg scrapeCfg, refresh, verify []string) (handedOff bool) {
-	p := &localScrapeParams{Scrape: cfg.opts(), Hints: map[string]scrapeHint{}}
+	p := &localScrapeParams{Scrape: cfg.opts(), Hints: map[string]scrapeHint{},OrganizeSteps:map[string]bool{"emby":orgStepEnabled("emby"),"translate":orgStepEnabled("translate"),"probe":orgStepEnabled("probe")}}
 	for _, j := range jobs {
 		p.Keys = append(p.Keys, j.Key)
 		p.Hints[j.Key] = scrapeHint{Kind: j.Kind, Title: j.Title, Year: j.Year, TmdbID: j.TmdbID}
@@ -1010,7 +1025,7 @@ func enqueueAutoScrapeJob(db *gorm.DB, p *localScrapeParams, refresh, verify []s
 	if len(p.EmbyRefresh) > 0 {
 		tail = "，刮完再刷 Emby"
 	}
-	log.Printf("[影视刮削] ○ %s完成，%d 个片目加入刮削队列（任务 #%d，与%s分开执行，不占任务锁%s）", who, len(p.Keys), job.ID, who, tail)
+	log.Printf("[影视刮削] 已排队：%s后续刮削共 %d 个片目（任务 #%d，独立于%s执行%s）；入队不代表刮削完成", who, len(p.Keys), job.ID, who, tail)
 	wakeJobWorker()
 	return len(p.EmbyRefresh) > 0
 }

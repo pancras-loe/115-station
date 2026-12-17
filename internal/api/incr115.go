@@ -169,7 +169,8 @@ type incrSummary struct {
 	Round            uint64 `json:"round"` // 轮次号，对应日志里的 [同步#N]
 	EventsTotal      int    `json:"events_total"`
 	EventsFresh      int    `json:"events_fresh"`
-	EventsPending    int    `json:"events_pending"` // 本轮实际要处理的条数（含上轮遗留）
+	EventsPending    int    `json:"events_pending"` // 本轮开始时待处理总数（含上轮遗留）
+    EventsProcessed int    `json:"events_processed"` // 本轮实际标记为已消费的事件数
 	Relevant         int    `json:"relevant"`
 	Structural       int    `json:"structural"`
 	Deleted          int    `json:"deleted"`
@@ -274,6 +275,8 @@ func normalizeIncrParams(cid, localPath string, videoExt, imageExt, dataExt []st
 //
 //	move/rename/delete 基于本地文件台账（SyncedFile）精确执行
 func (h *Handler) executeIncrementalSync(p incrParams) (*incrSummary, error) {
+ defer h.syncLocalDirectoryLibraries()
+ onlyLocal:=len(loadLibraries())>0;for _,lib:=range loadLibraries(){if !vicetkIsLocalLib(lib){onlyLocal=false;break}};if onlyLocal{return &incrSummary{},nil}
 	// 媒体目录没挂上时不同步（mediaroot.go）：写进一个容器里的空目录，重启就没了
 	if prob := mediaRootProblem(); prob != "" {
 		return &incrSummary{}, fmt.Errorf("%s", prob)
@@ -590,6 +593,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	// 「不涉及媒体库」的分支有好几处，各自 sum.Ignored++ 之后 continue，
 	// 所以不在每处插一行，而是看这条事件处理期间 Ignored 有没有涨
 	notes := map[string]string{}
+ unresolvedMoves:=map[string]bool{}
 	noteEv, noteIg := "", 0
 	flushNote := func() {
 		if noteEv != "" && sum.Ignored > noteIg && notes[noteEv] == "" {
@@ -842,11 +846,14 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 					}
 				}
 			}
-			if ev.FileCat == "0" && movedFrom == "" && scopeOf(ev.Cid) != "library" {
-				// 旧位置认不出（路径缓存里没有这个目录），新位置又在库外：不能猜，
-				// 但要说一声，否则本地会静默留一颗幽灵
+			if ev.FileCat == "0" && (movedFrom == "" || scopeOfAbs(movedFrom)!="library") && scopeOf(ev.Cid) != "library" {
+                if removed,resolved:=h.resolveMovedTitle(d,ev,libs,p.LocalPath);resolved{if removed!=""{panDeleted=append(panDeleted,removed);sum.Moved++}else{sum.Ignored++;notes[ev.EventID]="confirmed-source-present"};sum.Structural++;continue}
+                unresolvedMoves[ev.EventID]=true
+                notes[ev.EventID]="unresolved-move"
+				// 旧位置无法可靠定位：保持pending，下轮重试，不按名称猜删。
 				lg.infof("○ 网盘上的目录「%s」被移到了库外，但认不出它原来在库里的位置（路径缓存里没有这个目录），本地可能残留旧 STRM；"+
-					"全量同步的失效 STRM 检测能找出它", ev.FileName)
+					"事件保留待重试；全量同步的失效 STRM 检测可辅助定位", ev.FileName)
+                continue
 			}
 			// 目录整体移动：本地目录直接搬过去 + 台账换前缀，零 115 请求。
 			// 台账按 file_id 存的是文件行，目录的 fid 不在里面，
@@ -1290,11 +1297,11 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 	if sum.Consumed {
 		ids := make([]string, 0, len(pending))
 		for _, ev := range pending {
-			ids = append(ids, ev.EventID)
+            if !unresolvedMoves[ev.EventID]{ids = append(ids, ev.EventID)}
 		}
 		if len(ids) > 0 {
-			h.DB.Model(&model.SyncEvent{}).Where("event_id IN ?", ids).
-				Updates(map[string]interface{}{"status": "applied", "applied_at": now})
+            h.DB.Model(&model.SyncEvent{}).Where("event_id IN ?", ids).Updates(map[string]interface{}{"status":"applied","applied_at":now})
+            sum.EventsProcessed=len(ids)
 		}
 		flushNote()
 		byNote := map[string][]string{}
@@ -1313,6 +1320,7 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 		d.saveSetting("incr-cursor", encodeLifeCursor(nextCur))
 	}
 
+    if len(unresolvedMoves)>0{sum.Consumed=false}
 	// 定向刷新：传本轮受影响的最浅子目录（传库根会命中所有库=全刷）。
 	// 刷新与通知跟消费判定无关 —— 已经落盘的内容要让 Emby 看见，
 	// 哪怕这一轮是被让路中断的
@@ -1409,9 +1417,14 @@ func (h *Handler) executeIncrementalSyncWith(d incrDeps, p incrParams) (sum *inc
 			perm = fmt.Sprintf("｜永久跳过 %d（库外 %d/已删 %d/无目录 id %d）",
 				n, sum.DirsOutside, sum.DirsGone, sum.DirsNoParent)
 		}
-		bill := fmt.Sprintf("本轮账单：事件 拉取%d/新增%d/处理%d · 直推 %d · 回退目录 %d（深%d 浅%d，访问 %d 个，列目录 %d 次）"+
-			" · 删 %d · 移改 %d · 无关 %d · STRM 新增 %d/已存在 %d · 附属 下载%d/跳过%d/失败%d%s · 耗时 %s · %s · 剩余待处理 %d 条",
-			sum.EventsTotal, sum.EventsFresh, sum.EventsPending, preciseDone,
+		bill := fmt.Sprintf("本轮增量同步汇总\n"+
+            "  - 事件：拉取 %d 条，新事件 %d 条，待处理 %d 条，本轮已消费 %d 条；精确落盘 %d 个文件\n"+
+            "  - 目录扫描：回退 %d 个（递归 %d，单层 %d）；访问 %d 个，列目录 %d 次\n"+
+            "  - 文件变更：删除 %d 项，移动或改名 %d 项，库外/排除区事件 %d 条（消费但不改本地）\n"+
+            "  - STRM：写入 %d 个，已存在 %d 个\n"+
+            "  - 附属文件：下载 %d 个，跳过 %d 个，失败 %d 个%s\n"+
+            "  - 处理结果：耗时 %s；%s；剩余待处理 %d 条",
+			sum.EventsTotal, sum.EventsFresh, sum.EventsPending, sum.EventsProcessed, preciseDone,
 			sum.DirsShallow+sum.DirsDeep, sum.DirsDeep, sum.DirsShallow, sum.DirsVisited, sum.ListCalls,
 			sum.Deleted, sum.Moved, sum.Ignored, sum.StrmCreated, sum.StrmExisting,
 			sum.AssetsDownloaded, sum.AssetsSkipped, sum.AssetsFailed, perm,

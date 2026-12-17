@@ -181,7 +181,7 @@ func (g artGaps) noBackdrop(e *ledgerTitleEntry) bool {
 func inspectLocalTitleDetailIn(root string, e *ledgerTitleEntry, rows []model.SyncedFile, idx localDirIndex, gaps artGaps) localTitleDetail {
 	it := inspectLocalTitleIn(root, e, idx) // 标题目录与下面共用一份目录索引，只读一遍
 	dirKey := e.dirKey()
-	titleAbs := filepath.Join(root, filepath.FromSlash(dirKey))
+	titleAbs := resolveLocalMediaPath(root,dirKey)
 	d := localTitleDetail{localTitle: it.localTitle, Dir: titleAbs, Files: []localFile{}, Entries: []localEntry{}, posterV: it.posterV}
 	tv := e.MediaType == "tv"
 	solo := e.solo()
@@ -793,7 +793,7 @@ type embyTitleProbe struct {
 }
 
 func embyTitleProbeOf(cfg embyRefreshCfg, root string, e *ledgerTitleEntry) (embyTitleProbe, error) {
-	titleLocal := filepath.Join(root, filepath.FromSlash(e.dirKey()))
+	titleLocal := resolveLocalMediaPath(root,e.dirKey())
 	entries := inspectLocalTitleDetail(root, e, scrapeDirVideoRows(e.Key)).Entries
 	paths, raw, err := embyTitleLookup(cfg, titleLocal, entries, e.solo())
 	out := embyTitleProbe{paths: paths, items: []embyDetailItem{}, counts: map[string]int{}}

@@ -140,6 +140,7 @@ func (h *Handler) resolveConfiguredLibRoots(cookie string) ([]libRoot, error) {
 	localOf := map[string]string{}
 	var extras []acctLibEntry
 	for _, l := range libs {
+        if vicetkIsLocalLib(l){continue}
 		if l.Account != acctMain {
 			extras = append(extras, acctLibEntry{Account: l.Account, Cid: l.Cid, Path: l.Path, Local: l.Local})
 			continue

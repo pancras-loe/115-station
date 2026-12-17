@@ -26,6 +26,10 @@ func writeRelFile(t *testing.T, root, rel string) {
 //
 // 不处理的话，海报墙会一直显示这部已经不在库里的剧，失效 STRM 检测也找不到它 ——
 // 台账还在、本地文件也还在，看起来一切正常。
+func TestIncrUnknownMoveRemainsPending(t *testing.T){
+ h,d,p:=newIncrTestEnv(t,"unknown-move.db");d.abs["o1"]="/其他/冗余";d.pages=[][]lifeEvent{{{ID:"unresolved-1",Type:evMove,FileID:"unknown-dir",Cid:"o1",FileName:"国际机场(系列)",FileCat:"0",Time:"100"}}}
+ sum,e:=h.executeIncrementalSyncWith(d,p);if e!=nil{t.Fatal(e)};var event model.SyncEvent;h.DB.Where("event_id = ?","unresolved-1").First(&event);if event.Status!="pending"||sum.PendingLeft!=1{t.Fatalf("未定位的移动事件不能消费: %+v %+v",event,sum)}
+}
 func TestIncrMoveDirOutOfLibraryDeletesLocal(t *testing.T) {
 	h, d, p := newIncrTestEnv(t, "incr_moveout.db")
 	const oldRel = "媒体库/剧集/X"

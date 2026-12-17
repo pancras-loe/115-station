@@ -5,6 +5,12 @@ import (
 	"testing"
 )
 
+func TestDeletedRecordedTitleBoundary(t *testing.T){
+ newTestDB(t,"deleted-boundary.db");lib:=model.Library{Name:"ESrtm",Cid:"root",Path:"/ESrtm",Local:"ESrtm"};model.DB.Create(&lib)
+ model.DB.Create(&model.OrganizeRecord{LibID:lib.ID,TargetDir:"电影/动作/波斯王子 (2010)",Status:"success"})
+ if !recordedDeletedTitle("ESrtm/电影/动作/波斯王子 (2010)"){t.Fatal("已清台账的精确整理片目仍应允许删除通知")}
+ for _,p:=range []string{"ESrtm","ESrtm/电影/动作","别的库/电影/动作/波斯王子 (2010)"}{if recordedDeletedTitle(p){t.Fatal("不应放行宽目录或别的库",p)}}
+}
 func TestCustomTaggedTitleAlsoQueuesScrape(t *testing.T) {
 	layout := libCategoryLayout{libs: []layoutLib{{local: "ESrtm", cats: map[string]string{"电影/动作": "movie"}}}}
 	p := "ESrtm/任意新分类/夏日的么么茶(2000){tmdb=20585}"

@@ -176,6 +176,11 @@ func (h *Handler) UpdateScheme(c *gin.Context) {
 	tx := h.DB.Begin()
 	msg := "已保存"
 	if req.Name != nil {
+		if _, exists, _ := readSortingPolicy(h.DB, s.ID); exists {
+			tx.Rollback()
+			c.JSON(400, gin.H{"error": "策略方案创建后不可修改名称，请移除后重建"})
+			return
+		}
 		name, err := checkSchemeName(*req.Name, s.ID)
 		if err != nil {
 			tx.Rollback()

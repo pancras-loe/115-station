@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+ "slices"
 	"net/url"
 	"os"
 	"path"
@@ -155,7 +156,16 @@ func TaskStatus() (bool, string, time.Time, string) {
 }
 
 // fullParams 全量同步参数（HTTP 入口与 cron 调度器共用）
+type localFullRef struct{ID uint `json:"id"`;Name string `json:"name"`;Local string `json:"local"`;Paths string `json:"paths"`;Roots []string `json:"roots,omitempty"`}
+func localFullRefOf(l model.Library)localFullRef{return localFullRef{ID:l.ID,Name:l.Name,Local:l.Local,Paths:l.LocalPaths,Roots:localDirectoryRoots(l)}}
+func sameStrings(a,b []string)bool{if len(a)!=len(b){return false};for i:=range a{if filepath.Clean(a[i])!=filepath.Clean(b[i]){return false}};return true}
+type fullScanSnapshot struct{videos,assets []remoteFile;mode string;complete bool}
 type fullParams struct {
+ LocalLibraries []localFullRef
+ ScanOnly bool
+ Snapshots map[string]fullScanSnapshot
+ Repair bool
+ Rebuild bool
 	Cid       string
 	LocalPath string
 	VideoExt  []string
@@ -196,6 +206,8 @@ func (e fullConfigErr) Error() string { return e.err.Error() }
 // POST /sync/full 支持用 library_ids 选择已配置的库；省略时按旧参数运行。
 func (h *Handler) RunFullSync(c *gin.Context) {
 	var req struct {
+ Repair bool `json:"repair"`
+ Rebuild bool `json:"rebuild"`
 		Cid        string          `json:"cid"`
 		LocalPath  string          `json:"local_path"`
 		VideoExt   []string        `json:"video_ext"`
@@ -212,6 +224,7 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 	}
 	dedupeKey := "full"
 	var libraries []fullLibraryRef
+    var localLibraries []localFullRef
 	if req.LibraryIDs != nil {
 		var ids []uint
 		if err := json.Unmarshal(req.LibraryIDs, &ids); err != nil {
@@ -219,7 +232,9 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 			return
 		}
 		var err error
-		libraries, dedupeKey, err = selectFullLibraries(loadLibraries(), ids)
+        var allSelected []uint;var localMap=map[uint]bool{};for _,l:=range loadLibraries(){if vicetkIsLocalLib(l){localMap[l.ID]=true}};for _,id:=range ids{if localMap[id]{localMap[id]=true}else{allSelected=append(allSelected,id)}}
+        if len(allSelected)>0{libraries,dedupeKey,err=selectFullLibraries(loadLibraries(),allSelected)}else{libraries=[]fullLibraryRef{};dedupeKey="local"}
+        selectedIDs:=append([]uint(nil),allSelected...);for _,id:=range ids{if localMap[id]{selectedIDs=append(selectedIDs,id)}};for _,lib:=range loadLibraries(){if localMap[lib.ID]&&slices.Contains(selectedIDs,lib.ID){localLibraries=append(localLibraries,localFullRefOf(lib))}};if req.Repair||req.Rebuild{for _,id:=range ids{if !slices.Contains(selectedIDs,id){c.JSON(http.StatusBadRequest,gin.H{"error":"所选媒体库不存在"});return}}}
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -239,9 +254,10 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 	// 进任务队列：此前在请求里等 20 秒拿锁再同步跑完，全量动辄几十分钟，页面只能一直转
 	job, err := enqueueJob(h.DB, jobSpec{Kind: "full", Title: title, DedupeKey: dedupeKey,
 		Source: "web", Priority: jobPriorityManual, Params: jobParams{Sync: &syncJobParams{
-			Cid: req.Cid, LocalPath: req.LocalPath,
+			Repair:req.Repair||req.Rebuild,Rebuild:req.Rebuild,
+ Cid: req.Cid, LocalPath: req.LocalPath,
 			VideoExt: req.VideoExt, ImageExt: req.ImageExt, DataExt: req.DataExt, Mode: req.Mode,
-			Libraries: libraries, SkipEmby: req.SkipEmby,
+			Libraries: libraries, LocalLibraries:localLibraries, SkipEmby: req.SkipEmby,
 		}}})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -255,6 +271,7 @@ func (h *Handler) RunFullSync(c *gin.Context) {
 // 不在过滤集合内的文件一律不同步。
 // 调用方负责持有 taskMu 与 beginTask/endTask（HTTP 入口与 cron 调度器都要用）
 func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
+    if len(p.LocalLibraries)==0{for _,l:=range loadLibraries(){if vicetkIsLocalLib(l){p.LocalLibraries=append(p.LocalLibraries,localFullRefOf(l))}}}
 	// 本地根固定（mediaroot.go）：排队时带着的旧路径一律不认（单元测试显式给的临时目录除外）
 	if !mediaRootLegacyForTests || p.LocalPath == "" {
 		p.LocalPath = mediaRoot()
@@ -326,8 +343,9 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 			mainLibs++
 		}
 	}
-	if len(targets) == 0 {
-		return nil, fullConfigErr{fmt.Errorf("未配置 115 媒体库目录")}
+    if p.LocalLibraries==nil{for _,l:=range libs{if vicetkIsLocalLib(l){p.LocalLibraries=append(p.LocalLibraries,localFullRefOf(l))}}}
+	if len(targets) == 0 && len(p.LocalLibraries)==0 {
+		return nil, fullConfigErr{fmt.Errorf("未配置媒体库目录")}
 	}
 	var ops *pan115Ops
 	if !scoped && !p.AcctOnly {
@@ -373,6 +391,14 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 		h.saveLibSyncStats(stats)
 		h.saveFullLastScan(p, stats)
 	}()
+    if p.Repair||p.Rebuild{
+        p.Snapshots=map[string]fullScanSnapshot{}
+        scanP:=p;scanP.ScanOnly=true;scanNames:=map[string]string{}
+        for i,ll:=range p.LocalLibraries{SetTaskProgress(fmt.Sprintf("本地库预扫描 %d/%d",i+1,len(p.LocalLibraries)));current,ok:=libraryByID(ll.ID);if !ok||!vicetkIsLocalLib(current)||current.Name!=ll.Name||current.Local!=ll.Local||current.LocalPaths!=ll.Paths||!sameStrings(localDirectoryRoots(current),ll.Roots){return nil,fmt.Errorf("本地库%s已变更，请重新提交",ll.Name)};for _,root:=range ll.Roots{if _,e:=scanLocalTree(root);e!=nil&&!os.IsNotExist(e){return nil,fmt.Errorf("本地库%s预扫描失败，未执行修复: %w",ll.Name,e)}}}
+        for i,t:=range targets{SetTaskProgress(fmt.Sprintf("网盘库预扫描 %d/%d",i+1,len(targets)));o,e:=h.opsFor(t.acct);if e!=nil{return nil,e};if _,e=h.fullSyncLib(o,o.cookie,scanP,t,len(targets)>1,filter,scanNames,domain,format,keepExt,skipExist);e!=nil{return nil,fmt.Errorf("全库预扫描失败，未执行修复: %w",e)}}
+        log.Printf("[全量修复] 所选 %d 个网盘库与本地目录预扫描全部完成，开始按快照修复",len(targets))
+    }
+    if !p.ScanOnly{for _,ll:=range p.LocalLibraries{current,ok:=libraryByID(ll.ID);if !ok||!vicetkIsLocalLib(current)||current.Name!=ll.Name||current.Local!=ll.Local||current.LocalPaths!=ll.Paths{return nil,fmt.Errorf("本地库 %s 已变更，请重新提交全量同步",ll.Name)};if !sameStrings(localDirectoryRoots(current),ll.Roots){return nil,fmt.Errorf("本地库 %s 根目录已变更，请重新提交全量同步",ll.Name)};lib:=current;SetTaskProgress("扫描本地媒体库 "+ll.Name);if _,_,e:=vicetkScanLocalLib(lib);e!=nil{return nil,fmt.Errorf("本地库 %s 台账重建失败: %w",ll.Name,e)}}}
 	for i, t := range targets {
 		if len(targets) > 1 {
 			SetTaskProgress(fmt.Sprintf("媒体库 %d/%d", i+1, len(targets)))
@@ -474,8 +500,14 @@ func (h *Handler) executeFullSync(p fullParams) (*fullSummary, error) {
 	if attachedCovered {
 		h.markAcctLibsSynced(time.Now()) // 附加账号的库刚同步过：定时补同步从现在算起
 	}
+    if !p.Repair && !p.SkipEmby && len(failed)==0 && complete && st.StrmFailed==0 && st.AssetsFailed==0 {
+        coverPaths:=refreshPaths
+        if !scoped { coverPaths=[]string{p.LocalPath} }
+        h.noteIncrCoverChanged(coverPaths)
+        log.Printf("[媒体库海报] 全量文件对账结束，已提交封面更新；后台生成并推送 Emby，结果另行记录")
+    }
 	SetTaskProgress("")
-	log.Printf("[同步] 全量同步完成（%s模式）：视频 %d 个（新增 STRM %d，已存在 %d，失败 %d），附属文件下载 %d 个，用时 %s",
+	log.Printf("[同步] 文件扫描与落盘阶段结束（%s模式）：视频 %d 个（写入 STRM %d（含重写），保持不变 %d，失败 %d），附属文件下载 %d 个，用时 %s；Emby 入库与媒体信息处理为后续后台阶段，请查看各阶段结果",
 		map[string]string{"fast": "快速", "normal": "标准"}[modeUsed],
 		videos, st.StrmCreated, st.StrmExisting, st.StrmFailed, st.AssetsDownloaded,
 		time.Since(fullStart).Truncate(time.Second))
@@ -525,8 +557,7 @@ type fullLibResult struct {
 // fullSyncLib 同步一个媒体库：取清单 → 落盘 → 失效 STRM 标记（只标这个库的台账）。
 // seenName 记已经同步过的库名：同名的两个库会落进同一棵本地目录树，后一个拒绝
 func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t fullTarget, multi bool, filter *syncFilter,
-	seenName map[string]string, domain, format string, keepExt, skipExist bool) (fullLibResult, error) {
-	var r fullLibResult
+	seenName map[string]string, domain, format string, keepExt, skipExist bool) (r fullLibResult, runErr error) {
 	cid := t.cid
 	// 媒体库的本地目录名（如"俱乐部"），作为 STRM 路径的第一层。定过本地名就不再问 115（liblocal.go）；
 	// 附加账号的库本地名必填，不问 115；媒体库表里的库都带本地目录（可以多级）
@@ -545,28 +576,33 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 		seenName[libLocalKey(r.name)] = cid
 	}
 
-	if r.name != "" {
+	if r.name != "" && !p.ScanOnly {
 		if err := prepareSyncLibraryRoot(p.LocalPath, r.name); err != nil {
 			return r, err
 		}
 	}
-	log.Printf("[同步] ▶ 全量同步开始（媒体库 %s cid=%s → %s）", firstNonEmpty(r.name, "?"), cid, p.LocalPath)
+	log.Printf("[全量同步] 开始处理媒体库「%s」：读取网盘清单后，将本地STRM/附属文件与台账对齐。",firstNonEmpty(r.name,"未知库"))
 	// 整理工作区不参与同步（见 orgSkipCids）；打印各槽位配置情况，配错配漏一眼可见。
 	// 工作区都在主号上，附加账号的库不用排除
 	var skipCids map[string]bool
 	if t.acct == acctMain {
 		var slots []string
 		skipCids, slots = h.orgSkipCids(cid)
-		vlog("[同步] ○ 整理工作区排除: %s（✗ 的槽位对应目录会被当成媒体同步，请到对应配置卡重新选择目录）", strings.Join(slots, " "))
+        // 修复先预扫描再复用清单；复用阶段不重复打印同一份排除状态。
+        if _, reused := p.Snapshots[libSyncStatKey(t)]; p.ScanOnly || !reused {
+            vlog("%s", formatWorkspaceExclusions(r.name, slots))
+        }
 	}
 
 	// 取清单（模式见 collectSyncFiles）；库名作为 STRM 路径第一层
 	var videos, assets []remoteFile
-	modeUsed, complete, err := h.collectSyncFiles(ops, cookie, p.Mode, cid, r.name, &videos, &assets, filter, skipCids, SetTaskProgress)
+    var modeUsed string;var complete bool;var err error
+    if snapshot,ok:=p.Snapshots[libSyncStatKey(t)];ok&&!p.ScanOnly{videos=append([]remoteFile(nil),snapshot.videos...);assets=append([]remoteFile(nil),snapshot.assets...);modeUsed,complete=snapshot.mode,snapshot.complete}else{modeUsed,complete,err=h.collectSyncFiles(ops,cookie,p.Mode,cid,r.name,&videos,&assets,filter,skipCids,SetTaskProgress)}
 	if err != nil {
 		return r, fmt.Errorf("遍历 115 目录失败: %w", err)
 	}
 	r.modeUsed, r.complete, r.videos, r.assets = modeUsed, complete, len(videos), len(assets)
+    if p.ScanOnly{if !complete{return r,fmt.Errorf("全量预扫描不完整，所有库均不开始修复")};if _,e:=scanLocalTree(filepath.Join(p.LocalPath,filepath.FromSlash(r.name)));e!=nil&&!os.IsNotExist(e){return r,e};p.Snapshots[libSyncStatKey(t)]=fullScanSnapshot{videos:videos,assets:assets,mode:modeUsed,complete:complete};return r,nil}
 
 	// VICETK: 目录骨架镜像——网盘目录树（含空目录）在本地建齐（2026-12-05）。
 	// strm 只对视频生成，但空分类目录（还没放片的）也要出现在本地，
@@ -587,7 +623,11 @@ func (h *Handler) fullSyncLib(ops *pan115Ops, cookie string, p fullParams, t ful
 	}
 
 	SetTaskProgress(fmt.Sprintf("落盘：视频 %d + 附属 %d", len(videos), len(assets)))
+    backup:="";var expected map[string]bool
+    defer func(){if runErr!=nil&&backup!=""{if e:=h.rollbackFullRepair(p,r.name,backup);e!=nil{runErr=fmt.Errorf("%w；自动恢复失败: %v；恢复区 %s",runErr,e,backup)}else{log.Printf("[全量修复] 失败后已恢复原文件与台账，备份保留: %s",backup)}}}()
+    if p.Repair||p.Rebuild{var e error;backup,expected,e=h.prepareFullRepair(p,r.name,videos,assets,complete);if e!=nil{return r,e}}
 	r.st = applySyncResults(h.DB, ops, videos, assets, p.LocalPath, domain, format, keepExt, skipExist, "", buildTombstoneSet(h.DB))
+    if p.Repair||p.Rebuild{if r.st.StrmFailed>0||r.st.AssetsFailed>0{return r,fmt.Errorf("同步产物写入失败，未进行失效清理；恢复区 %s",backup)};if e:=validateExpectedMetadata(p.LocalPath,expected);e!=nil{return r,e};if e:=h.finishFullRepair(p,r.name,backup,expected);e!=nil{return r,e}}
 
 	// 失效 STRM 标记：台账里有、但本次扫描没见到的文件 = 网盘上已被删除。
 	// 三个前提缺一不可——用户开了开关、清单完整、拿得到库名（台账按库名前缀分区，
@@ -733,6 +773,23 @@ func relaxMediaPerms(root string) (dirs, files int) {
 // 同步遍历时跳过这些子树——同步媒体库根目录时，工作区里等待处理的
 // 内容不应生成 STRM。rootCid 自身不计入（同步目标就是工作区时照常执行）。
 // 第二个返回值为各槽位的配置情况（"待整理:✓/✗" 列表，供日志诊断配错配漏）
+func formatWorkspaceExclusions(library string, slots []string) string {
+    lines := []string{fmt.Sprintf("[同步] 整理工作区排除检查 · %s", firstNonEmpty(library,"当前媒体库"))}
+    for _, slot := range slots {
+        name, state, _ := strings.Cut(slot, ":")
+        switch state {
+        case "✓":
+            lines = append(lines, "  - "+name+"：已排除，不参与媒体同步")
+        case "✗":
+            lines = append(lines, "  - "+name+"：未配置，未设置排除目录")
+        default:
+            lines = append(lines, "  - "+name+"：与同步根目录相同，无法排除；请重新选择工作区目录")
+        }
+    }
+    lines = append(lines, "  说明：工作区目录若在媒体库内，请配置排除，避免将待整理或重复文件同步入库。")
+    return strings.Join(lines,"\n")
+}
+
 func (h *Handler) orgSkipCids(rootCid string) (map[string]bool, []string) {
 	skip := map[string]bool{}
 	var orgSkip struct {
@@ -796,6 +853,7 @@ const strmDetailLogMax = 300
 // 传空集 = 不挡。整理（orgstrm.go）必须传空集 —— 用户主动重做一部片，就是要它回来，
 // 那时还会顺手把该片的墓碑清掉。
 func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, localPath, domain, format string, keepExt, skipExist bool, dirLabel string, tombs tombstoneSet) (st applyStats) {
+    SetTaskProgress(fmt.Sprintf("本地生成中：正在创建/校验 %d 个 STRM（并发写入；不会逐个等待网盘）",len(videos)))
 	// 视频：先全部生成 STRM，成功的收集后批量 upsert（此前逐条独立写事务，
 	// 万级视频全量同步即万次写）
 	videoRows := make([]model.SyncedFile, 0, len(videos))
@@ -806,6 +864,8 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 	// 逐条明细的条数上限：一个库首次全量能有几千集，逐条打会把 docker logs
 	// 冲掉整轮账单。超出的只计数，末尾汇总一行说明被省略了多少
 	detailN := 0
+    var localJobs []func()error
+    var localResultMu sync.Mutex
 	for _, f := range videos {
 		name := strmNameFor(f)
 		if owner, ok := claimed[path.Join(f.Path, name)]; ok && owner != f.ledgerFid() {
@@ -816,11 +876,14 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 			tombSkipped++
 			continue
 		}
+        f,name:=f,name
+        localJobs=append(localJobs,func()error{
 		strmRel, wrote, err := writeStrmNamed(localPath, domain, format, keepExt, skipExist, f, name)
+        localResultMu.Lock();defer localResultMu.Unlock()
 		if err != nil {
 			log.Printf("[同步] 生成 STRM 失败: %s/%s: %v", f.Path, f.Name, err)
 			st.StrmFailed++
-			continue
+			return nil
 		}
 		if wrote {
 			st.StrmCreated++
@@ -839,9 +902,12 @@ func applySyncResults(db *gorm.DB, ops *pan115Ops, videos, assets []remoteFile, 
 			FileID: f.ledgerFid(), PickCode: f.playID(), Account: f.Acct,
 			RelPath: strmRel, Kind: "video", Size: f.Size, Sha1: f.Sha1,
 		})
+        return nil})
 	}
+    _=runLocalJobs(localJobs)
 	upsertSyncedFiles(db, videoRows)
 
+    SetTaskProgress(fmt.Sprintf("附属文件处理：共 %d 个；取网盘下载地址按限速执行，本地下载并发写入",len(assets)))
 	// 附属文件：生产者串行取直链（守 API 间隔），worker 池并发下载
 	type assetJob struct {
 		f    remoteFile
@@ -959,6 +1025,7 @@ func upsertSyncedFiles(db *gorm.DB, sfs []model.SyncedFile) {
 
 // writeAssetBytes 把附属文件内容写到本地（.part 临时文件原子改名）
 func writeAssetBytes(f remoteFile, localRoot string, data []byte) (string, error) {
+ unlockFile:=lockMediaFile(filepath.Join(localRoot,filepath.FromSlash(f.Path),f.Name));defer unlockFile()
 	dir := filepath.Join(localRoot, filepath.FromSlash(f.Path))
 	dst := filepath.Join(dir, f.Name)
 	if err := os.MkdirAll(dir, 0o777); err != nil {
@@ -1253,6 +1320,9 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 	strmRel = path.Join(f.Path, strmName)
 	strmPath := filepath.Join(dir, strmName)
 
+    _, existingErr := os.Lstat(strmPath)
+    if existingErr != nil && !os.IsNotExist(existingErr) { return "",false,existingErr }
+    newFile := os.IsNotExist(existingErr)
 	// 已存在：配置了跳过就跳过；没配跳过但内容一模一样，写了也是原样，同样算没动。
 	// 例外：直链还没带 .iso 的 ISO 照写 —— 存量补 .iso 靠全量同步走到这里（strmiso.go）
 	// VICETK：强制重写开着时无视以上两条，全部照写
@@ -1267,7 +1337,7 @@ func writeStrmNamed(localRoot, domain, format string, keepExt, skipExist bool, f
 	if err := os.WriteFile(strmPath, []byte(streamURL), 0o666); err != nil {
 		return "", false, err
 	}
-	markFreshStrm(strmPath) // 入库确认后只探新写出的（embyfresh.go）
+    if newFile { markFreshStrm(strmPath) } // 仅首次创建才登记为新增；已有STRM重写不触发整库新增探测。
 	return strmRel, true, nil
 }
 

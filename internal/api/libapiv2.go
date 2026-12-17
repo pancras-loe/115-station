@@ -27,24 +27,30 @@ import (
 
 // mediaLibView 一张库卡片
 type mediaLibView struct {
-	ID          uint   `json:"id"`
-	Name        string `json:"name"`
-	Account     uint   `json:"account"`
-	AccountName string `json:"account_name"`
-	Cid         string `json:"cid"`
-	Path        string `json:"path"`
-	Local       string `json:"local"`     // 媒体根下的相对路径
-	LocalAbs    string `json:"local_abs"` // 媒体根 + 本地目录
-	StagingCid  string `json:"staging_cid"`
-	StagingPath string `json:"staging_path"`
-	SchemeID    uint   `json:"scheme_id"`
-	SchemeName  string `json:"scheme_name"`
-	Depth       int    `json:"depth"`
-	Scrape      string `json:"scrape"`
-	Upload      bool   `json:"upload"` // 本地新产生的 NFO / 图片回传 115（libupload.go）
-	SyncMode    string `json:"sync_mode"`             // strm302 | dual（dual=网盘+挂载双源）
-	MountRoot   string `json:"mount_root"`            // dual 用：挂载根（绝对路径）
-	MountOK     bool   `json:"mount_ok"`              // dual 且挂载可读
+	ID               uint   `json:"id"`
+	Name             string `json:"name"`
+	Account          uint   `json:"account"`
+	AccountName      string `json:"account_name"`
+	Cid              string `json:"cid"`
+	Path             string `json:"path"`
+	Local            string `json:"local"`     // 媒体根下的相对路径
+	LocalAbs         string `json:"local_abs"` // 媒体根 + 本地目录
+	LocalPaths string `json:"local_paths"`
+ LocalPending string `json:"local_pending"`
+ LocalUnrecognized string `json:"local_unrecognized"`
+ MonitorExtensions string `json:"monitor_extensions"`
+ UnrecognizedCid  string `json:"unrecognized_cid"`
+	UnrecognizedPath string `json:"unrecognized_path"`
+	StagingCid       string `json:"staging_cid"`
+	StagingPath      string `json:"staging_path"`
+	SchemeID         uint   `json:"scheme_id"`
+	SchemeName       string `json:"scheme_name"`
+	Depth            int    `json:"depth"`
+	Scrape           string `json:"scrape"`
+	Upload           bool   `json:"upload"`     // 本地新产生的 NFO / 图片回传 115（libupload.go）
+	SyncMode         string `json:"sync_mode"`  // strm302 | dual（dual=网盘+挂载双源）
+	MountRoot        string `json:"mount_root"` // dual 用：挂载根（绝对路径）
+	MountOK          bool   `json:"mount_ok"`   // dual 且挂载可读
 	// LocalLocked 台账里已经有这个库的内容：本地目录不能再改（改了旧 STRM 没人管、Emby 条目全换）
 	LocalLocked bool         `json:"local_locked"`
 	LastSync    *libSyncStat `json:"last_sync,omitempty"`
@@ -77,10 +83,10 @@ type mediaLibsView struct {
 	Schemes   []schemeView   `json:"schemes"`
 	Accounts  []acctOption   `json:"accounts"`
 	// Notice 升级时的提示（转存文件夹要重设、原来的分库方式），点「知道了」清掉
-	Notice []string `json:"notice"`
-	EmbyConfigured bool   `json:"emby_configured"`
-	EmbyError      string `json:"emby_error,omitempty"`
-	RootProblem    string `json:"root_problem,omitempty"` // 媒体根没挂上（mediaroot.go）
+	Notice         []string `json:"notice"`
+	EmbyConfigured bool     `json:"emby_configured"`
+	EmbyError      string   `json:"emby_error,omitempty"`
+	RootProblem    string   `json:"root_problem,omitempty"` // 媒体根没挂上（mediaroot.go）
 }
 
 // accountOptions 主号 + 附加账号
@@ -139,6 +145,8 @@ func (h *Handler) mediaLibsNow() mediaLibsView {
 			local = vicetkLocalNameOfLib(l) // PathCache/网盘路径末段，零 115 请求
 		}
 		mv := mediaLibView{ID: l.ID, Name: l.Name, Account: l.Account, AccountName: acctName[l.Account], Cid: l.Cid, Path: l.Path,
+			LocalPaths:l.LocalPaths,LocalPending:l.LocalPending,LocalUnrecognized:l.LocalUnrecognized,MonitorExtensions:l.MonitorExtensions,
+ UnrecognizedCid: l.UnrecognizedCid, UnrecognizedPath: l.UnrecognizedPath,
 			Local: l.Local, LocalAbs: root + "/" + normLibLocal(local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,
 			SchemeID: l.SchemeID, SchemeName: schemeName(l.SchemeID), Depth: l.Depth, Scrape: l.Scrape, Upload: l.Upload,
 			SyncMode: libSyncMode(&l), MountRoot: l.MountRoot, MountOK: mountReadable(&l),
@@ -199,19 +207,25 @@ func (h *Handler) mediaLibsNow() mediaLibsView {
 
 // mediaLibReq 新建 / 修改一个库
 type mediaLibReq struct {
-	Name        string `json:"name"`
-	Account     uint   `json:"account"`
-	Cid         string `json:"cid"`
-	Path        string `json:"path"`
-	Local       string `json:"local"`
-	StagingCid  string `json:"staging_cid"`
-	StagingPath string `json:"staging_path"`
-	SchemeID    uint   `json:"scheme_id"`
-	Depth       int    `json:"depth"`
-	Scrape      string `json:"scrape"`
+	Name             string `json:"name"`
+	Account          uint   `json:"account"`
+	Cid              string `json:"cid"`
+	Path             string `json:"path"`
+	Local            string `json:"local"`
+	LocalPaths string `json:"local_paths"`
+ LocalPending string `json:"local_pending"`
+ LocalUnrecognized string `json:"local_unrecognized"`
+ MonitorExtensions string `json:"monitor_extensions"`
+ UnrecognizedCid  string `json:"unrecognized_cid"`
+	UnrecognizedPath string `json:"unrecognized_path"`
+	StagingCid       string `json:"staging_cid"`
+	StagingPath      string `json:"staging_path"`
+	SchemeID         uint   `json:"scheme_id"`
+	Depth            int    `json:"depth"`
+	Scrape           string `json:"scrape"`
 	// Upload 不带 = 不改（批量添加与老页面不发这个字段，别把开着的关掉）
-	Upload *bool `json:"upload"`
-	SyncMode *string `json:"sync_mode"` // strm302 | dual；不带 = 不改
+	Upload    *bool   `json:"upload"`
+	SyncMode  *string `json:"sync_mode"`  // strm302 | dual；不带 = 不改
 	MountRoot *string `json:"mount_root"` // dual 挂载根；不带 = 不改
 	// Kind VICETK 库类型：strm（默认，302 直链）/ local（本地影视库，视频在本地磁盘；vicetklocal.go）
 	Kind string `json:"kind"`
@@ -219,8 +233,13 @@ type mediaLibReq struct {
 
 // applyTo 把请求写进一个库（新建时 l 是零值）
 func (r mediaLibReq) applyTo(l *model.Library) {
+ previousLocal,previousCID,wasLocal:=l.Local,l.Cid,vicetkIsLocalLib(*l)
 	l.Name, l.Account, l.Cid, l.Path = strings.TrimSpace(r.Name), r.Account, strings.TrimSpace(r.Cid), strings.TrimSpace(r.Path)
 	l.Local = normLibLocal(stripMediaRoot(r.Local))
+	l.UnrecognizedCid, l.UnrecognizedPath = strings.TrimSpace(r.UnrecognizedCid), strings.TrimSpace(r.UnrecognizedPath)
+	if l.UnrecognizedCid == "" {
+		l.UnrecognizedPath = ""
+	}
 	l.StagingCid, l.StagingPath = strings.TrimSpace(r.StagingCid), strings.TrimSpace(r.StagingPath)
 	if l.StagingCid == "" {
 		l.StagingPath = ""
@@ -240,7 +259,10 @@ func (r mediaLibReq) applyTo(l *model.Library) {
 	}
 	// VICETK: 库类型。local 库没有网盘目录语义：cid 为空时用占位值（不与 115 cid
 	// 冲突），转存强制清空（不参与整理引擎的搬移，结构由用户自己维护）
-	if k := strings.TrimSpace(r.Kind); k == vicetkLibKindLocal {
+	if k := strings.TrimSpace(r.Kind); k == vicetkLibKindLocal || l.SyncMode=="local" {
+ l.SyncMode="local"
+ if wasLocal{l.Local,l.Cid=previousLocal,previousCID}
+ l.LocalPaths,l.LocalPending,l.LocalUnrecognized,l.MonitorExtensions=r.LocalPaths,r.LocalPending,r.LocalUnrecognized,r.MonitorExtensions
 		l.Kind = vicetkLibKindLocal
 		if l.Cid == "" {
 			l.Cid = vicetkLocalLibCid(l.Name)
@@ -263,6 +285,23 @@ func stripMediaRoot(p string) string {
 
 // checkMediaLibChange 一个库改成这样行不行（除了 validateLibraries 的整组校验之外的）
 func checkMediaLibChange(old *model.Library, next model.Library, accounts []acctOption) error {
+ if old!=nil && vicetkIsLocalLib(*old)!=vicetkIsLocalLib(next){return errors.New("本地目录与网盘模式创建后不可互相切换")}
+ if vicetkIsLocalLib(next){return validateLocalDirectoryLibrary(next)}
+	if old != nil && old.SchemeID != 0 {
+		if _, exists, _ := readSortingPolicy(model.DB, old.SchemeID); exists && (next.SchemeID != old.SchemeID || next.Cid != old.Cid || next.Account != old.Account || next.Path != old.Path) {
+			return errors.New("此媒体库已绑定整理策略，请先移除策略方案再更换目录、账号或绑定")
+		}
+	}
+	if next.UnrecognizedPath != "" {
+		u := strings.TrimSuffix(next.UnrecognizedPath, "/")
+		root := strings.TrimSuffix(next.Path, "/")
+		if root != "" && (u == root || strings.HasPrefix(u, root+"/") || strings.HasPrefix(root, u+"/")) {
+			return errors.New("未识别目录必须与媒体库目录分开，不能互相包含")
+		}
+	}
+	if next.UnrecognizedCid != "" && (next.UnrecognizedCid == next.Cid || next.UnrecognizedCid == next.StagingCid) {
+		return errors.New("未识别目录不能与媒体库根目录或待整理目录相同")
+	}
 	known := false
 	for _, a := range accounts {
 		if a.ID == next.Account {
@@ -328,7 +367,7 @@ func (h *Handler) writeLegacyLibConfigs(libs []model.Library) error {
 	first := true
 	m["cid"], m["cid_path"] = "", ""
 	for _, l := range libs {
-		if l.Account != acctMain {
+		if l.Account != acctMain || vicetkIsLocalLib(l) {
 			continue
 		}
 		if first {
@@ -367,7 +406,7 @@ func (h *Handler) writeLegacyLibConfigs(libs []model.Library) error {
 
 	acct := []acctLibEntry{}
 	for _, l := range libs {
-		if l.Account != acctMain {
+		if l.Account != acctMain || vicetkIsLocalLib(l) {
 			acct = append(acct, acctLibEntry{Account: l.Account, Cid: l.Cid, Path: l.Path, Local: l.Local})
 		}
 	}

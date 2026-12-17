@@ -15,6 +15,8 @@ import (
 func setDeepDelTestLibraries(t *testing.T, h *Handler, roots []string, status int) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if r.URL.Path=="/Library/Media/Updated"&&r.Method==http.MethodPost{w.WriteHeader(http.StatusNoContent);return}
+        if r.URL.Path=="/Library/VirtualFolders/Query"{w.WriteHeader(status);_ = json.NewEncoder(w).Encode(map[string]interface{}{"Items":[]map[string]interface{}{{"Locations":roots}}});return}
 		if r.URL.Path != "/Library/VirtualFolders" {
 			t.Errorf("意外请求: %s", r.URL.Path)
 		}

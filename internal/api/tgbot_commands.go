@@ -19,7 +19,7 @@ var tgMenu = []map[string]string{
 	{"command": "download", "description": "下载或转存：/download 链接"},
 	{"command": "organize", "description": "执行整理"},
 	{"command": "sync", "description": "执行增量同步"},
-	{"command": "dup", "description": "同集多份：选择保留哪份"},
+	{"command": "dup", "description": "同片多份：选择保留哪份"},
 	{"command": "wash", "description": "洗版待确认：要不要强制洗版"},
 	{"command": "update", "description": "检查更新，有新版本可一键更新"},
 	{"command": "cancel", "description": "关闭当前搜索"},
@@ -140,7 +140,7 @@ func (b *tgConversation) handle(u tgUpdate) {
 		return
 	}
 	if u.Callback != nil && strings.HasPrefix(u.Callback.Data, "d:") {
-		// 同集多份的按钮：d:<记录 id>:<组>:<操作>，认数据库里的记录，不靠会话（orgdupbot.go）
+		// 同片多份的按钮：d:<记录 id>:<组>:<操作>，认数据库里的记录，不靠会话（orgdupbot.go）
 		text, buttons := b.h.dupTGCallback(u.Callback.Data)
 		if err := b.api.edit(b.ctx, b.chat, m.ID, text, buttons); err != nil && b.ctx.Err() == nil {
 			b.reply(text)

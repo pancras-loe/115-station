@@ -33,6 +33,10 @@ func wsSlotsOf(lib, share, existing, redundant string) []wsSlot {
 	}
 }
 
+func TestCheckWorkspace_SiblingWorkDirs(t *testing.T){
+ f:=&fakeResolve{paths:map[string]string{"1":"/媒体库","2":"/待整理","3":"/整理工作区/已存在","4":"/整理工作区/冗余"}}
+ if e:=checkWorkspaceSlots(wsSlotsOf("1","2","3","4"),map[string]bool{"existing":true,"redundant":true},f.fn);e!=nil{t.Fatal("同父目录的两个子目录必须允许",e)}
+}
 func TestWsContains(t *testing.T) {
 	cases := []struct {
 		b, a string

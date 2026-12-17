@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"log"
+ "os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -55,9 +56,15 @@ func (h *Handler) locateDeletedTitleDir(name string, libs incrLibSet) (locatedTi
 		Find(&rows).Error; err != nil {
 		return locatedTitle{}, false
 	}
-	if len(rows) == 0 {
-		return locatedTitle{}, false
-	}
+    if len(rows)==0 {
+        // 网盘重命名可能改变空格和TMDB标签写法；ID只用于找候选，删除仍须网盘反向确认。
+        id,_:=extractTmdbID(name)
+        if id>0{h.DB.Select("rel_path").Find(&rows);hits:=map[string]locatedTitle{}
+            for _,row:=range rows{segs:=strings.Split(strings.Trim(filepath.ToSlash(row.RelPath),"/"),"/");for i,seg:=range segs{if i==len(segs)-1{break};sid,_:=extractTmdbID(seg);if sid!=id{continue};key:=strings.Join(segs[:i+1],"/");for _,l:=range libs{if l.name!=""&&strings.HasPrefix(key,l.name+"/")&&!loadLibCategoryLayout().isCollectionKey(key){hits[key]=locatedTitle{rel:key,lib:l,rest:strings.TrimPrefix(key,l.name+"/")}}};break}}
+            if len(hits)==1{for _,t:=range hits{return t,true}}
+        }
+        return locatedTitle{},false
+    }
 	layout := loadLibCategoryLayout()
 	hits := map[string]bool{}
 	var candidates []string
@@ -158,31 +165,66 @@ func (h *Handler) locateTitleDirByEvidence(rel, name string, libs incrLibSet) (l
 // 任何一步「不确定」都静默返回空，交回调用方按原样记忽略 ——
 // 多留一部已经不存在的剧，代价远小于删错一部还在的。
 func (h *Handler) followByTitleName(d incrDeps, ev model.SyncEvent, libs incrLibSet, localRoot string) string {
+ removed,_:=h.resolveMovedTitle(d,ev,libs,localRoot);return removed
+}
+
+// resolved=true 表示已确认处理完成，包含源仍在库内无需清理；false才应重试。
+func (h *Handler) resolveMovedTitle(d incrDeps, ev model.SyncEvent, libs incrLibSet, localRoot string) (string,bool) {
 	if ev.FileCat != "0" || strings.TrimSpace(ev.FileName) == "" {
-		return ""
+		return "",false
 	}
 	t, ok := h.locateDeletedTitleDir(ev.FileName, libs)
+    if !ok{
+        // 台账可能已经清掉，仅从此目录ID对应的成功整理记录恢复精确旧落点。
+        var rec model.OrganizeRecord
+        if ev.FileID!=""&&h.DB.Where("target_cid = ? AND status = ?",ev.FileID,"success").Order("id DESC").First(&rec).Error==nil{
+            for _,l:=range libs{var lib model.Library;if h.DB.First(&lib,rec.LibID).Error==nil&&lib.Cid==l.cid&&rec.TargetDir!=""{t=locatedTitle{rel:path.Join(l.name,rec.TargetDir),lib:l,rest:rec.TargetDir};ok=true;break}}
+        }
+    }
 	if !ok {
-		return ""
+        return "",h.confirmRetiredMove(d,ev,libs,localRoot)
 	}
 	gone, err := h.confirmPanTitleGone(d, t)
 	if err != nil {
 		log.Printf("[同步] ○ 按名定位到「%s」，但查不了它在 115 上还在不在（%v），本地不动", t.rel, err)
-		return ""
+		return "",false
 	}
 	if !gone {
 		// 网盘上这条路径还在 → 用户删的是别处一份同名目录（洗版 / 重新整理搬过去的旧目录），
 		// 库里那部片好好的。这正是 2026-10-17 误删三部片的原因，必须停在这一步
 		log.Printf("[同步] ○ 网盘删除了目录「%s」，台账里有一部同名的「%s」，但它在网盘上仍然存在，判断删的是别处同名目录，本地不动",
 			ev.FileName, t.rel)
-		return ""
+		return "",true
 	}
+    local:=filepath.Join(localRoot,filepath.FromSlash(t.rel))
+    if _,e:=os.Lstat(local);os.IsNotExist(e){
+        if e:=h.DB.Where("rel_path = ? OR rel_path LIKE ? ESCAPE '\\'",t.rel,likeEscape(t.rel)+"/%").Delete(&model.SyncedFile{}).Error;e!=nil{return "",false}
+        log.Printf("[同步] ✓ 网盘旧路径与本地目录均已不存在，清除残留台账并完成事件: %s",t.rel)
+        return local,true
+    }
 	removed, done := h.removeSyncedDir(localRoot, t.rel)
 	if !done || removed == "" {
-		return ""
+		return "",false
 	}
 	log.Printf("[同步] ✓ 按名定位并确认网盘已删除，清掉本地目录: %s", t.rel)
-	return removed
+	return removed,true
+}
+
+// 无台账的历史移动：仅确认已知历史落点全部消失后结束，不删除任何文件。
+func(h *Handler)confirmRetiredMove(d incrDeps,ev model.SyncEvent,libs incrLibSet,root string)bool{
+ id,_:=extractTmdbID(ev.FileName);if id<=0{return false}
+ var recs []model.OrganizeRecord;if h.DB.Where("tmdb_id = ? AND status IN ?",id,[]string{"success","exists"}).Find(&recs).Error!=nil||len(recs)==0{return false}
+ checked:=false;seen:=map[string]bool{}
+ for _,rec:=range recs{var lib model.Library;if h.DB.First(&lib,rec.LibID).Error!=nil||lib.Account!=ev.Account{return false}
+  for _,l:=range libs{if l.cid!=lib.Cid||rec.TargetDir==""{continue};rel:=path.Join(l.name,rec.TargetDir);if seen[rel]{continue};seen[rel]=true
+   if !strings.HasPrefix(rel,l.name+"/")||strings.Contains(rec.TargetDir,".."){return false}
+   var count int64;if h.DB.Model(&model.SyncedFile{}).Where("rel_path = ? OR rel_path LIKE ? ESCAPE '\\'",rel,likeEscape(rel)+"/%").Count(&count).Error!=nil||count>0{return false}
+   if _,e:=os.Lstat(filepath.Join(root,filepath.FromSlash(rel)));!os.IsNotExist(e){return false}
+   gone,e:=h.confirmPanTitleGone(d,locatedTitle{rel:rel,lib:l,rest:rec.TargetDir});if e!=nil||!gone{return false};checked=true
+  }
+ }
+ if checked{log.Printf("[同步] ✓ 历史移动已无待清理产物：%s，台账、本地目录及网盘历史落点均已确认不存在",ev.FileName)}
+ return checked
 }
 
 // confirmPanTitleGone 反向确认：这条路径在 115 上确实已经不在了。

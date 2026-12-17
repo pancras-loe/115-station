@@ -15,6 +15,7 @@ package api
 //   {disc_num}          盘号      Disc1 / D2
 
 import (
+	"115-station/internal/model"
 	"regexp"
 	"strings"
 	"sync"
@@ -446,7 +447,7 @@ func releaseGroups() []string {
 	if time.Since(customTeamsAt) < customTeamsTTL {
 		return customTeams // 等锁期间别人已经刷过了
 	}
-	customTeams = loadRecognizeConfig().ReleaseGroups
+	customTeams = append(loadRecognizeConfig().ReleaseGroups, learnedReleaseGroups(model.DB)...)
 	customTeamsAt = time.Now()
 	return customTeams
 }

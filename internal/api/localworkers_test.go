@@ -1,0 +1,3 @@
+package api
+import("testing";"os";"path/filepath";"sync/atomic";"fmt")
+func TestLocalWorkersAndScan(t *testing.T){root:=t.TempDir();var completed atomic.Int32;var jobs []func()error;for i:=0;i<100;i++{i:=i;jobs=append(jobs,func()error{p:=filepath.Join(root,fmt.Sprint(i),"video.strm");if e:=os.MkdirAll(filepath.Dir(p),0755);e!=nil{return e};if e:=os.WriteFile(p,[]byte("url"),0644);e!=nil{return e};completed.Add(1);return nil})};if e:=runLocalJobs(jobs);e!=nil{t.Fatal(e)};files,e:=scanLocalTree(root);if e!=nil||len(files)!=100||completed.Load()!=100{t.Fatal("并发扫描写入丢失",len(files),e)};if localWorkerCount()<16||localWorkerCount()>64{t.Fatal("并发数必须有界")}}

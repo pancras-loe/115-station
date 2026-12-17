@@ -27,6 +27,8 @@ import (
 // normalizeSyncMode 归一化同步模式；未知值回退 strm302
 func normalizeSyncMode(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "local":
+        return "local"
 	case "dual":
 		return "dual"
 	default:
@@ -39,6 +41,7 @@ func libSyncMode(l *model.Library) string {
 	if l == nil {
 		return "strm302"
 	}
+	if vicetkIsLocalLib(*l){return "local"}
 	if l.SyncMode == "" {
 		return "strm302"
 	}
@@ -64,23 +67,17 @@ func MountFilePath(l *model.Library, relPath string) string {
 	// strm 相对路径 → 挂载内同层级
 	rel := filepath.ToSlash(strings.TrimPrefix(filepath.ToSlash(relPath), "/"))
 	cand := filepath.Join(l.MountRoot, filepath.FromSlash(rel))
-	if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
-		return cand
-	}
-	// 同名换扩展名：把 .strm 换成常见视频容器逐个试
-	base := strings.TrimSuffix(cand, filepath.Ext(cand))
-	for _, ext := range []string{".mkv", ".mp4", ".ts", ".m2ts", ".avi", ".wmv", ".mov", ".flv", ".webm"} {
-		try := base + ext
-		if fi, err := os.Stat(try); err == nil && !fi.IsDir() {
-			return try
-		}
-	}
+    // 一次列目录代替逐个Stat不存在的扩展名，减少网络挂载往返。
 	// 兜底：目录都在但文件名不同（网盘改过名）——列目录按基名模糊匹配（大小写不敏感）
 	dir := filepath.Dir(cand)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ""
 	}
+    for _,ext:=range []string{".mkv",".mp4",".ts",".m2ts",".avi",".wmv",".mov",".flv",".webm"}{
+        want:=strings.TrimSuffix(filepath.Base(rel),filepath.Ext(rel))+ext
+        for _,e:=range entries{if !e.IsDir()&&e.Name()==want{if info,err:=e.Info();err==nil&&info.Mode().IsRegular(){return filepath.Join(dir,e.Name())}}}
+    }
 	relBase := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
 	lowerBase := strings.ToLower(relBase)
 	for _, e := range entries {
@@ -88,8 +85,8 @@ func MountFilePath(l *model.Library, relPath string) string {
 			continue
 		}
 		name := e.Name()
-		if strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name))) == lowerBase {
-			return filepath.Join(dir, name)
+		if strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name))) == lowerBase && !strings.EqualFold(filepath.Ext(name),".strm") && isVideoName(name) {
+            if info,err:=e.Info();err==nil&&info.Mode().IsRegular(){return filepath.Join(dir,name)}
 		}
 	}
 	return ""

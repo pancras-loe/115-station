@@ -47,6 +47,7 @@ type localTitle struct {
 	Category   string `json:"category"`
 	Videos     int    `json:"videos"`
 	Translated bool   `json:"translated"`
+    TranslationIssues []string `json:"translation_issues,omitempty"`
 	HasNFO     bool   `json:"has_nfo"`
 	HasPoster  bool   `json:"has_poster"`
 	// Status ok = 必需产物（各级 NFO、海报、背景图）都在；partial = 缺一部分；miss = 一样都没有
@@ -202,7 +203,7 @@ func inspectLocalTitleIn(root string, e *ledgerTitleEntry, idx localDirIndex) in
 	}
 	var names map[string]os.FileInfo
 	if root != "" {
-		names = idx.files(filepath.Join(root, filepath.FromSlash(e.dirKey())))
+		names = idx.files(resolveLocalMediaPath(root,e.dirKey()))
 	}
 	if names == nil {
 		t.Missing = true
@@ -437,7 +438,7 @@ func (h *Handler) ListLocalTitles(c *gin.Context) {
 	}
 	// 请求时读取标记，避免海报缓存使翻译完成状态长期不更新。
 	for i := offset; i < end; i++ {
-		list[i].Translated = localTitleTranslationVerified(root, list[i].Key)
+		list[i].Translated,list[i].TranslationIssues = localTitleTranslationState(root, list[i].Key)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"configured": true, "root": root,

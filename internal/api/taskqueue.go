@@ -108,6 +108,9 @@ type jobParams struct {
 
 // syncJobParams 全量 / 增量同步的请求参数（与 /sync/full、/sync/incremental 的请求体同构）
 type syncJobParams struct {
+ LocalLibraries []localFullRef `json:"local_libraries,omitempty"`
+ Repair bool `json:"repair,omitempty"`
+ Rebuild bool `json:"rebuild,omitempty"`
 	Libraries []fullLibraryRef `json:"libraries,omitempty"`
 	Cid       string           `json:"cid"`
 	LocalPath string           `json:"local_path"`
@@ -487,7 +490,7 @@ func (h *Handler) runJob(job *model.TaskJob, l *jobLane) {
 		return
 	}
 	job.Status, job.StartedAt = jobRunning, &started
-	log.Printf("[队列] ▶ 开始：%s", job.Title)
+	log.Printf("[队列] 开始执行 · 任务 #%d · %s", job.ID, job.Title)
 
 	// beginTask / endTask 是 taskMu 持有者的全局状态（机器人「状态」、后台历史），刮削队列不碰
 	if l == mainLane {
@@ -541,10 +544,14 @@ func (h *Handler) runJob(job *model.TaskJob, l *jobLane) {
 	case jobSuccess:
 		if job.Kind == "incr" {
 			log.Printf("[队列] ○ 本轮同步结束（%s）：%s；%s", elapsed, job.Title, out.Message)
+        } else if job.Kind == "full" {
+            log.Printf("[队列] 全量任务执行结束（%s）：%s；%s；Emby异步扫描及独立探测结果另行确认",elapsed,job.Title,out.Message)
 		} else if job.Kind == jobKindMetaFill {
 			log.Printf("[队列] ○ 检查与提交结束（%s）：%s；实际补全结果请查看后续刮削/挂载探测记录", elapsed, job.Title)
+        } else if job.Kind == jobKindPerson {
+            log.Printf("%s",personTaskLogTable(job,elapsed,out))
 		} else {
-			log.Printf("[队列] ✓ 完成（%s）：%s", elapsed, job.Title)
+			log.Printf("[队列] 当前任务执行结束 · #%d · %s · 耗时 %s；%s",job.ID,job.Title,elapsed,out.Message)
 		}
 	case jobPartial:
 		log.Printf("[队列] ⚠ 部分失败（%s）：%s - %s", elapsed, job.Title, msg)
@@ -559,7 +566,7 @@ func (h *Handler) runJob(job *model.TaskJob, l *jobLane) {
 func execJob(h *Handler, job *model.TaskJob) (out jobOutcome, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("[队列] ✗ 任务 panic 已恢复: %v", r)
+			log.Printf("[队列] 任务异常终止：%v；调度器已捕获异常，不代表本次任务恢复成功", r)
 			err = fmt.Errorf("任务异常中止: %v", r)
 		}
 	}()

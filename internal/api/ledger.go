@@ -182,6 +182,7 @@ func loadLibCategoryLayout() libCategoryLayout {
 	if model.DB != nil {
 		model.DB.Where("media_type IN ?", []string{"movie", "tv"}).Find(&rules)
 	}
+	rules = append(rules, sortingLayoutRules(model.DB)...)
 	l := buildLibCategoryLayout(rules)
 	l.self = selfLibDepths(settingValueCompat("full"), loadLibOpts())
 	// 按库认（libstore.go）：每个库用自己那套方案的分类目录
@@ -220,6 +221,7 @@ func layoutLibsOf(libs []model.Library, byScheme map[uint][]model.CategoryRule) 
 			}
 			ll.colls[c] = true
 		}
+		if vicetkIsLocalLib(lib)&&lib.LocalPaths!=""{for _,root:=range localDirectoryRoots(lib){copy:=ll;copy.local=localRootKey(lib,root);copy.depth=0;out=append(out,copy)};continue}
 		out = append(out, ll)
 	}
 	return out
@@ -291,6 +293,14 @@ func (l libCategoryLayout) titleOf(relPath string) (key, titleDir, category, med
 		if len(segs) <= n {
 			return "", "", "", "", false
 		}
+		if len(lib.colls) == 0 {
+			if key, titleDir, category, mediaType, ok = autoTitleOf(segs, n, localMediaRoot(), lib.cats, lib.colls); ok {
+				if mediaType == "" {
+					mediaType, _ = catLookup(lib.cats, category)
+				}
+				return
+			}
+		}
 		if lib.cats == nil {
 			key, titleDir, category, mediaType, ok = selfTitleOfAt(segs, n, lib.depth)
 		} else {
@@ -329,6 +339,74 @@ func (l libCategoryLayout) titleOf(relPath string) (key, titleDir, category, med
 		}
 	}
 	return "", "", "", "", false
+}
+
+var autoSeasonDir = regexp.MustCompile(`(?i)^(?:season[ ._-]*\d+|s\d{1,3}|第[零一二三四五六七八九十百\d]+季|specials?|特典|特别篇)$`)
+var autoMediaSubdir = regexp.MustCompile(`(?i)^(?:bdmv|video_ts|stream|certificate|extras?|featurettes?|trailers?|subtitles?|subs?|字幕|花絮|预告|2160p|1080p|720p|4k)$`)
+
+// autoTitleOf 每条路径单独判断片目，不依赖整库统一深度。
+// 明确 NFO / TMDB 标识优先，其次季目录和影片年份，最后视频父目录；旧层级仅为附属文件兜底。
+func autoTitleOf(segs []string, off int, root string, cats map[string]string, colls map[string]bool) (key, title, category, mediaType string, ok bool) {
+	if off < 0 || len(segs) <= off+1 {
+		return
+	}
+	last := len(segs) - 1
+	result := func(i int, mt string) (string, string, string, string, bool) {
+		return strings.Join(segs[:i+1], "/"), segs[i], strings.Join(segs[off:i], "/"), mt, true
+	}
+	allowed := func(i int) bool {
+		rel := strings.Join(segs[off:i+1], "/")
+		_, cat := cats[rel]
+		return !cat && !colls[rel]
+	}
+	// NFO 明确界定整部剧/电影；由外向内找，避免季内 movie.nfo 把剧拆散。
+	if root != "" {
+		for i := off; i < last; i++ {
+			if !allowed(i) {
+				continue
+			}
+			dir := resolveLocalMediaPath(root,strings.Join(segs[:i+1], "/"))
+			for _, n := range []struct{ name, mt string }{{"tvshow.nfo", "tv"}, {"movie.nfo", "movie"}} {
+				if st, e := os.Stat(filepath.Join(dir, n.name)); e == nil && !st.IsDir() {
+					return result(i, n.mt)
+				}
+			}
+		}
+	}
+	for i := last - 1; i >= off; i-- {
+		if id, kind := extractTmdbID(segs[i]); id > 0 && allowed(i) && !autoSeasonDir.MatchString(segs[i]) {
+			return result(i, kind)
+		}
+	}
+	for i := off + 1; i < last; i++ {
+		if autoSeasonDir.MatchString(segs[i]) && allowed(i-1) {
+			return result(i-1, "tv")
+		}
+	}
+	if !isSoloTitleKey(segs[last]) && !isVideoName(segs[last]) {
+		return
+	}
+	// 有年份的片名目录是分类/版本子目录之上的可靠边界。
+	for i := last - 1; i >= off; i-- {
+		if !allowed(i) || autoSeasonDir.MatchString(segs[i]) || autoMediaSubdir.MatchString(segs[i]) {
+			continue
+		}
+		_, year, _ := parseTitleDir(segs[i])
+		if year != "" {
+			return result(i, "")
+		}
+	}
+	parent := last - 1
+	for parent >= off && autoMediaSubdir.MatchString(segs[parent]) {
+		parent--
+	}
+	if parent >= off && allowed(parent) {
+		return result(parent, "")
+	}
+	if soloAllowed("", segs[last]) {
+		return strings.Join(segs, "/"), soloTitleStem(segs[last]), strings.Join(segs[off:last], "/"), "movie", true
+	}
+	return
 }
 
 // descendCollections 按层级 / 分类认出的片目是用户标记的合集目录时，往下再认一层（可以套好几层）：
@@ -424,7 +502,7 @@ func selfTitleOfAt(segs []string, off, depth int) (key, titleDir, category, medi
 func scanLedgerTitles() map[string]*ledgerTitleEntry {
 	layout := loadLibCategoryLayout()
 	var sfs []model.SyncedFile
-	model.DB.Where("kind = ?", "video").Find(&sfs)
+	model.DB.Where("kind = ? AND (file_id NOT LIKE 'local:%' OR orphan_at IS NULL)", "video").Find(&sfs)
 	out := aggregateLedgerTitles(layout, sfs)
 	dropVanishedLedgerTitles(layout, out)
 	nfoFillMissingTmdbIDs(layout, out)
@@ -448,7 +526,7 @@ func nfoFillMissingTmdbIDs(layout libCategoryLayout, out map[string]*ledgerTitle
 		if e.TmdbID > 0 {
 			continue
 		}
-		dir := filepath.Join(root, filepath.FromSlash(e.dirKey()))
+		dir := resolveLocalMediaPath(root,e.dirKey())
 		ents, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -594,7 +672,7 @@ func dropVanishedLedgerTitles(layout libCategoryLayout, out map[string]*ledgerTi
 		if isSoloTitleKey(key) {
 			continue // 平铺片目的「目录」是分类目录，里面还有别的片，不能按目录在不在剔
 		}
-		dir := filepath.Join(root, filepath.FromSlash(e.dirKey()))
+		dir := resolveLocalMediaPath(root,e.dirKey())
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 			delete(out, key)
 		}

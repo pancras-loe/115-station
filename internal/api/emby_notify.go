@@ -209,6 +209,7 @@ func (h *Handler) EmbyWebhook(c *gin.Context) {
 				card.Note = panDeleteNoteText
 			}
 		}
+        if card!=nil{card.LocalDeletePath=h.mapFromEmbyPath(itemPath);card.LocalDeleteDir=embyIsDirItemType(itemType)||itemType=="Movie";if itemType=="Movie"&&strings.HasSuffix(strings.ToLower(card.LocalDeletePath),".strm"){card.LocalDeletePath=filepath.Dir(card.LocalDeletePath)}}
 		if card != nil && card.Root != "" {
 			card.Root = h.mapFromEmbyPath(card.Root)
 		}
@@ -377,6 +378,7 @@ func noteContainerSkip(itemType, name, embyPath string) {
 // queueEmbyAddedNotif Emby 入库事件 → 聚合队列（Emby 封面优先 + 播放链接）
 func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 	item, _ := payload["Item"].(map[string]interface{})
+    if item["Type"]=="Season"{return}
 	str := func(m map[string]interface{}, keys ...string) string {
 		for _, k := range keys {
 			if v, ok := m[k].(string); ok && v != "" {
@@ -469,6 +471,8 @@ func (h *Handler) queueEmbyAddedNotif(payload map[string]interface{}) {
 		noteContainerSkip(itemType, str(item, "Name"), str(item, "Path"))
 		return
 	}
+    // Season是Emby的容器创建回声；剧集与单集负责聚合入库信息，避免“第1季”另发卡片。
+    if itemType=="Season" {return}
 	title := str(item, "SeriesName")
 	// VICETK（2026-12-05）：Emby 的 webhook 插件常把 Episode 的 SeriesName 裁掉，
 	// 于是标题退成单集名（「楚岚意外觉醒体内婴儿」），每集一张卡。缺字段时从

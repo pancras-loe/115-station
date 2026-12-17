@@ -199,6 +199,7 @@ func (h *Handler) incrParamsFromConfig() incrParams {
 // 两者同一分钟同时命中时只跑全量：整库扫描本来就会覆盖增量那点事件，
 // 且全量跑完会把事件窗口标记为已覆盖，紧接着再跑一次增量纯属重复请求 115
 func StartSyncScheduler(h *Handler) {
+	startReleaseGroupLearning(h)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -209,7 +210,7 @@ func StartSyncScheduler(h *Handler) {
 				return
 			}
 			h.pruneSyncEvents()
-			h.dupAutoTick() // 同集多份等过了期限还没人选的（orgdupbot.go，默认不超时）
+			// 同片多份由整理按三个独立选项即时判定，不再运行等待超时任务。
 			now := time.Now()
 			h.backupTick(now)          // 定时备份（backup.go），后台跑，不占这一分钟
 			h.shareOutTick()           // 贴链接转存的分享，整理完发到 RE0 / 癫影（shareout.go），后台跑
@@ -281,7 +282,7 @@ func (h *Handler) runIncrPollTick() {
 	// （整理 60 秒才回来一次、转存守望者 5 分钟一次，抢不过 30 秒一轮的增量），
 	// 登记的让路就白做了
 	if !taskMu.TryLockPolite("增量轮询") {
-		vlog("[轮询] ○ 本轮增量跳过：%s", taskMu.Describe())
+		vlog("[增量轮询] 暂缓本轮检查：%s 正在占用同步资源；下轮自动再检查", taskMu.Describe())
 		return
 	}
 	defer func() {

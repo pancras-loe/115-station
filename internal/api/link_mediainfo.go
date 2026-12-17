@@ -42,6 +42,7 @@ package api
 //  5. 快：这是每条目每次刷新都会打的热路径，目标 <5ms，重 IO 一律挪后台或加缓存
 
 import (
+ "path"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -86,7 +87,10 @@ const mediaInfoMountTTL = 60 * time.Second
 var mediaInfoMountCache struct {
 	sync.Mutex
 	m map[string]mediaInfoMountEntry
+    pending map[string]*mediaInfoMountFlight
 }
+
+type mediaInfoMountFlight struct{done chan struct{};path string}
 
 type mediaInfoMountEntry struct {
 	path string // 空 = 挂载内没有这个文件
@@ -148,6 +152,8 @@ func resolveMediaInfoTargetDetail(embyPath string) mediaInfoTarget {
 		t.LibSyncMode = libSyncMode(lib)
 	}
 
+    // 本地库按实际文件分流。实体文件由Emby在自身路径直接探测；STRM交给原生PlaybackInfo解析地址。
+    if lib!=nil&&vicetkIsLocalLib(*lib){t.Reason="本地实体媒体：使用 Emby 原生文件探测";if strings.EqualFold(path.Ext(embyPath),".strm"){t.Reason="本地 STRM：由 Emby 解析播放地址后探测"};return t}
 	// ③ 只有 dual 库才有挂载副本。约束 1：单库永远不返回 probePath
 	if lib != nil && t.LibSyncMode == "dual" && strings.TrimSpace(lib.MountRoot) != "" {
 		if p := mountFileForLedgerRelCached(lib, rel); p != "" {
@@ -222,7 +228,7 @@ func mountFileForLedgerRelCached(lib *model.Library, rel string) string {
 	if lib == nil || rel == "" {
 		return ""
 	}
-	key := fmt.Sprintf("%d|%s", lib.ID, rel)
+	key := fmt.Sprintf("%d|%s|%s|%s|%s",lib.ID,lib.MountRoot,lib.Local,lib.Path,rel)
 	now := time.Now()
 
 	mediaInfoMountCache.Lock()
@@ -230,16 +236,20 @@ func mountFileForLedgerRelCached(lib *model.Library, rel string) string {
 		mediaInfoMountCache.Unlock()
 		return e.path
 	}
+    if f:=mediaInfoMountCache.pending[key];f!=nil{mediaInfoMountCache.Unlock();<-f.done;return f.path}
+    if mediaInfoMountCache.pending==nil{mediaInfoMountCache.pending=map[string]*mediaInfoMountFlight{}}
+    flight:=&mediaInfoMountFlight{done:make(chan struct{})};mediaInfoMountCache.pending[key]=flight
 	mediaInfoMountCache.Unlock()
-
-	// 缓存未命中（含负结果过期）：真去摸一次挂载
+    defer func(){mediaInfoMountCache.Lock();delete(mediaInfoMountCache.pending,key);close(flight.done);mediaInfoMountCache.Unlock()}()
+	// 同路径的冷缓存并发请求只执行一次挂载检查；不同文件仍可并行。
 	p := mountFileForLedgerRel(lib, rel)
+    flight.path=p
 
 	mediaInfoMountCache.Lock()
 	if mediaInfoMountCache.m == nil {
 		mediaInfoMountCache.m = map[string]mediaInfoMountEntry{}
 	}
-	mediaInfoMountCache.m[key] = mediaInfoMountEntry{path: p, at: now}
+	mediaInfoMountCache.m[key] = mediaInfoMountEntry{path: p, at: time.Now()}
 	// 条目可能很多（一次全库刷新上万条），顺手清掉过期的，避免无界增长
 	if len(mediaInfoMountCache.m) > 4096 {
 		for k, e := range mediaInfoMountCache.m {
@@ -529,8 +539,9 @@ func mediaInfoLogCall(t mediaInfoTarget, embyPath string, resp mediaInfoResp, d 
 	}
 	// 慢调用要能看见：目标 <5ms，超过 200ms 多半是挂载在拖，与「快」这条硬约束直接相关
 	if d > 200*time.Millisecond {
-		log.Printf("[媒体信息] ⚠ 慢调用 %dms %s：%s（%s）",
-			d.Milliseconds(), path2Base(embyPath), t.Mode, firstNonEmpty(t.Reason, "缓存/挂载 IO 慢"))
+        source:=map[string]string{mediaInfoModeProbe:"已找到挂载视频，将交给 Emby 提取媒体信息",mediaInfoModeCached:"已读取媒体信息缓存",mediaInfoModeNone:"交给 Emby 原生探测"}[t.Mode]
+        log.Printf("[媒体信息·来源解析] 响应较慢（%dms）\n  - 文件：%s\n  - 结果：%s\n  - 说明：耗时为本次来源解析请求总耗时，不代表媒体信息提取完成或失败；%s",
+            d.Milliseconds(),path2Base(embyPath),source,firstNonEmpty(t.Reason,"具体耗时来源待诊断"))
 	}
 }
 

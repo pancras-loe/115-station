@@ -1,6 +1,7 @@
 package api
 
 import (
+ "115-station/internal/model"
 	"log"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ func notifyEmbyIncremental(paths []string, kind embyRefreshKind, pan bool) {
 		if strings.HasSuffix(strings.ToLower(dir), ".strm") {
 			dir = filepath.ToSlash(filepath.Dir(dir))
 		}
-		if incrTitleBoundary(layout, dir) {
+		if incrTitleBoundary(layout, dir) || (kind == embyRefreshDeleted && recordedDeletedTitle(dir)) {
 			scoped = append(scoped, p)
 		} else {
 			log.Printf("[Emby] 增量边界拒绝通知宽目录: %s", p)
@@ -60,6 +61,18 @@ func notifyEmbyIncremental(paths []string, kind embyRefreshKind, pan bool) {
 	if kind == embyRefreshAdded {
 		go embyVerifyIngest(cfg, dedupeStrings(changed))
 	}
+}
+
+// 删除后台账已清空，使用明确整理记录证明这是片目，不扩大到分类根或整个媒体库。
+func recordedDeletedTitle(rel string)bool{
+ if model.DB==nil{return false}
+ rel=strings.Trim(strings.ReplaceAll(rel,"\\","/"),"/")
+ for _,lib:=range loadLibraries(){
+  prefix:=normLibLocal(lib.Local);if prefix==""{prefix=normLibLocal(vicetkLocalNameOfLib(lib))};if prefix==""||!strings.HasPrefix(rel,prefix+"/"){continue}
+  target:=strings.TrimPrefix(rel,prefix+"/");var count int64
+  if model.DB.Model(&model.OrganizeRecord{}).Where("lib_id = ? AND target_dir = ? AND status = ?",lib.ID,target,"success").Count(&count).Error==nil&&count>0{return true}
+ }
+ return false
 }
 
 // 目录必须落在可识别的单部电影/剧集内；分类目录和库根不属于增量遍历目标。

@@ -190,7 +190,7 @@ func (d *realIncrDeps) dirMoved(fileID, newAbs string) (string, bool) {
 	if d.acct != acctMain {
 		return "", false // 别的账号没有路径缓存：拿不到旧位置，调用方回退重遍历（不猜）
 	}
-	old, ok := lookupCachedAbs(fileID)
+	old, ok := lookupDirAbsAnyAge(fileID)
 	if !ok || old == newAbs {
 		return "", false
 	}

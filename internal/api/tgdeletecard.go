@@ -28,6 +28,9 @@ import (
 
 // deleteCard 一张删除卡片的素材
 type deleteCard struct {
+ LocalDeletePath string // 此次删除事件映射后的精确本地路径
+ LocalDeleteDir bool // 整部影片/目录删除必须确认整个目录已消失
+ DirectoryEvent bool
 	Title       string   // 片名（已剥掉 {tmdb=} 标签，可能自带年份）
 	Year        string   // 年份（四位数，空 = 不知道）
 	Kind        string   // 电影 / 剧集 / 单集 / 季 / 视频 / 合集（空 = 未知，按 TMDB 补）
@@ -57,7 +60,7 @@ func deleteCardOf(itemName, itemType, itemPath string, payload map[string]interf
 	if name == "" {
 		return nil
 	}
-	c := &deleteCard{At: time.Now()}
+	c := &deleteCard{At: time.Now(), DirectoryEvent: itemType=="Folder"}
 	// 标签写在目录名尾部（{tmdb=184125}），剥掉再当片名
 	if _, cleaned := takeTags(name); strings.TrimSpace(cleaned) != "" {
 		name = strings.TrimSpace(cleaned)

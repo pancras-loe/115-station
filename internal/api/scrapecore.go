@@ -567,10 +567,15 @@ func (r *titleRun) movieNFO(body []byte) {
 		r.fail("详情解析失败")
 		return
 	}
+	regionID, countries := regionNFO(r.s.tc, body, r.tmdbID, "movie")
+	if regionID != "" {
+		d.IMDbID = regionID
+	}
 	nfo := nfoMovie{
-		MPAA:     scrapeCertification(body, r.locale.Country, "movie"),
-		LockData: true,
-		Title:    d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
+		Countries: countries,
+		MPAA:      scrapeCertification(body, r.locale.Country, "movie"),
+		LockData:  true,
+		Title:     d.Title, OriginalTitle: d.OriginalTitle, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.ReleaseDate), Premiered: d.ReleaseDate,
 		Runtime: d.Runtime,
@@ -649,10 +654,15 @@ func (r *titleRun) tvNFO(body []byte) {
 		r.fail("详情解析失败")
 		return
 	}
+	regionID, countries := regionNFO(r.s.tc, body, r.tmdbID, "tv")
+	if regionID != "" {
+		d.IMDbID = regionID
+	}
 	nfo := nfoTVShow{
-		MPAA:     scrapeCertification(body, r.locale.Country, "tv"),
-		LockData: true,
-		Title:    d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
+		Countries: countries,
+		MPAA:      scrapeCertification(body, r.locale.Country, "tv"),
+		LockData:  true,
+		Title:     d.Name, OriginalTitle: d.OriginalName, Plot: d.Overview,
 		Ratings: []nfoRating{{Name: "tmdb", Max: 10, Default: true, Value: d.VoteAverage}},
 		Year:    dateYear(d.FirstAirDate), Premiered: d.FirstAirDate,
 		UniqueIDs: []nfoUniqueID{{Type: "tmdb", Default: true, Value: strconv.Itoa(r.tmdbID)}},

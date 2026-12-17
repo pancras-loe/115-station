@@ -62,7 +62,7 @@ func TestRecognizedHoldingDirUsesTitleTemplateWithoutSeason(t *testing.T) {
 	media := &TmdbMedia{Title: "某剧", Year: "2026", MediaType: "tv", TmdbID: 42}
 	parsed := &ParsedName{Season: 2, Episode: 3}
 	got := recognizedHoldingDir(media, parsed, "Show.S02E03.mkv")
-	if !strings.Contains(got, "某剧.2026") || !strings.Contains(got, "tmdbid=42") {
+	if !strings.Contains(got, "某剧(2026)") || !strings.Contains(got, "tmdbid=42") {
 		t.Fatalf("应复用已识别片目的标题目录，实际 %q", got)
 	}
 	if strings.Contains(strings.ToLower(got), "season") {

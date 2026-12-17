@@ -240,7 +240,7 @@ func (h *Handler) ListLocalDirs(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"data": listWindowsDrives(), "path": ""})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"data": listUnixRootDirs(), "path": ""})
+		c.JSON(http.StatusOK, gin.H{"data": localMountedDirs(), "path": ""})
 		return
 	}
 
@@ -278,6 +278,13 @@ func (h *Handler) ListLocalDirs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": dirs, "path": path, "truncated": truncated})
 }
 
+// localMountedDirs 从运行时挂载表获取Compose YAML实际生效的容器目标路径。
+// 不依赖容器持有宿主Compose文件，也不向前端暴露宿主源路径。
+func localMountedDirs() []gin.H {
+ b,e:=os.ReadFile("/proc/self/mountinfo");if e!=nil{return listUnixRootDirs()};out:=[]gin.H{};seen:=map[string]bool{}
+ for _,line:=range strings.Split(string(b),"\n"){fields:=strings.Fields(line);if len(fields)<6{continue};p:=strings.NewReplacer(`\040`," ",`\011`,"\t",`\134`,`\`).Replace(fields[4]);if p=="/"||p=="/proc"||strings.HasPrefix(p,"/proc/")||p=="/sys"||strings.HasPrefix(p,"/sys/")||p=="/dev"||strings.HasPrefix(p,"/dev/"){continue};if st,e:=os.Stat(p);e==nil&&st.IsDir()&&!seen[p]{seen[p]=true;out=append(out,gin.H{"path":p,"name":p})}}
+ sort.Slice(out,func(i,j int)bool{return fmt.Sprint(out[i]["path"])<fmt.Sprint(out[j]["path"])});if len(out)==0{return listUnixRootDirs()};return out
+}
 // listWindowsDrives 枚举 Windows 盘符
 func listWindowsDrives() []gin.H {
 	var drives []gin.H

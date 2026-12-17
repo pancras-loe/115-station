@@ -385,6 +385,7 @@ type nfoUniqueID struct {
 }
 
 type nfoMovie struct {
+	Countries     []string      `xml:"country,omitempty"`
 	XMLName       xml.Name      `xml:"movie"`
 	MPAA          string        `xml:"mpaa,omitempty"`
 	LockData      bool          `xml:"lockdata"`
@@ -406,6 +407,7 @@ type nfoMovie struct {
 }
 
 type nfoTVShow struct {
+	Countries     []string      `xml:"country,omitempty"`
 	XMLName       xml.Name      `xml:"tvshow"`
 	MPAA          string        `xml:"mpaa,omitempty"`
 	LockData      bool          `xml:"lockdata"`
@@ -863,7 +865,7 @@ func scrapeDirVideoRows(key string) []model.SyncedFile {
 	}
 	strmRows := func(pattern string) []model.SyncedFile {
 		var sfs []model.SyncedFile
-		model.DB.Where(`rel_path LIKE ? ESCAPE '\' AND rel_path LIKE ?`, pattern, "%.strm").
+		model.DB.Where(`rel_path LIKE ? ESCAPE '\' AND (rel_path LIKE ? OR (file_id LIKE 'local:%' AND orphan_at IS NULL))`, pattern, "%.strm").
 			Order("rel_path").Find(&sfs)
 		return sfs
 	}
@@ -882,6 +884,7 @@ func scrapeDirVideoRows(key string) []model.SyncedFile {
 
 // scrapeVideoRow 台账里一行 .strm 是不是要刮削的视频（海报墙按片目分组时同一口径）
 func scrapeVideoRow(sf model.SyncedFile) bool {
+ if strings.HasPrefix(sf.FileID,"local:"){return sf.Kind=="video"&&sf.OrphanAt==nil}
 	if sf.PickCode == "" {
 		return false
 	}

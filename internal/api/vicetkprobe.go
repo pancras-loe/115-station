@@ -74,7 +74,7 @@ func QueueDualProbe(embyPath, label string) {
 	}
 }
 
-// dualProbeWorker 一次一条、间隔 500ms（挂载是网络文件系统，别打满）
+// dualProbeWorker 按小批次并发探测挂载文件；批内不同路径并行，同路径由seen去重。
 func dualProbeWorker() {
 	for {
 		q := &dualProbeQueue
@@ -82,11 +82,12 @@ func dualProbeWorker() {
 		if len(q.items) == 0 {
 			q.started = false
 			q.mu.Unlock()
-			log.Printf("[挂载库探测] ○ 队列排空，worker 待机")
+			log.Printf("[挂载库探测] 待处理队列已清空，工作线程待机；单文件成功或失败请查看对应结果")
 			return
 		}
-		it := q.items[0]
-		q.items = q.items[1:]
+        n:=4;if len(q.items)<n{n=len(q.items)}
+        batch:=append([]dualProbeItem(nil),q.items[:n]...)
+		q.items = q.items[n:]
 		q.mu.Unlock()
 
 		select {
@@ -94,14 +95,14 @@ func dualProbeWorker() {
 			return
 		default:
 		}
-		dualProbeOne(it)
-		if err := persistDualProbe(it, true); err != nil {
-			log.Printf("[挂载库探测] 保存消费状态失败，将在重启后重试: %v", err)
-		}
-		q.mu.Lock()
-		delete(q.seen, it.EmbyPath)
-		q.mu.Unlock()
-		time.Sleep(500 * time.Millisecond)
+        var jobs []func()error
+        for _,it:=range batch{it:=it;jobs=append(jobs,func()error{
+            dualProbeOne(it)
+            if err:=persistDualProbe(it,true);err!=nil{log.Printf("[挂载库探测] 保存消费状态失败，将在重启后重试: %v",err)}
+            q.mu.Lock();delete(q.seen,it.EmbyPath);q.mu.Unlock();return nil
+        })}
+        log.Printf("[挂载库探测] 并发探测 %d 个媒体文件（上限4，无固定间隔）",len(batch))
+        _=runLocalJobs(jobs)
 	}
 }
 
@@ -111,7 +112,7 @@ func dualProbeWorker() {
 // 路径换算不再写在这里：① Emby 路径 → ② 台账 rel → ③ 挂载真实文件 三步
 // 与 /api/emby/mediaInfo 出口**共用** resolveMediaInfoTarget（link_mediainfo.go）。
 // 两处各写一遍必然漂移，而漂移的表现是「探的还是 strm」这种极难排查的故障
-func dualProbeOne(it dualProbeItem) {
+func dualProbeOne(it dualProbeItem) (success bool) {
 	label := firstNonEmpty(it.Label, path2Base(it.EmbyPath))
 
 	mode, mountFile, _, lib, err := resolveMediaInfoTarget(it.EmbyPath)
@@ -184,6 +185,8 @@ func dualProbeOne(it dualProbeItem) {
 	}
 	log.Printf("[挂载库探测] ✔ %s：挂载文件 %s → %d 条轨道写入 Emby（%.1fs）",
 		label, mountPathShort(mountFile), out.StreamCount, time.Since(t0).Seconds())
+    if out.StreamCount>0{kickLocalEmby(cfg,localMediaRoot(),true)}
+    return out.StreamCount>0
 }
 
 // ledgerDirOfRel Emby 路径 → 本地层级里这条 strm 所在的片目目录（本地绝对路径）。
@@ -228,10 +231,7 @@ func embyPathToLedgerRel(embyPath string) string {
 		return ""
 	}
 	local = strings.TrimRight(filepath2Slash(local), "/")
-	if !strings.HasPrefix(local, root+"/") {
-		return ""
-	}
-	return strings.TrimPrefix(local, root+"/")
+	return localRelOrEmpty(root,local)
 }
 
 // dualLibOfRel 相对路径归属的库是 dual 模式吗（Local 空走 vicetkLocalNameOfLib 兜底名匹配）。
@@ -352,7 +352,7 @@ func (h *Handler) ProbeChangedDirs(paths []string) (int, string) {
 		// 遇上 Emby 里条目确实 0 条媒体流时会误导（2026-12-05 现场）
 		return 0, fmt.Sprintf("已扫 %d 个变动目录，没有需要挂载直探的双库条目", dirs)
 	}
-	log.Printf("[挂载库探测] ○ 变动目录 %d 个，排入直探 %d 条（只探缺媒体信息的双库条目）", dirs, queued)
+	log.Printf("[挂载库探测] 已提交后台队列：检查目录 %d 个，待探测条目 %d 个；仅处理双库中缺少媒体信息的条目", dirs, queued)
 	return queued, fmt.Sprintf("变动目录 %d 个，排入挂载直探 %d 条", dirs, queued)
 }
 

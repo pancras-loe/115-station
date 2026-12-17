@@ -113,6 +113,7 @@ func execOrganizeJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 // （skip_emby 这类新字段最容易在中间这一层被吃掉）
 func fullParamsFromJob(p *syncJobParams) fullParams {
 	return fullParams{
+ Repair:p.Repair,Rebuild:p.Rebuild,LocalLibraries:p.LocalLibraries,
 		Cid: p.Cid, LocalPath: p.LocalPath,
 		VideoExt: p.VideoExt, ImageExt: p.ImageExt, DataExt: p.DataExt, Mode: p.Mode, AcctOnly: p.AcctOnly,
 		Libraries: p.Libraries, SkipEmby: p.SkipEmby,
@@ -121,7 +122,7 @@ func fullParamsFromJob(p *syncJobParams) fullParams {
 
 func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	p := decodeJobParams(job).Sync
-	if p == nil || (p.Cid == "" && !p.AcctOnly && p.Libraries == nil) {
+	if p == nil || (p.Cid == "" && !p.AcctOnly && p.Libraries == nil && p.LocalLibraries == nil) {
 		return jobOutcome{}, errors.New("任务参数错误：缺少 115 媒体库 cid")
 	}
 	if p.AcctOnly && len(loadAcctLibs()) == 0 {
@@ -132,7 +133,7 @@ func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if err != nil {
 		return jobOutcome{}, err
 	}
-	parts := []string{fmt.Sprintf("视频 %d 个（新增 STRM %d，已存在 %d），附属 %d 个（下载 %d，跳过 %d，失败 %d）",
+	parts := []string{fmt.Sprintf("文件同步阶段结束：视频 %d 个（写入 STRM %d，含重写；保持不变 %d），附属 %d 个（下载 %d，跳过 %d，失败 %d）",
 		sum.Total, sum.Created, sum.Existing, sum.AssetsTotal, sum.AssetsDownloaded, sum.AssetsSkipped, sum.AssetsFailed)}
 	// 快速模式失败会被降级，不能让用户以为自己跑的是快速模式
 	if p.Mode == "fast" && sum.ModeUsed == "normal" {
@@ -151,7 +152,11 @@ func execFullJob(h *Handler, job *model.TaskJob) (jobOutcome, error) {
 	if len(sum.Failed) > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个库没同步成功（%s）", len(sum.Failed), strings.Join(sum.Failed, "；")))
 	}
-	return jobOutcome{Message: strings.Join(parts, "；"), Partial: len(sum.Failed) > 0, Result: map[string]any{
+    enrichPartial:=false
+    if p.Repair && !p.SkipEmby && p.Libraries==nil && len(sum.Failed)==0 && sum.ScanComplete {
+        var notes []string;notes,enrichPartial=h.enrichAfterFull(job);parts=append(parts,notes...)
+    }
+	return jobOutcome{Message: strings.Join(parts, "；"), Canceled:jobStopRequested(), Partial: len(sum.Failed) > 0 || enrichPartial, Result: map[string]any{
 		"mode_used": sum.ModeUsed, "scan_complete": sum.ScanComplete, "orphans": sum.Orphans,
 		"libs": sum.Libs, "failed": sum.Failed,
 	}}, nil

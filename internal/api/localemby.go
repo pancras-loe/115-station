@@ -289,10 +289,9 @@ func localEmbyTitleKey(local, rootSlash string, ledger map[string]*ledgerTitleEn
 // localEmbyTitleKeyOf 同 localEmbyTitleKey；dir = 路径本身是目录（Series），连它自己也算
 func localEmbyTitleKeyOf(local, rootSlash string, ledger map[string]*ledgerTitleEntry, dir bool) string {
 	local = strings.TrimRight(filepath.ToSlash(local), "/")
-	if rootSlash == "" || !strings.HasPrefix(local, rootSlash+"/") {
-		return ""
-	}
-	rel := strings.TrimPrefix(local, rootSlash+"/")
+	if rootSlash == "" {return ""}
+ rel:=localRelOrEmpty(rootSlash,filepath.FromSlash(local))
+ if rel==""{return ""}
 	if isSoloTitleKey(rel) && ledger[rel] != nil {
 		return rel // 平铺片目：key 就是这个 STRM 自己
 	}
