@@ -6,8 +6,6 @@ import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HAlert from '@/components/hero/HAlert.vue'
 import HButton from '@/components/hero/HButton.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
-import HNumberInput from '@/components/hero/HNumberInput.vue'
-import HSelect from '@/components/hero/HSelect.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import SchedulePicker from '@/components/ui/SchedulePicker.vue'
@@ -24,6 +22,9 @@ import PipelineFlow from './PipelineFlow.vue'
 const { message, dialog } = useFeedback()
 const queue = useQueueStore()
 const router = useRouter()
+// Teleport目标位于父页面；挂载后才查询，确保首次进入时父DOM已插入文档。
+const actionMounted = ref(false)
+onMounted(() => { actionMounted.value = true })
 const tmdbReady = ref<boolean | null>(null)
 const tmdbError = ref('')
 const checkingTmdb = ref(false)
@@ -52,6 +53,8 @@ const { model, saving: orgSaving, save, load, dirty: settingDirty } = useSetting
 
 /** 转存/待整理文件夹改成每个媒体库各设一个（V2，「账号与媒体库 → 媒体库」），这一页不再有 */
 const saving = computed(() => orgSaving.value)
+
+watch(() => model.value.multi_resolution, (on) => { if (!on) { model.value.multi_audio = false; model.value.multi_version = false } }, { immediate: true })
 
 type DirKey = 'existing' | 'redundant'
 const DIRS: { key: DirKey; label: string; tip: string }[] = [
@@ -225,14 +228,16 @@ async function saveAll(): Promise<boolean> {
   return save()
 }
 
-/** 本页管的字段：resolveAll 回填的两个目录（含路径）+ 人工确认开关 + 同集多份超时 */
+/** 本页管的字段：两个目录（含路径）、确认开关与同片多份的三个独立开关 */
 function pickMine() {
   const d: Record<string, string | boolean | number> = {
     manual_confirm: model.value.manual_confirm,
     no_twin_hold: model.value.no_twin_hold,
     wash_ask: model.value.wash_ask,
-    dup_auto_hours: model.value.dup_auto_hours,
-    dup_auto_action: model.value.dup_auto_action,
+    multi_resolution: model.value.multi_resolution,
+    multi_audio: model.value.multi_audio,
+    multi_version: model.value.multi_version,
+    create_collection: model.value.create_collection,
   }
   for (const { key } of DIRS) {
     d[key] = model.value[key]
@@ -242,7 +247,6 @@ function pickMine() {
 }
 
 /** 按钮上的 popconfirm 文案；配置改过时这个气泡不弹，由未保存确认框接管 */
-/** 同集多份超时：老配置没有这个字段，HNumberInput 清空时给 null，都按 0（一直等）存 */
 /** 「同名待确认」开关：存的是反着的 no_twin_hold（老配置没有这个键 = 开着） */
 const twinHold = computed({
   get: () => !model.value.no_twin_hold,
@@ -251,16 +255,6 @@ const twinHold = computed({
   },
 })
 
-const dupHours = computed({
-  get: () => model.value.dup_auto_hours ?? 0,
-  set: (v: number | null) => {
-    model.value.dup_auto_hours = Math.max(0, Math.round(v ?? 0))
-  },
-})
-const DUP_ACTIONS = [
-  { label: '超时后都保留（#A #B）', value: 'keep_all' as const },
-  { label: '超时后留推荐的，没有推荐就都保留', value: 'recommend' as const },
-]
 
 const runHint = '确定开始整理？会扫描各媒体库的转存/待整理文件夹并搬移文件。'
 
@@ -307,6 +301,23 @@ const TRIGGERS: { name: string; text: string }[] = [
 
 <template>
   <div class="stack">
+    <Teleport v-if="actionMounted" to="#organize-run-action">
+    <div class="run-bar">
+      <HButton variant="primary" v-if="tmdbReady === false" size="sm" @click="configureTmdb">配置 TMDB 后开始整理</HButton>
+      <HButton variant="tertiary" v-else-if="tmdbReady === null || checkingTmdb" size="sm" :loading="checkingTmdb" @click="checkTmdb">检查 TMDB 配置</HButton>
+      <HPopconfirm v-else-if="!dirty" @confirm="void runOrganize()" danger :disabled="busy">
+        <HButton variant="danger-soft" size="sm" :disabled="busy" :loading="running">
+          <template #icon><Play :size="14" /></template>
+          开始整理
+        </HButton>
+        <template #content>{{ runHint }}</template>
+      </HPopconfirm>
+      <HButton variant="danger-soft" v-else size="sm" :disabled="busy" :loading="running" @click="void runOrganize()">
+        <template #icon><Play :size="14" /></template>
+        开始整理
+      </HButton>
+    </div>
+    </Teleport>
     <HAlert status="warning" v-if="tmdbReady === false" title="整理前需要配置 TMDB">
       尚未填写 TMDB API 密钥，手动及自动触发的整理均无法识别影视。填写并测试连接后再开始整理。
       <div class="alert-action"><HButton variant="tertiary" size="sm" @click="configureTmdb">去配置</HButton></div>
@@ -360,22 +371,21 @@ const TRIGGERS: { name: string; text: string }[] = [
         </FieldRow>
 
         <FieldRow
-          label="同集多份"
-          tip="同一次整理里几份不同的文件（比如同一集的粤语、英语两份）按命名规则会改成同一个名字时，不替你挑，停在「整理记录 → 待确认」等你选：留哪一份、都留（名字后加 #A #B）、都不要（移冗余）。通知里也能选：TG 点按钮，企业微信回复「多份 编号 选择」。这里设等多久没人选就自动处理，0 是一直等。"
+          label="同片多份"
+          tip="电影与剧集均适用。多分辨率是音轨与版本共存的前提，关闭后另外两项自动关闭；整理时优先保留最高分辨率。同分辨率可按配音或版本共存，同组按洗版策略择优，重命名撞名时自动加 #A、#B。配音以影片文件名标注为准，字幕标注不视为音轨。"
         >
-          <div class="dup-row">
-            <HNumberInput v-model="dupHours" :min="0" :max="720" class="dup-hours">
-              <template #suffix>小时</template>
-            </HNumberInput>
-            <HSelect
-              v-if="model.dup_auto_hours > 0"
-              v-model="model.dup_auto_action"
-              :options="DUP_ACTIONS"
-              class="dup-action"
-              aria-label="超时后怎么处理"
-            />
-            <span v-else class="switch-hint">一直等你选</span>
+          <div class="copies-options">
+            <div class="switch-row"><HSwitch v-model="model.multi_resolution" aria-label="多分辨率" /><span>多分辨率</span></div>
+            <p class="switch-hint" :class="{ 'copies-enabled': model.multi_resolution }">{{ model.multi_resolution ? '允许同一部影片同时存在多个分辨率' : '一部影片只保留最高分辨率媒体文件' }}</p>
+            <div class="switch-row"><HSwitch v-model="model.multi_audio" :disabled="!model.multi_resolution" aria-label="多种音轨" /><span>多种音轨</span></div>
+            <p v-if="model.multi_audio" class="switch-hint copies-enabled">允许同一部影片同时存在同分辨率多个不同配音的影片，配音信息从影片文件名中获取</p>
+            <div class="switch-row"><HSwitch v-model="model.multi_version" :disabled="!model.multi_resolution" aria-label="多种版本" /><span>多种版本</span></div>
+            <p v-if="model.multi_version" class="switch-hint copies-enabled">允许同一部影片同时存在同分辨率多个版本，如：IMAX / 杜比视界 / 加长版 / 导演剪辑版 / 3D</p>
           </div>
+        </FieldRow>
+
+        <FieldRow label="创建合集" tip="根据 TMDB 电影合集信息，在目标分类目录内创建并复用合集名称(系列)目录。仅处理后续入库影片，不自动搬移已有影片。">
+          <div class="switch-row"><HSwitch v-model="model.create_collection" aria-label="创建合集" /><span class="switch-hint" :class="{ 'copies-enabled': model.create_collection }">{{ model.create_collection ? '属于同一合集的电影自动归入合集名称(系列)目录' : '关闭时按原分类目录入库' }}</span></div>
         </FieldRow>
 
         <FieldRow
@@ -400,7 +410,7 @@ const TRIGGERS: { name: string; text: string }[] = [
       </SectionCard>
 
       <!-- ==== 右：在哪些目录之间搬 ==== -->
-      <SectionCard title="工作目录" hint="洗版判输的移到已存在，用不上的移到冗余；所有媒体库共用这一套">
+      <SectionCard title="工作目录" hint="允许设置为同一父目录下的两个子目录，如 /整理工作区/已存在、/整理工作区/冗余；选择后请保存配置">
         <FieldRow v-for="d in DIRS" :key="d.key" :label="d.label" :tip="d.tip">
           <Cid115Input
             :ref="(el) => (inputs[d.key] = el as never)"
@@ -427,20 +437,6 @@ const TRIGGERS: { name: string; text: string }[] = [
     <!-- 两张卡共用一次保存；「开始整理」挨着保存放，改过没保存时整条高亮 -->
     <div class="save-bar" :class="{ 'is-dirty': dirty }">
       <span class="save-note">{{ dirty ? '有未保存的改动' : '整理会扫描各媒体库的转存/待整理文件夹并搬移网盘文件' }}</span>
-      <HButton variant="primary" v-if="tmdbReady === false" size="sm" @click="configureTmdb">配置 TMDB 后开始整理</HButton>
-      <HButton variant="tertiary" v-else-if="tmdbReady === null || checkingTmdb" size="sm" :loading="checkingTmdb" @click="checkTmdb">检查 TMDB 配置</HButton>
-      <!-- 改过没保存时走 runOrganize 里的确认框，那里已经问过一次，别再叠一层 popconfirm -->
-      <HPopconfirm v-else-if="!dirty" @confirm="void runOrganize()" danger :disabled="busy">
-        <HButton variant="danger-soft" size="sm" :disabled="busy" :loading="running">
-          <template #icon><Play :size="14" /></template>
-          开始整理
-        </HButton>
-        <template #content>{{ runHint }}</template>
-      </HPopconfirm>
-      <HButton variant="danger-soft" v-else size="sm" :disabled="busy" :loading="running" @click="void runOrganize()">
-        <template #icon><Play :size="14" /></template>
-        开始整理
-      </HButton>
       <HButton variant="primary" size="sm" :loading="saving" @click="saveAll">保存配置</HButton>
     </div>
   </div>
@@ -460,7 +456,7 @@ const TRIGGERS: { name: string; text: string }[] = [
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -495,6 +491,8 @@ const TRIGGERS: { name: string; text: string }[] = [
   font-size: 12.5px;
   color: var(--muted);
 }
+
+.copies-enabled { color: var(--success, #16a34a); }
 
 /* ---- 触发方式（默认折起） ---- */
 .more {
@@ -570,6 +568,12 @@ const TRIGGERS: { name: string; text: string }[] = [
 }
 .dir-note a:hover {
   text-decoration: underline;
+}
+
+.run-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
 }
 
 /* ---- 保存条 ---- */

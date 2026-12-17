@@ -67,11 +67,11 @@ function embyStatusTitle(t: Graded): string {
 export function probeLabel(t: Pick<LocalTitle, 'emby' | 'media_type'>): string {
   const e = t.emby
   if (!e?.lack) return ''
-  return e.items <= 1 && t.media_type !== 'tv' ? '未探测' : `未探测 ${e.lack}`
+  return e.items <= 1 && t.media_type !== 'tv' ? '缺轨道' : `缺轨道 ${e.lack}`
 }
 
 export function probeTitle(t: Pick<LocalTitle, 'emby'>): string {
   const e = t.emby
   if (!e?.lack) return ''
-  return `Emby 里 ${e.items} 个条目中 ${e.lack} 个还没有媒体信息（音视频轨道）。点开详情的「媒体信息」可以提前探测`
+  return `Emby 里 ${e.items} 个条目中 ${e.lack} 个缺少音视频轨道；可能尚未探测，也可能探测失败或结果尚未回填。详情的「媒体信息」可查看原因和探测状态`
 }

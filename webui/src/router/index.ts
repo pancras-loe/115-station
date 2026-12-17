@@ -16,6 +16,7 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('@/layouts/AppLayout.vue'),
     children: [
+      {path:'manual-processing',name:'manual-processing',component:()=>import('@/pages/tasks/RecordsTab.vue'),meta:{title:'手动处理',desc:'未识别内容：输入 TMDB ID 或搜索片名选片后继续整理'}},
       {
         path: '',
         name: 'dashboard',

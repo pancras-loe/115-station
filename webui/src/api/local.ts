@@ -23,6 +23,7 @@ export interface LocalTitle {
   category: string
   videos: number
   translated?: boolean
+  translation_issues?: string[]
   has_nfo: boolean
   has_poster: boolean
   status: LocalTitleStatus

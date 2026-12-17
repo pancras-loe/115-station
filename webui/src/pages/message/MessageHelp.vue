@@ -143,7 +143,7 @@ const origin = location.origin
             <tr><td>频道（<code>-100</code> 开头）</td><td>✓</td><td>✗</td><td>要把机器人设为频道管理员</td></tr>
           </tbody>
         </table>
-        <p class="note">待确认通知（同集多份、洗版待确认）的按钮只在填的是个人私聊时才带，群里只能回网页处理。</p>
+        <p class="note">待确认通知（同片多份、洗版待确认）的按钮只在填的是个人私聊时才带，群里只能回网页处理。</p>
       </section>
 
       <section class="block">
@@ -158,7 +158,7 @@ const origin = location.origin
             <tr><td><code>/download 链接</code></td><td>批量提交 115 分享、磁力或 ed2k，也可直接发送链接和提取码</td></tr>
             <tr><td><code>/organize</code> / <code>/sync</code></td><td>手动触发整理 / 增量同步</td></tr>
             <tr><td><code>/status</code></td><td>运行状态</td></tr>
-            <tr><td><code>/dup</code> / <code>/wash</code></td><td>同集多份选哪份 / 洗版待确认（通知里的按钮也能选）</td></tr>
+            <tr><td><code>/dup</code> / <code>/wash</code></td><td>同片多份选哪份 / 洗版待确认（通知里的按钮也能选）</td></tr>
             <tr><td><code>/cancel</code></td><td>关闭当前搜索</td></tr>
             <tr><td><code>/id</code> / <code>/help</code></td><td>查看 Chat ID / 帮助</td></tr>
           </tbody>

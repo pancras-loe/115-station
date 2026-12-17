@@ -18,6 +18,19 @@ import {
 } from '@lucide/vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import HAlert from '@/components/hero/HAlert.vue'
+import HModal from '@/components/hero/HModal.vue'
+import { http } from '@/api/client'
+const categoryShow=ref(false)
+const categoryOptions=ref<{label:string;value:string}[]>([])
+const categoryValue=ref<string|null>(null)
+const categoryTarget=ref<OrganizeRecord|null>(null)
+const categoryBusy=ref(false)
+function canAssignCategory(r:OrganizeRecord){return r.tmdb_id>0&&r.stage==='classify'&&['unrecognized','failed'].includes(r.status)}
+async function openCategory(r:OrganizeRecord){try{const d=await http.get<{options:{label:string;value:string}[]}>(`/organize/records/${r.id}/category`);categoryOptions.value=d.options;categoryValue.value=null;categoryTarget.value=r;categoryShow.value=true;manualShow.value=false}catch(e){toastError(e,'加载分类失败')}}
+async function submitCategory(){if(!categoryTarget.value||!categoryValue.value)return;categoryBusy.value=true;try{await http.post(`/organize/records/${categoryTarget.value.id}/category`,{category:categoryValue.value});categoryShow.value=false;void reload()}catch(e){toastError(e,'指定分类失败')}finally{categoryBusy.value=false}}
+const manualShow=ref(false)
+const manualTarget=ref<OrganizeRecord|null>(null)
+function openManual(r:OrganizeRecord){manualTarget.value=r;manualShow.value=true}
 import HButton from '@/components/hero/HButton.vue'
 import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HChip from '@/components/hero/HChip.vue'
@@ -55,7 +68,7 @@ const total = ref(0)
 const page = ref(1)
 const size = ref(20)
 /** 从「开始整理」跳过来时带着 ?status=awaiting，直接落在待确认那一档 */
-const status = ref((route.query.status as string) || 'all')
+const status = ref((route.query.status as string) || (route.name==='manual-processing'?'manual':'all'))
 const mediaType = ref('all')
 const keyword = ref('')
 const loading = ref(false)
@@ -80,6 +93,7 @@ type TagType = 'success' | 'warning' | 'error' | 'info' | 'default'
 /** 筛选栏：顺序即显示顺序。「需要处理」「待确认」是用户最常点的两档，排在最前 */
 const FILTERS: { key: string; label: string; type: TagType }[] = [
   { key: 'all', label: '全部', type: 'default' },
+  { key: 'manual', label: '待手动处理', type: 'warning' },
   { key: 'awaiting', label: '待确认', type: 'warning' },
   { key: 'problem', label: '需要处理', type: 'error' },
   { key: 'staged', label: '已指定', type: 'info' },
@@ -264,12 +278,12 @@ const selected = ref(new Set<number>())
  * 前者按暂存的指定执行，后者按识别结果确认入库（后端 planSubmit 同一套口径）
  */
 function canSubmit(r: OrganizeRecord) {
-  if (needsDupPick(r)) return false // 同集多份要先选留哪份，批量提交帮不了它
+  if (needsDupPick(r)) return false // 同片多份要先选留哪份，批量提交帮不了它
   if (needsWashPick(r) && !(r.pending_tmdb_id ?? 0)) return false // 洗版待确认要先答强制洗版还是按已存在
   return (r.pending_tmdb_id ?? 0) > 0 || (r.status === 'awaiting' && r.tmdb_id > 0)
 }
 
-/** 同集多份待选、还没提交过选择（待确认的新条目，或重新整理撞名停下的已整理条目） */
+/** 同片多份待选、还没提交过选择（待确认的新条目，或重新整理撞名停下的已整理条目） */
 function needsDupPick(r: OrganizeRecord) {
   return !!r.hold_dup && !Object.keys(r.dup_picked ?? {}).length
 }
@@ -381,7 +395,7 @@ async function ignoreOne(r: OrganizeRecord) {
   }
 }
 
-// ---- 同集多份：选留哪份（DupChoiceDialog）。待确认的走确认入库，重新整理撞名停下的按暂存的条目再整理一次 ----
+// ---- 同片多份：选留哪份（DupChoiceDialog）。待确认的走确认入库，重新整理撞名停下的按暂存的条目再整理一次 ----
 function dupNote(r: OrganizeRecord) {
   const n = r.dup_list?.length ?? 0
   const head = r.dup_list?.[0]
@@ -392,7 +406,7 @@ function dupNote(r: OrganizeRecord) {
 }
 
 const dupShow = ref(false)
-/** 库内同集多份体检弹窗 */
+/** 库内同片多份体检弹窗 */
 const scanShow = ref(false)
 const dupTarget = ref<OrganizeRecord | null>(null)
 
@@ -520,7 +534,8 @@ function shareOutText(o: ShareOutView): string {
 
 <template>
   <div class="stack">
-    <SectionCard title="整理记录" hint="每次整理的留痕；待确认的条目在这里确认或改指定后入库">
+    <SectionCard v-if="route.name==='manual-processing'" title="手动处理" hint="人工确认、未识别及洗版待确认在此处理"><div style="overflow:auto"><table style="width:100%;text-align:left"><thead><tr><th>影片名称</th><th>TMDB ID</th><th>类别</th><th>处理说明</th><th>操作</th></tr></thead><tbody><tr v-for="r in rows" :key="r.id"><td>{{ r.title||r.source }}</td><td>{{ r.tmdb_id||'待指定' }}</td><td>{{ r.media_type==='movie'?'电影':r.media_type==='tv'?'剧集':'待识别' }}</td><td>{{ r.message }}</td><td><HButton @click="openManual(r)">手动处理</HButton></td></tr></tbody></table></div><HPagination v-model:page="page" :page-size="size" :total="total" @update:page="load"/></SectionCard>
+    <SectionCard v-else title="整理记录" hint="每次整理的留痕；待确认的条目在这里确认或改指定后入库">
       <HAlert
         v-if="(recordStats.awaiting || 0) > 0 && status !== 'awaiting'"
         status="warning"
@@ -579,7 +594,7 @@ function shareOutText(o: ShareOutView): string {
         <span class="grow" />
         <HButton variant="tertiary" title="找出库里已经并排的同一集几份（两份同名、被 115 改成 xxx(1) 的）" @click="scanShow = true">
           <template #icon><Copy /></template>
-          <span class="btn-label">库内同集多份</span>
+          <span class="btn-label">库内同片多份</span>
         </HButton>
         <HPopconfirm danger confirm-text="清空" :disabled="!total" @confirm="clearAll">
           <HButton variant="danger-soft" :disabled="!total">
@@ -676,7 +691,7 @@ function shareOutText(o: ShareOutView): string {
                   >tmdb={{ r.tmdb_id }}</a
                 >
                 <HChip v-if="r.stage === 'moved'" color="warning" :title="r.message">已移出媒体库</HChip>
-                <HChip v-if="r.hold_dup" color="warning">同集多份</HChip>
+                <HChip v-if="r.hold_dup" color="warning">同片多份</HChip>
                 <HChip v-if="r.hold_wash && r.status === 'awaiting'" color="warning">洗版待确认</HChip>
                 <HChip v-if="r.hold_twin && r.status === 'awaiting'" color="warning">同名待确认</HChip>
                 <HChip v-if="r.manual_tmdb" color="success">手动指定</HChip>
@@ -959,6 +974,8 @@ function shareOutText(o: ShareOutView): string {
       />
     </SectionCard>
 
+    <HModal v-model:show="manualShow" title="手动处理"><template v-if="manualTarget"><p>{{ manualTarget.title||manualTarget.source }}</p><p>{{ manualTarget.message }}</p><ul v-if="needsWashPick(manualTarget)"><li v-for="w in manualTarget.wash_list" :key="w.fid">新：{{ w.name }}<br/>库内：{{ w.old }}<br/>{{ w.why }}</li></ul><div class="actions"><template v-if="needsWashPick(manualTarget)"><HButton @click="doWash(manualTarget,'force');manualShow=false">确认洗版</HButton><HButton @click="doWash(manualTarget,'skip');manualShow=false">不洗版</HButton></template><HButton v-else-if="needsDupPick(manualTarget)" @click="openDup(manualTarget);manualShow=false">选择保留版本</HButton><HButton v-else-if="canAssignCategory(manualTarget)" @click="openCategory(manualTarget)">指定分类</HButton><HButton v-else-if="manualTarget.tmdb_id" @click="confirmOne(manualTarget);manualShow=false">确认此影片并整理</HButton><HButton @click="openPick(manualTarget);manualShow=false">搜索片名 / 指定 TMDB ID</HButton></div></template></HModal>
+    <HModal v-model:show="categoryShow" title="指定分类"><p>仅对当前未匹配分类条目生效，不改变自动整理策略。</p><HSelect v-model="categoryValue" :options="categoryOptions" placeholder="选择分类目录"/><p v-if="!categoryOptions.length">原媒体库暂无适用分类，请先配置整理策略。</p><template #footer><HButton @click="categoryShow=false">取消</HButton><HButton variant="primary" :loading="categoryBusy" :disabled="!categoryValue" @click="submitCategory">指定并整理</HButton></template></HModal>
     <RedoDialog v-model:show="pickShow" :record="pickTarget" :mode="pickMode" @confirm="doPick" @stage="doStage" />
     <DupChoiceDialog v-model:show="dupShow" :record="dupTarget" @submit="doDup" />
     <DupScanDialog v-model:show="scanShow" />

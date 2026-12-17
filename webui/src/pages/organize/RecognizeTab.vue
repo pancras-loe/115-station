@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import HTagsInput from '@/components/hero/HTagsInput.vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { toastError } from '@/composables/useFeedback'
 import HButton from '@/components/hero/HButton.vue'
 import HCheckbox from '@/components/hero/HCheckbox.vue'
 import HChip from '@/components/hero/HChip.vue'
@@ -9,7 +9,8 @@ import HModal from '@/components/hero/HModal.vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import HSelect from '@/components/hero/HSelect.vue'
 import { heroTone } from '@/components/hero/tone'
-import { Plus, Trash2 } from '@lucide/vue'
+import { Plus, Trash2, X } from '@lucide/vue'
+import { http } from '@/api/client'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import FormActions from '@/components/ui/FormActions.vue'
@@ -22,6 +23,8 @@ import {
   type RecognizeConfig,
   type ReplaceRule,
   normalizeRecognize,
+  normalizeReleaseGroup,
+  normalizeReleaseGroups,
   previewRules,
   re2Unsupported,
 } from './recognize'
@@ -85,6 +88,53 @@ const re2Bad = computed(() =>
 )
 
 const helpVisible = ref(false)
+const learnedGroups = ref<string[]>([])
+const editingGroup = ref('')
+const editingManual = ref(false)
+const groupText = ref('')
+const groupSaving = ref(false)
+const groupInput = ref<InstanceType<typeof HInput>>()
+function editGroup(group: string, manual = false) {
+  editingManual.value = manual
+  editingGroup.value = group
+  groupText.value = group
+  void nextTick(() => { groupInput.value?.el?.focus(); groupInput.value?.el?.select() })
+}
+async function submitGroup() {
+  const name = groupText.value.trim()
+  if (!name || groupSaving.value) return
+  if (!editingGroup.value) {
+    const normalized = normalizeReleaseGroup(name)
+    if (!model.value.release_groups.some(g => g.toLowerCase() === normalized.toLowerCase())) model.value.release_groups.push(normalized)
+    groupText.value = ''
+    return
+  }
+  groupSaving.value = true
+  try {
+    const old = editingGroup.value
+    if (!editingManual.value) learnedGroups.value = (await http.put<{ data: string[] }>(`/organize/release-groups/${encodeURIComponent(old)}`, { name: normalizeReleaseGroup(name) })).data
+    model.value.release_groups = normalizeReleaseGroups(model.value.release_groups.map(g => g.toLowerCase() === old.toLowerCase() ? name : g))
+    if (editingManual.value && !(await save())) return
+    editingGroup.value = ''
+    groupText.value = ''
+  } catch (e) { toastError(e, '修改发布组失败') }
+  finally { groupSaving.value = false }
+}
+const loadingGroups = ref(false)
+async function loadLearnedGroups() {
+  loadingGroups.value = true
+  try { learnedGroups.value = (await http.get<{ data: string[] }>('/organize/release-groups')).data ?? [] }
+  catch (e) { toastError(e, '读取发布组记忆失败') }
+  finally { loadingGroups.value = false }
+}
+async function removeLearnedGroup(group: string) {
+  try {
+    await http.del(`/organize/release-groups/${encodeURIComponent(group)}`)
+    learnedGroups.value = learnedGroups.value.filter(g => g.toLowerCase() !== group.toLowerCase())
+    model.value.release_groups = model.value.release_groups.filter(g => g.toLowerCase() !== group.toLowerCase())
+  } catch (e) { toastError(e, '移除发布组失败') }
+}
+onMounted(() => { void loadLearnedGroups() })
 </script>
 
 <template>
@@ -162,9 +212,24 @@ const helpVisible = ref(false)
     <FieldRow
       label="发布组"
       tip="默认只认「文件名末尾 -GROUP」；把组名填进来，名字里任何位置出现都算命中。用于 {resource_team} 变量和洗版规则。"
-      hint="回车添加一个，如 WiKi、FRDS"
+      hint="输入后回车添加；点击下方胶囊可修改，回车立即保存修改"
+      wide
     >
-      <HTagsInput v-model="model.release_groups" placeholder="WiKi 回车添加" />
+      <HInput ref="groupInput" v-model="groupText" :disabled="groupSaving" :placeholder="editingGroup ? `正在修改 ${editingGroup}` : 'WiKi，回车添加'" @keydown.enter.prevent="submitGroup" @keydown.esc="editingGroup = ''; groupText = ''" />
+      <div v-if="model.release_groups.length" class="learned-groups">
+        <span class="learned-title">手动配置</span>
+        <span v-for="(group, index) in model.release_groups" :key="group" class="group-pill"><button type="button" class="group-name" @click="editGroup(group, true)">{{ group }}</button><button type="button" :aria-label="`移除 ${group}`" @click="model.release_groups.splice(index, 1)"><X :size="12" /></button></span>
+      </div>
+      <p v-if="editingGroup" class="learned-title">正在修改 {{ editingGroup }}，回车保存；Esc 取消。</p>
+      <div class="learned-groups" aria-label="自动学习的发布组">
+        <span class="learned-title">自动记忆 {{ learnedGroups.length }} 个</span>
+        <HButton variant="ghost" size="sm" :loading="loadingGroups" @click="loadLearnedGroups">刷新</HButton>
+        <span v-if="!learnedGroups.length && !loadingGroups" class="learned-title">库内或新入库文件出现明确发布组后自动记忆</span>
+        <span v-for="group in learnedGroups" :key="group" class="group-pill">
+          <button type="button" class="group-name" :aria-label="`修改发布组 ${group}`" @click="editGroup(group)">{{ group }}</button>
+          <button type="button" :aria-label="`移除 ${group}`" title="移除发布组记忆" @click.stop="void removeLearnedGroup(group)"><X :size="12" /></button>
+        </span>
+      </div>
     </FieldRow>
 
     <FieldRow
@@ -223,6 +288,12 @@ const helpVisible = ref(false)
 </template>
 
 <style scoped>
+.group-pill button.group-name { color:var(--c-text-1); font:inherit; border-radius:5px; }
+.learned-groups { width:100%; box-sizing:border-box; display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
+.learned-title { font-size:12px; color:var(--c-text-3); margin-right:3px; }
+.group-pill { display:inline-flex; align-items:center; gap:5px; border-radius:999px; padding:4px 9px; background:var(--c-primary-soft); color:var(--c-text-1); font-size:12px; border:1px solid var(--c-border); }
+.group-pill button { display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:50%; background:transparent; color:var(--c-text-3); cursor:pointer; padding:2px; }
+.group-pill button:hover { color:var(--c-danger); background:var(--c-bg-raised); }
 .memory-card {
   margin-top: 16px;
 }

@@ -6,6 +6,14 @@
  * 常用的几条做成预设，新用户不必自己从零琢磨正则。
  */
 
+export function normalizeReleaseGroup(name: string): string {
+  const text = name.trim().toLowerCase()
+  return text ? text[0].toUpperCase() + text.slice(1) : ''
+}
+export function normalizeReleaseGroups(names: string[]): string[] {
+  return [...new Set(names.map(normalizeReleaseGroup).filter(Boolean))]
+}
+
 export interface ReplaceRule {
   from: string
   to: string
@@ -37,7 +45,7 @@ export function normalizeRecognize(c: RecognizeConfig): RecognizeConfig {
     replace_rules: rules
       .filter((r) => r && typeof r === 'object')
       .map((r) => ({ from: String(r.from ?? ''), to: String(r.to ?? ''), regex: !!r.regex })),
-    release_groups: Array.isArray(c.release_groups) ? c.release_groups.map(String) : [],
+    release_groups: normalizeReleaseGroups(Array.isArray(c.release_groups) ? c.release_groups.map(String) : []),
     min_size: Number(c.min_size) || 0,
   }
 }

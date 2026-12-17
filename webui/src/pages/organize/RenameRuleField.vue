@@ -19,6 +19,8 @@ import {
   RENAME_VARS_SPARSE,
   RENAME_VAR_GROUPS,
   findUnknownTokens,
+  displayRenameRule,
+  serializeRenameRule,
   renderRenameExample,
 } from '@/utils/rename'
 
@@ -34,6 +36,10 @@ const props = defineProps<{
 }>()
 
 const value = defineModel<string>({ required: true })
+const displayValue = computed({
+  get: () => displayRenameRule(value.value ?? ''),
+  set: (text: string) => { value.value = serializeRenameRule(text) },
+})
 
 const inputRef = ref<InstanceType<typeof HInput>>()
 /** 上次光标位置，-1 表示还没定位过 → 插到末尾 */
@@ -74,10 +80,11 @@ function compose(token: string): string {
 }
 
 function insert(token: string) {
-  const text = compose(token)
-  const cur = value.value ?? ''
+  const text = displayRenameRule(compose(token))
+  const cur = displayValue.value
   const at = caret.value < 0 ? cur.length : Math.min(caret.value, cur.length)
-  value.value = cur.slice(0, at) + text + cur.slice(at)
+  const end = inputRef.value?.el?.selectionEnd ?? at
+  displayValue.value = cur.slice(0, at) + text + cur.slice(Math.max(at, end))
   const next = at + text.length
   caret.value = next
   // 面板不关，方便连着插几个；焦点回输入框让用户能直接接着打字
@@ -97,7 +104,7 @@ const isDefault = computed(() => value.value.trim() === props.fallback)
 <template>
   <FieldRow :label="label" :tip="tip" wide>
     <div class="editor">
-      <HInput ref="inputRef" v-model="value" :status="unknown.length ? 'error' : undefined" :input-attrs="{ spellcheck: 'false' }" @focusin="rememberCaret" @click="rememberCaret" @keyup="rememberCaret" @input="rememberCaret" :rows="2" />
+      <HInput ref="inputRef" v-model="displayValue" :status="unknown.length ? 'error' : undefined" :input-attrs="{ spellcheck: 'false' }" @focusin="rememberCaret" @click="rememberCaret" @keyup="rememberCaret" @input="rememberCaret" :rows="2" />
 
       <div class="toolbar">
         <HPopover content-class="rename-var-pop">
@@ -198,7 +205,11 @@ const isDefault = computed(() => value.value.trim() === props.fallback)
   color: var(--c-text-4);
 }
 
-/* 底色、圆角、阴影由外层 HPopover 给；这里只管尺寸和内边距 */
+/* 变量面板降低透底程度，避免下方表单干扰示例列阅读；仅影响此面板。 */
+:global(.popover.h-popover.rename-var-pop) {
+  background: color-mix(in oklab, var(--c-bg-elevated) 97%, transparent);
+}
+
 .picker {
   display: flex;
   flex-direction: column;
@@ -263,8 +274,8 @@ const isDefault = computed(() => value.value.trim() === props.fallback)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  color: var(--c-text-4);
+  font-size: 12px;
+  color: var(--c-text-2);
 }
 .picker-empty {
   padding: 14px 8px;

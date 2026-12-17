@@ -11,7 +11,7 @@ import { useQueueStore } from '@/stores/queue'
 import { bytes } from '@/utils/format'
 
 /**
- * 库内同集多份体检（orgdupscan.go）：只读台账，找出库里已经并排躺着的同一集几份 ——
+ * 库内同片多份体检（orgdupscan.go）：只读台账，找出库里已经并排躺着的同一集几份 ——
  * 两份同名的、被 115 自动改成 xxx(1) 的。有整理记录的可以发起一次严格重新整理：
  * 任务会停下，记录上出现「选择保留」，和整理时撞名同一套。
  */
@@ -63,7 +63,7 @@ async function handle(it: DupScanItem) {
 </script>
 
 <template>
-  <HModal :show="show" title="库内同集多份" width="680px" @update:show="emit('update:show', $event)">
+  <HModal :show="show" title="库内同片多份" width="680px" @update:show="emit('update:show', $event)">
     <div class="body">
       <p class="intro">
         只看本地台账，不请求 115。列出库里同一个目录下疑似同一集的几份：两份同名的，或被 115 自动改成
@@ -73,7 +73,7 @@ async function handle(it: DupScanItem) {
       <div v-if="loading" class="list" aria-busy="true">
         <HSkeleton v-for="i in 3" :key="i" height="56px" radius="12px" />
       </div>
-      <p v-else-if="!items.length" class="empty">没有发现疑似同集多份。</p>
+      <p v-else-if="!items.length" class="empty">没有发现疑似同片多份。</p>
 
       <ul v-else class="list">
         <li v-for="it in items" :key="it.dir + it.files[0]?.file_id" class="item">

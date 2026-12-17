@@ -32,6 +32,8 @@ const { message } = useFeedback()
 
 const form = ref<MediaLibReq>(blank())
 const dir = ref<CidValue>({ cid: '', path: '' })
+const unrecognized = ref<CidValue>({cid:'',path:''})
+const unrecognizedInput=ref<InstanceType<typeof Cid115Input>|null>(null)
 const staging = ref<CidValue>({ cid: '', path: '' })
 const saving = ref(false)
 const dirInput = ref<InstanceType<typeof Cid115Input> | null>(null)
@@ -63,9 +65,19 @@ watch(show, (v) => {
       }
     : { ...blank(), scheme_id: props.view.schemes[0]?.id ?? 0 }
   dir.value = { cid: form.value.cid, path: form.value.path || form.value.cid }
+  unrecognized.value={cid:props.lib?.unrecognized_cid??'',path:props.lib?.unrecognized_path??''}
   staging.value = { cid: form.value.staging_cid, path: form.value.staging_path || form.value.staging_cid }
 })
 
+const rootPicker=ref(false)
+const rootTarget=ref<number|'pending'|'unknown'>(0)
+function pickRoot(v:{path:string}){if(rootTarget.value==='pending')localPending.value=v.path;else if(rootTarget.value==='unknown')localUnknown.value=v.path;else localRoots.value[rootTarget.value]=v.path}
+const localRoots=ref<string[]>([''])
+const localPending=ref('')
+const localUnknown=ref('')
+const localExtensions=ref('.mp4 .mkv .avi .mov .iso .ts .strm .m2ts .flv .wmv')
+const isLocal=computed(()=>form.value.sync_mode==='local')
+watch(()=>show.value,(v)=>{if(v){localRoots.value=props.lib?.local_paths?.split('\n').filter(Boolean)||[''];localPending.value=props.lib?.local_pending||'';localUnknown.value=props.lib?.local_unrecognized||'';localExtensions.value=props.lib?.monitor_extensions||'.mp4 .mkv .avi .mov .iso .ts .strm .m2ts .flv .wmv'}})
 const isNew = computed(() => !props.lib)
 const localLocked = computed(() => !!props.lib?.local_locked)
 const accountOpts = computed(() => props.view.accounts.map((a) => ({ label: a.main ? `${a.name}（主账号）` : a.name, value: a.id })))
@@ -76,6 +88,7 @@ const showAccount = computed(() => props.view.accounts.length > 1 || form.value.
 const SYNC_MODE_OPTS = [
   { label: '网盘>Strm库（传统 302）', value: 'strm302' },
   { label: '网盘+挂载双库', value: 'dual' },
+  { label:'本地目录',value:'local' },
 ]
 const SCRAPE_OPTS = [
   { label: '自动刮新片', value: 'auto' },
@@ -85,11 +98,6 @@ const SCRAPE_OPTS = [
 const UPLOAD_OPTS = [
   { label: '回传', value: true },
   { label: '不传（推荐）', value: false },
-]
-const DEPTH_OPTS = [
-  { label: '库 / 片目', value: 1 },
-  { label: '库 / 分类 / 片目', value: 2 },
-  { label: '库 / 分类 / 子分类 / 片目', value: 3 },
 ]
 
 /** 选了目录、名称还空着：拿目录名当默认名称；本地目录按 VICETK 约定留空 = 跟随网盘目录名 */
@@ -109,6 +117,7 @@ function setAccount(v: number) {
   form.value.account = v
   // 换了账号：目录都是那个账号里的，原来选的作废
   dir.value = { cid: '', path: '' }
+  unrecognized.value={cid:'',path:''}
   staging.value = { cid: '', path: '' }
 }
 
@@ -144,6 +153,7 @@ const localPreview = computed(() => {
 })
 
 async function submit() {
+ if(isLocal.value){saving.value=true;try{const req={...form.value,sync_mode:'local',kind:'local',cid:'',path:'',local:form.value.name,staging_cid:'',staging_path:'',unrecognized_cid:'',unrecognized_path:'',local_paths:localRoots.value.filter(s=>s.trim()).join('\n'),local_pending:localPending.value,local_unrecognized:localUnknown.value,monitor_extensions:localExtensions.value};const v=props.lib?await libraryApi.updateMediaLib(props.lib.id,req):await libraryApi.createMediaLib(req);emit('saved',v);show.value=false;message.success('本地媒体库已保存')}catch(e){toastError(e,'保存失败')}finally{saving.value=false};return}
   const cid = (await dirInput.value?.ensureCid()) ?? dir.value.cid
   if (!cid || cid === '0') {
     message.error('选一个具体的 115 目录（不能是网盘根）')
@@ -161,6 +171,8 @@ async function submit() {
     ...form.value,
     cid,
     path: /^\d+$/.test(dir.value.path) ? '' : dir.value.path,
+    unrecognized_cid:unrecognized.value.path.trim()?((await unrecognizedInput.value?.ensureCid())??unrecognized.value.cid):'',
+    unrecognized_path:unrecognized.value.path,
     staging_cid: stagingCid,
     staging_path: stagingCid && !/^\d+$/.test(staging.value.path) ? staging.value.path : '',
     depth: form.value.scheme_id ? 0 : form.value.depth,
@@ -183,7 +195,7 @@ async function submit() {
 <template>
   <HModal v-model:show="show" :title="isNew ? '添加媒体库' : `修改「${lib?.name}」`" width="640px" persistent>
     <div class="form">
-      <FieldRow v-if="showAccount" label="账号" tip="这个库在哪个 115 账号上。115 网盘目录和转存文件夹都是这个账号里的。">
+      <FieldRow v-if="showAccount && !isLocal" label="网盘账号" tip="选择此媒体库所属的网盘账号；媒体库目录和转存目录均从该账号选择。">
         <HSelect
           :model-value="form.account"
           :options="accountOpts"
@@ -194,9 +206,11 @@ async function submit() {
       </FieldRow>
 
       <FieldRow label="同步模式" required tip="网盘>Strm库：传统 302，媒体信息与播放都走网盘直连。网盘+挂载双库：播放走 Strm 302 直链，媒体信息由挂载目录快速探测（需 CD2/rclone 挂载）。">
-        <HSegmented v-model="form.sync_mode" :options="SYNC_MODE_OPTS" aria-label="同步模式" />
+        <HSegmented v-model="form.sync_mode" :options="SYNC_MODE_OPTS.filter(o=>isNew||(lib?.sync_mode==='local'?o.value==='local':o.value!=='local'))" aria-label="同步模式" />
       </FieldRow>
 
+      <template v-if="isLocal"><FieldRow label="媒体库名称" required><HInput v-model="form.name"/></FieldRow><FieldRow label="本地媒体目录" required tip="存放实体视频文件的本地目录；全量同步会扫描这些目录并更新媒体台账。"><div v-for="(_,i) in localRoots" :key="i" class="local-row"><HInput v-model="localRoots[i]" placeholder="服务端绝对路径"/><HButton @click="rootTarget=i;rootPicker=true">选择目录</HButton><HButton @click="localRoots.splice(i,1)">移除</HButton></div><HButton @click="localRoots.push('')">添加目录</HButton></FieldRow><FieldRow label="待整理目录"><HInput v-model="localPending"/><HButton @click="rootTarget='pending';rootPicker=true">选择目录</HButton></FieldRow><FieldRow label="未识别目录"><HInput v-model="localUnknown"/><HButton @click="rootTarget='unknown';rootPicker=true">选择目录</HButton></FieldRow><FieldRow label="刮削" tip="自动刮新片：实时检测增减；只手动刮：增量同步任务检测并刮削"><HSegmented v-model="form.scrape" :options="SCRAPE_OPTS.filter(o=>o.value!=='off')"/></FieldRow><FieldRow label="监控扩展名"><HInput v-model="localExtensions"/></FieldRow></template>
+      <template v-else>
       <FieldRow
         label="115 网盘目录"
         required
@@ -226,17 +240,17 @@ async function submit() {
       </FieldRow>
 
       <FieldRow
-        label="本地目录"
+        label="本地 Strm 目录"
         :hint="localLocked
           ? '本地已经有同步的内容，不能再改'
           : localPreview
             ? `STRM 生成在 ${localPreview}`
             : `留空：网盘目录名直接成为本地目录（${view.media_root}/网盘目录名）`"
-        tip="VICETK：留空 = 映射路径下直接按网盘内的目录结构生成本地目录（如网盘 /ESrtm/电影/动作片 → 本地 /media/电影/动作片）。填了才用自定义名；点「选择目录」在本地目录树里点选。"
+        tip="用于存放同步生成的 STRM 文件和目录结构，不存放实体视频。留空时按网盘目录结构在媒体根目录下生成；也可填写自定义目录。"
       >
         <div class="local-row">
           <span class="root mono">{{ view.media_root }}/</span>
-          <HInput v-model="form.local" :disabled="localLocked" placeholder="留空 = 跟随网盘目录名，如 电影" :input-attrs="{ 'aria-label': '本地目录' }" />
+          <HInput v-model="form.local" :disabled="localLocked" placeholder="留空 = 跟随网盘目录名，如 电影" :input-attrs="{ 'aria-label': '本地 Strm 目录' }" />
           <HButton v-if="!localLocked" variant="tertiary" class="pick-btn" aria-label="选择本地目录" @click="localPickerShow = true">
             <template #icon><FolderOpen :size="14" /></template>
             <span class="pick-label">选择目录</span>
@@ -276,10 +290,8 @@ async function submit() {
 
       <!-- VICETK: 二级分类移除 —— 分类由「从网盘目录自动建库」按目录结构自动生成，
            或在「自动整理 → 二级分类」里管理；这里不再手动选（需求 2026-11-25）。 -->
-      <FieldRow v-if="!form.scheme_id" label="片目在" tip="海报墙、刮削按这一层认「一部片」。本站整理进来的片都在第一层；只同步的库按你自己的目录结构选。">
-        <HSelect v-model="form.depth" :options="DEPTH_OPTS" aria-label="片目在第几层" />
-      </FieldRow>
 
+      <FieldRow label="未识别目录" tip="无法识别的影片或剧集移入此目录，在侧栏手动处理中指定 TMDB 条目后继续整理。请选媒体库外的独立目录。"><Cid115Input :key="`unrecognized-${form.account}`" ref="unrecognizedInput" v-model="unrecognized" :account="form.account || undefined" placeholder="选择未识别目录"/></FieldRow>
       <FieldRow label="刮削" tip="自动刮新片：整理进来、同步进来的新片都刮；只手动刮：在海报墙勾选后刮；不刮：交给 Emby。">
         <HSegmented :model-value="form.scrape" :options="SCRAPE_OPTS" size="sm" @update:model-value="(v) => (form.scrape = v as LibScrape)" />
       </FieldRow>
@@ -291,7 +303,9 @@ async function submit() {
       >
         <HSegmented :model-value="form.upload" :options="UPLOAD_OPTS" size="sm" @update:model-value="(v) => (form.upload = v as boolean)" />
       </FieldRow>
+      </template>
     </div>
+    <DirPickerModal v-model:show="rootPicker" mode="local" :initial="typeof rootTarget==='number' ? localRoots[rootTarget] : rootTarget==='pending' ? localPending : localUnknown" @pick="pickRoot"/>
     <template #footer>
       <HButton variant="tertiary" @click="show = false">取消</HButton>
       <HButton variant="primary" :loading="saving" @click="submit">

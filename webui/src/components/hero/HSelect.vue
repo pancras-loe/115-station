@@ -86,6 +86,7 @@ const inner = computed({
             <!-- 收起时 Reka 只拿 SelectItemText 的内容去显示，缩进与 hint 都放在它外面 -->
             <SelectItemText data-slot="label">{{ o.label }}</SelectItemText>
             <span v-if="o.hint" class="h-select-hint">{{ o.hint }}</span>
+            <slot name="option-action" :option="o" />
             <SelectItemIndicator class="list-box-item__indicator" data-slot="list-box-item-indicator">
               <Check :size="14" :stroke-width="2.5" />
             </SelectItemIndicator>

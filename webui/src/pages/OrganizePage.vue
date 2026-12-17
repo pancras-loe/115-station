@@ -8,7 +8,7 @@ import RecognizeTab from './organize/RecognizeTab.vue'
 import RenameTab from './organize/RenameTab.vue'
 import OrganizeOverview from './organize/OrganizeOverview.vue'
 import WashTab from './organize/WashTab.vue'
-import SchemesTab from './organize/SchemesTab.vue'
+import SortingPolicies from './organize/SortingPolicies.vue'
 import { useTabQuery } from '@/composables/useTabQuery'
 
 const tab = useTabQuery('basic')
@@ -21,7 +21,7 @@ const tabs = computed(() => [
   { value: 'recognize', label: '识别规则' },
   // VICETK: AI 增强识别移到「系统配置」（代理右侧，SettingsPage）
   { value: 'rename', label: '重命名策略' },
-  { value: 'category', label: '二级分类策略' },
+  { value: 'category', label: '整理策略' },
   { value: 'wash', label: '洗版策略' },
 ])
 </script>
@@ -30,7 +30,10 @@ const tabs = computed(() => [
   <div class="page">
     <!-- 页签全是配置：顶部一行先说现在怎么样（下次定时 / 上一轮 / 待确认） -->
     <OrganizeOverview @goto="(t) => (tab = t)" />
-    <HTabs v-model="tab" :items="tabs" />
+    <div class="tabs-toolbar">
+      <HTabs v-model="tab" :items="tabs" />
+      <div id="organize-run-action" class="tabs-action" />
+    </div>
 
     <!-- 页签内容按需挂载：没选中的页签不渲染、不发请求（与原 NTabPane 的 display-directive="if" 一致） -->
     <!-- 多库时说清这一页的配置管到哪些库（LibScope 自己判断显不显示） -->
@@ -45,7 +48,7 @@ const tabs = computed(() => [
       <ScrapeSummary v-else-if="tab === 'scrape'" />
       <RecognizeTab v-else-if="tab === 'recognize'" />
       <RenameTab v-else-if="tab === 'rename'" />
-      <SchemesTab v-else-if="tab === 'category'" key="category" />
+      <SortingPolicies v-else-if="tab === 'category'" key="category" />
       <WashTab v-else-if="tab === 'wash'" key="wash" />
     </div>
   </div>
@@ -58,6 +61,9 @@ const tabs = computed(() => [
   gap: 16px;
   min-width: 0;
 }
+.tabs-toolbar { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.tabs-toolbar > :first-child { flex: 1; min-width: 0; overflow-x: auto; }
+.tabs-action { flex-shrink: 0; }
 .panel {
   min-width: 0;
 }

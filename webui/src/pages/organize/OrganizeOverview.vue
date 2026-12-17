@@ -128,7 +128,7 @@ const items = computed<StripItem[]>(() => {
     title: '待确认',
     tone: n > 0 ? 'warn' : 'ok',
     text: n > 0 ? `${n} 项等你确认后入库` : '没有',
-    tip: '人工确认、AI 判定、同名、同集多份停下的条目',
+    tip: '人工确认、AI 判定、同名、同片多份停下的条目',
     action: n > 0 ? '去确认' : undefined,
   })
   return out

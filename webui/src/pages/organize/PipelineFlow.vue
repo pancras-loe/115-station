@@ -2,7 +2,12 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
-import { ChevronRight } from '@lucide/vue'
+import HSwitch from '@/components/hero/HSwitch.vue'
+import { ArrowRight } from '@lucide/vue'
+import { useSetting } from '@/composables/useSetting'
+const {model:flags,save:saveFlags,load:loadFlags}=useSetting('org-steps',{recognize:true,wash:true,probe:true,classify:true,rename:true,move:true,strm:true,scrape:true,emby:true,translate:true,cover:true,wall:true,notify:true})
+onMounted(()=>{void loadFlags()})
+const stepKey:Record<string,keyof typeof flags.value>={'洗版':'wash','重命名':'rename'}
 import { configApi, organizeApi } from '@/api'
 import type { LibScrape, LibScrapeView } from '@/api/organize'
 
@@ -94,7 +99,8 @@ const steps = computed<Step[]>(() => {
       to: tab('ai'),
       stop: props.manualConfirm,
     },
-    { name: '二级分类', note: '按分类规则', to: tab('category') },
+    { name:'媒体信息',note:'按配置读取，挂载直探在入库后' },
+    { name: '整理策略', note: '按分类规则', to: tab('category') },
     { name: '洗版', note: washMode.value ? (WASH_TEXT[washMode.value] ?? washMode.value) : undefined, to: tab('wash') },
     { name: '重命名', note: '按命名模板', to: tab('rename') },
     { name: '搬入媒体库' },
@@ -106,15 +112,25 @@ const steps = computed<Step[]>(() => {
       warn: !!e && !e.on,
       to: e && !e.on ? { name: 'settings', query: { tab: 'emby' } } : probe.value === null ? undefined : { name: 'scrape', query: { tab: 'media' } },
     },
+    {name:'翻译与人物补全',note:'刮削后按原功能配置执行'},
+    {name:'媒体库海报',note:'合并本轮变动后定向更新'},
+    {name:'海报墙更新',note:'刷新本地片目索引'},
+    {name:'入库通知',note:'整理成功通知，可单独关闭'},
   ]
 })
 </script>
 
 <template>
   <ol class="pipe" aria-label="整理流水线">
-    <li v-for="(s, i) in steps" :key="s.name" class="step">
+    <li v-for="(s, i) in steps" :key="s.name" class="step" :class="{ 'is-disabled': stepKey[s.name] && !flags[stepKey[s.name]!] }">
       <div class="step-body">
-        <span class="step-name" :class="{ 'is-stop': s.stop }">{{ s.name }}</span>
+        <div class="step-head">
+          <span class="step-index">{{ String(i + 1).padStart(2, '0') }}</span>
+          <span class="step-name" :class="{ 'is-stop': s.stop }">{{ s.name }}</span>
+          <HSwitch v-if="stepKey[s.name]" v-model="flags[stepKey[s.name]!]" :aria-label="`${s.name}开关`" size="sm" @update:model-value="()=>saveFlags()"/>
+        </div>
+      </div>
+      <div class="step-caption">
         <button
           v-if="s.note && s.to"
           type="button"
@@ -126,8 +142,9 @@ const steps = computed<Step[]>(() => {
           {{ s.note }}
         </button>
         <span v-else-if="s.note" class="step-note" :class="{ warn: s.warn }">{{ s.note }}</span>
+        <span v-if="stepKey[s.name] && !flags[stepKey[s.name]!]" class="step-mode">跳过此步骤</span>
       </div>
-      <ChevronRight v-if="i < steps.length - 1" :size="12" class="pipe-arrow" />
+      <ArrowRight v-if="i < steps.length - 1" class="flow-arrow" :size="15" aria-hidden="true" />
     </li>
   </ol>
 </template>
@@ -136,26 +153,36 @@ const steps = computed<Step[]>(() => {
 .pipe {
   display: flex;
   flex-wrap: wrap;
-  /* 步骤名对齐在同一条线上：有的步骤下面有小字、有的没有，居中对齐的话没小字的会往下掉半行 */
-  align-items: flex-start;
-  gap: 8px 4px;
+  align-items: stretch;
+  gap: 10px 22px;
   margin: 0 0 14px;
   padding: 10px 12px;
   border-radius: var(--r-lg);
   background: var(--surface-secondary);
   list-style: none;
 }
-.step {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 4px;
-}
+.step { min-width: 0; position: relative; flex: 0 0 160px; width: 160px; }
+.flow-arrow { position: absolute; right: -19px; top: 15px; color: var(--muted); }
+.step-caption { display: flex; flex-direction: column; gap: 2px; padding: 5px 3px 0; }
+.step-mode { font-size: 10px; color: var(--muted); }
 .step-body {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
+  gap: 3px;
+  height: 44px;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
 }
+.step-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.step-head :deep(.switch) { margin-left: auto; }
+.step-index { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.is-disabled .step-name, .is-disabled .step-note { opacity: .55; }
+@media (max-width: 760px) { .pipe { padding: 8px; } }
+@media (max-width: 440px) { .step { flex-basis: 140px; width: 140px; } .step-head { gap: 4px; } }
 .step-name {
   font-size: 12.5px;
   color: var(--foreground);
@@ -175,7 +202,10 @@ const steps = computed<Step[]>(() => {
   font: inherit;
   font-size: 11px;
   color: var(--muted);
-  white-space: nowrap;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.5;
+  min-height: 17px;
 }
 .step-note.link {
   cursor: pointer;

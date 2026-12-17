@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useQueueStore } from '@/stores/queue'
+import HModal from '@/components/hero/HModal.vue'
+import { getMediaLibs, type MediaLib } from '@/api/library'
+import { http } from '@/api/client'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
 import HButton from '@/components/hero/HButton.vue'
@@ -145,16 +148,14 @@ async function runChain() {
 
 /** 同步媒体数据：Emby 已入库的影片/剧集文本元数据拉回库内（图片/媒体文件不下载） */
 const metaSyncRunning = ref(false)
-async function runMediaSync() {
-  metaSyncRunning.value = true
-  try {
-    await pluginsApi.runEmbyMetaSync()
-    message.success('同步媒体数据已入队：拉 Emby 条目文本落库，海报墙/统计/补全改读库内数据')
-  } catch (e) {
-    toastError(e, '触发失败')
-  } finally {
-    metaSyncRunning.value = false
-  }
+const mediaSyncShow=ref(false)
+const mediaSyncLibs=ref<MediaLib[]>([])
+const rebuildConfirm=ref(false)
+async function runMediaSync(){try{const d=await getMediaLibs();mediaSyncLibs.value=d.libs;rebuildConfirm.value=false;mediaSyncShow.value=true}catch(e){toastError(e,'加载媒体库失败')}}
+async function runMediaOperation(mode:'full'|'incremental'|'rebuild'){
+ if(mode==='rebuild'&&!rebuildConfirm.value){rebuildConfirm.value=true;return}
+ metaSyncRunning.value=true
+ try{if(mode==='incremental'){await syncApi.runIncremental({} as Parameters<typeof syncApi.runIncremental>[0])}else{const cfg=await getSetting<Record<string,unknown>>('full',{});await http.post('/sync/full',{...cfg,repair:true,rebuild:mode==='rebuild',mode:'normal'})};message.success('任务已入队，请在任务中心查看进度');mediaSyncShow.value=false}catch(e){toastError(e,'同步任务提交失败')}finally{metaSyncRunning.value=false}
 }
 
 const fullRunning = ref(false)
@@ -352,6 +353,14 @@ async function runTranslate() {
         </div>
       </div>
     </SectionCard>
+    <HModal v-model:show="mediaSyncShow" title="同步媒体数据" width="640px">
+      <p>全量同步会自动扫描全部已配置的网盘库和本地媒体库，包括本地 Strm 目录及存放实体视频的本地媒体目录，并更新台账。保留有效 NFO／JSON，补齐缺失的媒体元数据和演员素材，按已开启的翻译选项进行演职员中文化；随后更新海报墙并生成 Emby 媒体库封面。确认失效的同步文件移入恢复区。本地文件并发处理，网盘读取按风控限速。</p>
+      <p>扫描范围（全部自动包含）：</p>
+      <ul><li v-for="lib in mediaSyncLibs" :key="lib.id">{{lib.kind==='local'?'本地媒体库':'网盘库'}}：{{lib.name}} · {{lib.kind==='local'?(lib.local_paths||lib.local_abs):lib.local_abs}}</li></ul>
+      <p>增量同步处理所有已配置网盘媒体库的新事件，不执行全量扫描或重建。</p>
+      <p v-if="rebuildConfirm"><strong>重建将先把全部已配置库的本地 STRM、NFO、JSON、图片及字幕归档到恢复区，再按最新清单重建台账和 STRM；网盘原文件不变。请确认后继续。</strong></p>
+      <template #footer><HButton :disabled="metaSyncRunning" @click="runMediaOperation('full')">全量同步</HButton><HButton :disabled="metaSyncRunning" @click="runMediaOperation('incremental')">增量同步</HButton><HButton :disabled="metaSyncRunning||mediaSyncLibs.length===0" @click="runMediaOperation('rebuild')">{{rebuildConfirm?'确认备份并重建':'重建数据'}}</HButton></template>
+    </HModal>
   </div>
 </template>
 

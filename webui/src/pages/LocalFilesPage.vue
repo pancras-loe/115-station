@@ -721,6 +721,7 @@ onBeforeUnmount(() => {
                   </div>
                   <img v-if="(t.poster || t.emby_poster) && posterW" :src="posterSrc(t)" :alt="t.title" loading="lazy" @error="onPosterError" />
                   <span v-if="t.translated" class="translation-badge" title="中文化复核已通过" aria-label="已完成翻译">译</span>
+                  <span v-else-if="t.translation_issues?.length" class="translation-badge" :title="'中文化待补全：\n' + t.translation_issues.join('\n')" aria-label="中文化待补全">待译</span>
                   <span
                     v-if="t.status !== 'ok' && t.status !== 'pending'"
                     class="badge"

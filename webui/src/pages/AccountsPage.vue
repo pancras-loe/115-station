@@ -15,7 +15,6 @@ import AccountHero from '@/components/accounts/AccountHero.vue'
 import StagingLegacyAlert from '@/components/accounts/StagingLegacyAlert.vue'
 import CatMoveAlert from '@/components/organize/CatMoveAlert.vue'
 import MediaLibs from '@/components/accounts/MediaLibs.vue'
-import MonitorTab from '@/components/accounts/MonitorTab.vue' // VICETK: 监控目录页签
 import QrLoginModal from '@/components/QrLoginModal.vue'
 import ExtraAccounts from '@/components/accounts/ExtraAccounts.vue'
 import { libraryApi, storageApi } from '@/api'
@@ -34,10 +33,10 @@ const { message, dialog } = useFeedback()
  * 别处跳「改媒体库目录」带 ?tab=library；页签值别改，收藏和站内链接都认它。
  */
 const tab = useTabQuery('account')
+if(tab.value==='monitor')tab.value='library'
 const TAB_ITEMS = computed(() => [
   { value: 'account', label: '115 账号' },
   { value: 'library', label: '媒体库', dot: libUnset.value },
-  { value: 'monitor', label: '监控目录' }, // VICETK: 实时监控（MonitorTab.vue）
 ])
 
 /**
@@ -318,10 +317,6 @@ onMounted(() => {
         <CatMoveAlert />
 
         <MediaLibs :view="libView" :loading="libLoading" @update="onLibsUpdate" />
-      </div>
-      <div v-else-if="tab === 'monitor'" key="monitor" class="pane">
-        <!-- VICETK: 实时监控目录（对齐 ETK 监控功能区，VICETK 风格） -->
-        <MonitorTab />
       </div>
     </Transition>
 

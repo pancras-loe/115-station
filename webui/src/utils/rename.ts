@@ -33,7 +33,8 @@ export const RENAME_VAR_GROUPS: RenameVarGroup[] = [
     title: '基本信息',
     vars: [
       { token: '{title}', label: 'TMDB 标题', example: '钢铁侠' },
-      { token: '{en_title}', label: '英文标题', example: 'Iron.Man', optional: true },
+      { token: '{en_title}', label: '英文名称"."', example: 'Iron.Man', optional: true },
+      { token: '{en_name}', label: '英文名称', example: 'Iron Man', optional: true },
       { token: '{year}', label: '上映年份', example: '2008', optional: true },
       { token: '{tmdb_id}', label: 'TMDB ID', example: '1726', optional: true },
       { token: '{first_letter}', label: '拼音首字母（大写）', example: 'G' },
@@ -67,12 +68,40 @@ export const RENAME_VAR_GROUPS: RenameVarGroup[] = [
       { token: '{resource_effect}', label: '特效', example: 'DV.HDR', optional: true },
       { token: '{video_encode}', label: '视频编码', example: 'H265.10bit', optional: true },
       { token: '{audio_encode}', label: '音频编码', example: 'TrueHD.7.1', optional: true },
+      { token: '{audio_tracks}', label: '音轨', example: '国粤多音轨', optional: true },
+      { token: '{subtitles}', label: '字幕', example: '简繁英字幕', optional: true },
       { token: '{resource_team}', label: '发布组', example: 'TnT', optional: true },
     ],
   },
 ]
 
 const ALL_VARS: RenameVar[] = RENAME_VAR_GROUPS.flatMap(g => g.vars)
+
+/** 仅转换花括号内的变量名；表达式参数和用户自定义文字保持原样。 */
+export function displayRenameRule(rule: string): string {
+  return rule
+    .replace(/\{(?:en_title|英文标题)\.replace\('\.',\s*' '\)\}/g, '{en_name}')
+    .replace(/\{英文标题(?=[.}])/g, '{en_title')
+    .replace(/<([^<>]*)>/g, '$1')
+    .replace(/\[\[/g, '{').replace(/\]\]/g, '}')
+    .replace(/\{([a-z_]+)(?=[.}])/g, (match, name: string) => {
+    const variable = ALL_VARS.find(v => v.token === `{${name}}`)
+    return variable ? `{${variable.label}` : match
+  })
+}
+
+/** 中文名称只用于编辑显示；落库仍使用后端支持的字段名，兼容旧规则和手动粘贴。 */
+export function serializeRenameRule(rule: string): string {
+  for (const variable of ALL_VARS) {
+    rule = rule.split(`{${variable.label}}`).join(variable.token)
+      .split(`{${variable.label}.`).join(`${variable.token.slice(0, -1)}.`)
+  }
+  rule = rule.replace(/\{英文标题(?=[.}])/g, '{en_title')
+  return rule.replace(/\{([^{}.]+)(?=[.}])/g, (match, label: string) => {
+    const variable = ALL_VARS.find(v => v.label === label)
+    return variable ? variable.token.slice(0, -1) : match
+  })
+}
 
 /** 变量 → 示例值，示例预览的「信息齐全」一行 */
 export const RENAME_VARS: Record<string, string> = Object.fromEntries(
@@ -187,8 +216,8 @@ export interface RenameConfig {
 
 /** 与后端 defaultRenameConfig() 保持一致，改这里要同步改 internal/api/organize.go */
 export const DEFAULT_RENAME: RenameConfig = {
-  movie_folder: '{title}.{year}<.[[tmdbid={tmdb_id}]]>',
-  movie_file: "{title}<.{en_title.replace('.', ' ')}>.{year}<.{resource_type}><.{resource_effect.replace('.', ' ')}><.{resource_pix}><.{video_encode}><.{audio_encode}>{ext}",
-  tv_folder: '{title}.{year}<.[[tmdbid={tmdb_id}]]>/Season {season_num}',
-  tv_file: "{title}<.{en_title.replace('.', ' ')}>.{season_episode}<.{resource_pix}><.{fps}><.{resource_version}><.{resource_source}><.{resource_type}><.{resource_effect}><.{video_encode}><.{audio_encode}>{ext}",
+  movie_folder: '{title}({year}).{tmdbid={tmdb_id}}',
+  movie_file: "{title}<.{en_name}>.{year}<.{resource_type}><.{resource_effect.replace('.', ' ')}><.{resource_pix}><.{video_encode}><.{audio_encode}>{ext}",
+  tv_folder: '{title}({year}).{tmdbid={tmdb_id}}/Season {season_num}',
+  tv_file: "{title}<.{en_name}>.{season_episode}<.{resource_pix}><.{fps}><.{resource_version}><.{resource_source}><.{resource_type}><.{resource_effect}><.{video_encode}><.{audio_encode}>{ext}",
 }

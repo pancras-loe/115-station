@@ -190,6 +190,7 @@ export const fixRename = (from: string) =>
 
 /** 一张库卡片 */
 export interface MediaLib {
+  kind?: 'local' | 'strm'
   id: number
   name: string
   account: number
@@ -200,6 +201,12 @@ export interface MediaLib {
   local: string
   /** 媒体根 + 本地目录 */
   local_abs: string
+  local_paths?: string
+  local_pending?: string
+  local_unrecognized?: string
+  monitor_extensions?: string
+  unrecognized_cid?: string
+  unrecognized_path?: string
   staging_cid: string
   staging_path: string
   /** 0 = 不分类 */
@@ -257,6 +264,12 @@ export interface MediaLibReq {
   cid: string
   path: string
   local: string
+  local_paths?: string
+  local_pending?: string
+  local_unrecognized?: string
+  monitor_extensions?: string
+  unrecognized_cid?: string
+  unrecognized_path?: string
   staging_cid: string
   staging_path: string
   scheme_id: number

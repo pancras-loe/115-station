@@ -49,6 +49,7 @@ export const navItems: NavItem[] = [
   { name: 'local', label: '海报墙', icon: LayoutGrid },
   // 任务中心看的是整理 / 同步 / 刮削这些媒体库任务的进度与记录，跟它们放在一组。
   // 图标与顶栏的任务弹层入口一致
+  { name: 'manual-processing', label: '手动处理', icon: ListChecks },
   { name: 'tasks', label: '任务中心', icon: ListChecks },
 
   { name: 'settings', label: '系统配置', icon: Settings, group: '系统' },
