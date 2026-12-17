@@ -1,0 +1,3 @@
+package api
+import("testing";"strings")
+func TestCastLimitWithoutDouban(t *testing.T){people:=[]any{};src:="<tvshow>";for i:=0;i<15;i++{people=append(people,map[string]any{"Type":"Actor","Name":"演员"});src+="<actor><name>演员</name></actor>"};people=append(people,map[string]any{"Type":"Director","Name":"导演"});src+="<actor><name>导演</name><type>Director</type></actor></tvshow>";got:=mergeEmbyCast(people,nil,personFillCfg{MaxCast:10});if len(got)!=11{t.Fatal(len(got))};text:=unionDoubanNFO(src,nil,10,false);if strings.Count(text,"<actor>")!=11||!strings.Contains(text,"<type>Director</type>"){t.Fatal(text)}}

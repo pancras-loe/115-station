@@ -48,6 +48,7 @@ const personNFOImageBudget = 2000
 // personNFOStat 这一轮同步本地 NFO 的计数
 type personNFOStat struct {
 	NFOs   int // 改写的 NFO
+    EmbyChanges []string // 每部电影Emby演员表实际变更
 	Images int // 新存的演员头像
 }
 
@@ -217,6 +218,13 @@ func (r *personRunner) titleNFOPath(t embyTitleItem) (nfo, dir string) {
 		}
 		dir = filepath.Dir(p)
 		nfo = strings.TrimSuffix(p, filepath.Ext(p)) + ".nfo"
+        // 单版本片目允许固定名movie.nfo；多版本必须使用各版本同名NFO，避免串改。
+        if _,err:=os.Stat(nfo);os.IsNotExist(err){
+            entries,e:=os.ReadDir(dir);count:=0
+            if e==nil{for _,entry:=range entries{if !entry.IsDir()&&strings.EqualFold(filepath.Ext(entry.Name()),".strm"){count++}}}
+            fallback:=filepath.Join(dir,"movie.nfo")
+            if count==1{if st,e:=os.Stat(fallback);e==nil&&!st.IsDir(){nfo=fallback}}
+        }
 	case "Series":
 		dir = p
 		nfo = filepath.Join(p, "tvshow.nfo")
@@ -370,7 +378,7 @@ func seedTMDBNFO(src string, credits *titleCredits) string {
 // unionDoubanNFO 保留现有演员块的扩展字段，只给剩余名额补入豆瓣演员。
 func unionDoubanNFO(src string, cels []vicetkDoubanCelebrity, limit int, roles bool) string {
 	if len(cels) == 0 {
-		return src
+		return limitNFOCast(src,limit)
 	}
 	blocks := reNFOActor.FindAllString(src, -1)
 	var cast []tmdbCastMember
@@ -461,11 +469,13 @@ func mergeDoubanNFO(src string, cels []vicetkDoubanCelebrity, cfg personFillCfg)
 
 // syncTitleNFO 把这一部片目的本地 NFO 与 Emby 对齐（见文件头）
 func (r *personRunner) syncTitleNFO(t embyTitleItem) {
-	if r.translationVerified(t) {
+	if r.translationVerified(t) && !castOverLimit(t.People,r.cfg.MaxCast) {
 		return
 	}
 	r.syncTitleNFOOnce(t)
-	if r.auditTranslation(t) && !jobStopRequested() {
+    needsRetry:=r.auditTranslation(t)
+    nfo,_:=r.titleNFOPath(t);_,nfoErr:=os.Stat(nfo)
+	if needsRetry && nfoErr==nil && !jobStopRequested() {
 		r.syncTitleNFOOnce(t)
 		r.auditTranslation(t)
 	}
@@ -500,9 +510,19 @@ func (r *personRunner) syncTitleNFOOnce(t embyTitleItem) {
 	if rel, err := filepath.Rel(r.root, nfo); err == nil && r.scrapePolicy.of(filepath.ToSlash(rel)) == libScrapeOff {
 		return
 	}
+    unlockFile:=lockMediaFile(nfo);defer unlockFile()
 	raw, err := os.ReadFile(nfo)
+	if os.IsNotExist(err) && t.Type=="Series" {
+        // 从已存在的Emby演员资料补建最小剧集NFO；只创建缺失文件，不覆盖原文件。
+        var b strings.Builder;b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tvshow><title>"+html.EscapeString(t.Name)+"</title>")
+        if id:=providerID(t.ProviderIds,"Tmdb");id!=""{b.WriteString("<uniqueid type=\"tmdb\" default=\"true\">"+html.EscapeString(id)+"</uniqueid>")}
+        for _,p:=range t.People{if p.Type!="Actor"&&p.Type!="GuestStar"{continue};b.WriteString("<actor><name>"+html.EscapeString(p.Name)+"</name><role>"+html.EscapeString(p.Role)+"</role><type>"+html.EscapeString(p.Type)+"</type></actor>")};b.WriteString("</tvshow>")
+        f,e:=os.OpenFile(nfo,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0666);if e==nil{_,e=f.WriteString(b.String());closeErr:=f.Close();if e==nil{e=closeErr};if e==nil{r.nfoStat.NFOs++;log.Printf("[演职人员] 《%s》已从Emby资料补建缺失的tvshow.nfo",t.Name)}}
+        raw,err=os.ReadFile(nfo)
+    }
 	if err != nil {
-		return // 没有 NFO（Emby 自己刮的、还没刮）就没有可对齐的
+        log.Printf("[演职人员] 《%s》本地NFO未对齐：%v",t.Name,err)
+		return
 	}
 	if ledgerHasLocal(r.root, nfo) {
 		vlog("[演职人员] ○ 《%s》的 NFO 是网盘镜像，不改写", t.Name)
@@ -511,6 +531,7 @@ func (r *personRunner) syncTitleNFOOnce(t embyTitleItem) {
 	// 先用已确认作品的豆瓣演职员资料，再将剩余外文角色批量交给 AI。
 	source := seedTMDBNFO(string(raw), r.creditsOf(t))
 	source = mergeDoubanNFO(source, r.doubanOf(t), r.cfg)
+    if len(reNFOActor.FindAllString(source,-1))<len(reNFOActor.FindAllString(string(raw),-1)){log.Printf("[演员数量] 《%s》NFO演员表已按上限%d修整，等待原子写回",t.Name,r.cfg.MaxCast)}
 	// VICETK：角色名中文化（roletranslate.go 管线：缓存 → AI → 落缓存）
 	prefix := r.cfg.RolePrefix
 	var roleZh roleZhLookup
@@ -518,7 +539,7 @@ func (r *personRunner) syncTitleNFOOnce(t embyTitleItem) {
 		zh, _ := vicetkZhRolesForStats("《"+t.Name+"》", nfoRoleNeedsWithPrefix(source, prefix))
 		roleZh = func(_ int, character string) string {
 			character = vicetkRoleContent(character, prefix)
-			if vicetkRoleIsChinese(character) {
+			if roleDisplayReady(character,prefix) {
 				return vicetkWithRolePrefix(character, prefix)
 			}
 			if z := zh[character]; z != "" {
@@ -527,6 +548,7 @@ func (r *personRunner) syncTitleNFOOnce(t embyTitleItem) {
 			return ""
 		}
 	}
+    if r.cfg.RoleTranslate{source=dropEmptyRoleNFO(source)}
 	text, actors := rewriteNFOPeopleRole(source, r.nfoNamerFor(t), roleZh)
 	if text != string(raw) {
 		st0, had := stampOfPath(nfo)
@@ -587,7 +609,7 @@ func nfoRolePairs(src string) map[string]string {
 // mergeEmbyCast 保留已有人物 DTO 和主创字段，新增人物由 Emby 按姓名建引用。
 func mergeEmbyCast(people []any, cels []vicetkDoubanCelebrity, cfg personFillCfg) []any {
 	if len(cels) == 0 {
-		return people
+		return limitEmbyCast(people,cfg.MaxCast)
 	}
 	var cast []tmdbCastMember
 	var crew []any
@@ -639,9 +661,10 @@ func seedTMDBPeople(people []any, credits *titleCredits) []any {
 				continue
 			}
 			name, _ := p["Name"].(string)
-			ids, _ := p["ProviderIds"].(map[string]any)
-			id, _ := ids["Tmdb"].(string)
-			if (c.ID > 0 && id == strconv.Itoa(c.ID)) || personNameKey(name) == personNameKey(c.Name) || (credits.zh[c.ID] != "" && personNameKey(name) == personNameKey(credits.zh[c.ID])) || (zhNames[c.ID] != "" && personNameKey(name) == personNameKey(zhNames[c.ID])) {
+			id:=embyPeopleTmdbID(p)
+            aliasMatch:=false
+            for _,entry:=range credits.entries{if entry.ID!=c.ID{continue};for _,alias:=range entry.Names{if personNameKey(alias)!=""&&personNameKey(alias)==personNameKey(name){aliasMatch=true;break}}}
+			if aliasMatch || (c.ID > 0 && id == c.ID) || personNameKey(name) == personNameKey(c.Name) || (credits.zh[c.ID] != "" && personNameKey(name) == personNameKey(credits.zh[c.ID])) || (zhNames[c.ID] != "" && personNameKey(name) == personNameKey(zhNames[c.ID])) {
 				match, count = i, count+1
 			}
 		}
@@ -649,6 +672,7 @@ func seedTMDBPeople(people []any, credits *titleCredits) []any {
 			continue
 		}
 		if count == 1 {
+            if p,ok:=people[match].(map[string]any);ok{role,_:=p["Role"].(string);if strings.TrimSpace(role)==""&&strings.TrimSpace(c.Character)!=""{p["Role"]=vicetkCleanDoubanRole(c.Character)}}
 			if !used[match] {
 				out = append(out, people[match])
 				used[match] = true
@@ -703,7 +727,7 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 	var page struct {
 		Items []map[string]any `json:"Items"`
 	}
-	q := url.Values{"Ids": {t.ID}, "Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating"}, "EnableUserData": {"false"}}
+	q := url.Values{"Ids": {t.ID}, "Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating,MediaStreams,MediaSources"}, "EnableUserData": {"false"}}
 	if err := embyGetJSONAny(base, key, "/Items", q, &page); err != nil || len(page.Items) == 0 {
 		vlog("[演职人员] ○ 《%s》读影片 DTO 失败，跳过角色同步: %v", t.Name, err)
 		return
@@ -713,8 +737,11 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 	before, _ := json.Marshal(people)
 	people = seedTMDBPeople(people, r.creditsOf(t))
 	people = mergeEmbyCast(people, r.doubanOf(t), r.cfg)
+    if castOverLimit(t.People,r.cfg.MaxCast){old:=0;for _,p:=range t.People{if p.Type=="Actor"||p.Type=="GuestStar"{old++}};log.Printf("[演员数量] 《%s》Emby演员表待写回：%d → 最多%d（导演编剧保留）",t.Name,old,r.cfg.MaxCast)}
 	item["People"] = people
 	changed := 0
+    roleChanged:=0
+    nameChanged:=0
 	namer := r.nfoNamerFor(t)
 	var roleNeeds []vicetkRoleNeed
 	if r.cfg.RoleTranslate {
@@ -749,12 +776,11 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 		}
 		name, _ := p["Name"].(string)
 		originalName := name
-		if r.cfg.ZhName {
-			if zh := namer(embyPeopleTmdbID(p), name, "Actor"); zh != "" {
-				name = zh
-				p["Name"] = name
-			}
-		}
+        if r.cfg.ZhName {
+            if zh := namer(embyPeopleTmdbID(p), name, "Actor"); zh != "" && zh!=name {
+                name = zh;p["Name"]=name;changed++;nameChanged++
+            }
+        }
 		if r.cfg.RoleTranslate {
 			role, _ := p["Role"].(string)
 			originalRole := role
@@ -770,16 +796,21 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 				role = zh
 				content = zh
 			}
-			if vicetkRoleIsChinese(content) {
+			if roleDisplayReady(content,r.cfg.RolePrefix) {
 				p["Role"] = vicetkWithRolePrefix(role, r.cfg.RolePrefix)
 				if p["Role"] != originalRole {
 					changed++
+                    roleChanged++
 				}
 			}
 		}
 	}
+    // 先用已取得的豆瓣角色补空，之后才执行空角色过滤。
+    for _,raw:=range people{p,ok:=raw.(map[string]any);if !ok||(p["Type"]!="Actor"&&p["Type"]!="GuestStar"){continue};role,_:=p["Role"].(string);if strings.TrimSpace(role)!=""{continue};name,_:=p["Name"].(string);if c,ok:=vicetkMatchDouban(r.doubanOf(t),name);ok&&strings.TrimSpace(c.Character)!=""{want:=vicetkWithRolePrefix(vicetkCleanDoubanRole(c.Character),r.cfg.RolePrefix);p["Role"]=want;if want!=role{changed++;roleChanged++}}}
+    oldCount:=len(people);if r.cfg.RoleTranslate{people=dropEmptyRolePeople(people)};item["People"]=people
+    if len(people)<oldCount{removed:=oldCount-len(people);log.Printf("[演员角色] 《%s》移除 %d 个空角色演员引用（人物实体保留）",t.Name,removed);changed+=removed;roleChanged+=removed}
 	after, _ := json.Marshal(people)
-	if changed == 0 && bytes.Equal(before, after) {
+	if bytes.Equal(before, after) {
 		return
 	}
 	body, err := json.Marshal(item)
@@ -797,7 +828,8 @@ func (r *personRunner) syncEmbyPeople(t embyTitleItem, roleByName map[string]str
 		log.Printf("[演职人员] ✗ 《%s》Emby 角色同步返回 %d", t.Name, resp.StatusCode)
 		return
 	}
-	log.Printf("[演职人员] ✓ 《%s》演员表已同步 Emby（角色更新 %d 个）", t.Name, changed)
+	log.Printf("[演职人员] ✓ 《%s》演员表已同步 Emby（姓名改写 %d、角色修整 %d，合计变更 %d）", t.Name,nameChanged,roleChanged,changed)
+    r.nfoStat.EmbyChanges=append(r.nfoStat.EmbyChanges,fmt.Sprintf("《%s》姓名改写 %d 人；角色修整 %d 项",t.Name,nameChanged,roleChanged))
 	// 条目元数据刚被改写：Emby 会重新识别并回推 library.new，标记成本站回声
 	// （路径从写回的 DTO 里取，Emby 路径 → 本地路径再入库，窗口内命中即不推通知）
 	if p, _ := item["Path"].(string); p != "" {

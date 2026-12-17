@@ -1,6 +1,8 @@
 package api
 
 import (
+ "context"
+ "path/filepath"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
@@ -762,6 +764,21 @@ func (r *personRunner) doubanOf(t embyTitleItem) []vicetkDoubanCelebrity {
 		kind = "tv"
 	}
 	c := vicetkDoubanPeopleFor(t.Name, year, kind)
+    if len(c)==0 && r.tc!=nil {
+        if id,err:=strconv.Atoi(providerID(t.ProviderIds,"Tmdb"));err==nil&&id>0{
+            if media,err:=r.tc.getByTmdbID(id,kind=="tv");err==nil&&media!=nil{
+                for _,name:=range doubanSearchAliases(t.Name,media){
+                    if jobStopRequested()||doubanSearchBlocked(){break}
+                    log.Printf("[豆瓣演员] 《%s》主名称未匹配，尝试 TMDB 别名《%s》",t.Name,name)
+                    c=vicetkDoubanPeopleFor(name,year,kind);if len(c)>0{
+                        raw,e:=json.Marshal(c);if e==nil{vicetkSaveDoubanCast("v2:"+kind+":"+t.Name+"|"+year,string(raw))}
+                        log.Printf("[豆瓣演员] 《%s》别名命中，已保存主名称缓存，后续复用",t.Name)
+                        break
+                    }
+                }
+            }
+        }
+    }
 	if t.Type == "Series" {
 		var seasons struct {
 			Items []struct {
@@ -777,7 +794,7 @@ func (r *personRunner) doubanOf(t embyTitleItem) []vicetkDoubanCelebrity {
 			base := append([]vicetkDoubanCelebrity(nil), c...)
 			seen := map[string]bool{t.Name + "|" + year: true}
 			for _, s := range seasons.Items {
-				if s.IndexNumber <= 0 || s.ProductionYear <= 0 || s.Name == "" || s.Name == t.Name {
+				if s.IndexNumber <= 0 || s.ProductionYear <= 0 || s.Name == "" || s.Name == t.Name || genericSeasonName(s.Name) {
 					continue
 				}
 				sy := strconv.Itoa(s.ProductionYear)
@@ -936,7 +953,7 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 		tmdbID = matchCredit(r.creditsOf(t), name, ref.Type)
 	}
 	directDouban, directMatched := vicetkMatchDouban(r.doubanOf(t), name)
-	if tmdbID <= 0 && !directMatched {
+	if tmdbID <= 0 && !directMatched && !(r.cfg.ZhName && r.cfg.ZhNameAI && !hasHan(name)) {
 		res.State = personStateNoMatch
 		res.Note = "《" + t.Name + "》的演职员表里没有同名的人"
 		savePersonMark(ref.ID, name, 0, res.State, res.Note)
@@ -987,12 +1004,17 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 	}
 	// VICETK（zh_name_ai / zh_bio_ai 开关）：TMDB 缺中文名/简介时用 AI 翻译兜底。
 	// 翻出来回填 meta，planPerson 自然走「有新中文名/简介」分支；翻不出保持原状。
-	if r.cfg.ZhNameAI && !hasHan(name) && meta.ZhName == "" {
-		if zh := vicetkAiText("name", name); zh != "" {
+	if r.cfg.ZhName && r.cfg.ZhNameAI && !hasHan(name) && !hasHan(meta.ZhName) {
+        log.Printf("[演职人员·AI兜底] 《%s》人物 %s：TMDB/豆瓣缺少中文名，开始翻译",t.Name,name)
+		if zh := vicetkAiText("name", name); hasHan(zh) {
 			meta.ZhName = zh
-		}
+            want=zh
+            if zh!=name{taken,err=embyPersonNameTaken(r.base,r.key,zh,ref.ID);if err!=nil{return fail(tmdbID,fmt.Errorf("AI译名冲突检查失败: %v",err))}}
+            log.Printf("[演职人员·AI兜底] %s：已取得中文译名",name)
+		} else {log.Printf("[演职人员·AI兜底] %s：未取得有效中文译名，保留原名待补",name)}
 	}
-	if r.cfg.ZhBioAI && !hasHan(item.str("Overview")) && meta.ZhBio == "" {
+	if r.cfg.ZhBio && r.cfg.ZhBioAI && strings.TrimSpace(item.str("Overview"))!="" && !hasHan(item.str("Overview")) && !hasHan(meta.ZhBio) {
+        log.Printf("[演职人员·AI兜底] %s：缺少中文简介，开始翻译",name)
 		if zh := vicetkAiText("bio", item.str("Overview")); zh != "" {
 			meta.ZhBio = zh
 		}
@@ -1073,6 +1095,7 @@ type personJobResult struct {
 	// 同步本地 NFO：改写的 NFO、新存的演员头像（.actors）
 	NFOs        int `json:"nfos,omitempty"`
 	ActorImages int `json:"actor_images,omitempty"`
+    EmbyChanges []string `json:"-"` // 本轮Emby演员表实际变化明细
 	// 合并重复人物：删掉的重复条目、改写的片目
 	Merged   int `json:"merged,omitempty"`
 	Relinked int `json:"relinked,omitempty"`
@@ -1137,6 +1160,10 @@ func newPersonRunner(h *Handler) (*personRunner, error) {
 
 // runTitle 处理一部片目里这一轮要补的人物；在停止请求或单次上限处停下
 func (r *personRunner) runTitle(t embyTitleItem) (stopped, capped bool) {
+    if r.translationVerified(t) && !r.hasLocalPersonGap(t) && !castOverLimit(t.People,r.cfg.MaxCast) {
+        log.Printf("[演职人员] 跳过《%s》：中文化已复核通过，当前无待补人物；不搜索豆瓣、不调用AI",t.Name)
+        return false,false
+    }
 	// 先建立新增演员引用，再读取服务端分配的人物 ID，使其进入本轮头像/姓名补全。
 	if len(r.doubanOf(t)) > 0 {
 		// 首次刮削已生成中文角色，优先复用同片 NFO，避免入库后又翻译原始角色。
@@ -1148,24 +1175,30 @@ func (r *personRunner) runTitle(t embyTitleItem) (stopped, capped bool) {
 			t.People = page.Items[0].People
 		}
 	}
-	for _, p := range r.candidates(t) {
+    candidates:=r.candidates(t)
+    var tasks []func()personResult
+    var personIDs []string
+	for _, p := range candidates {
 		if personLane.stopRequested() || stopRequestedGlobal() {
-			return true, false
+            stopped=true;break
 		}
 		if r.handled >= r.cfg.MaxPerRun {
-			return false, true
+            capped=true;break
 		}
 		r.done[p.ID] = true
 		r.handled++
 		personLane.setSub("人物", r.handled, r.cfg.MaxPerRun, p.Name)
-		res := r.handle(t, p)
-		if res.Image {
-			r.imaged[p.ID] = true
-		}
-		r.results = append(r.results, res)
-		logPersonResult(res)
+        personIDs=append(personIDs,p.ID)
+        p:=p
+        child:=*r
+        child.remote=copyPipelineMap(r.remote);child.done=copyPipelineMap(r.done);child.imaged=copyPipelineMap(r.imaged);child.credits=copyPipelineMap(r.credits);child.douban=copyPipelineMap(r.douban);child.skip=copyPipelineMap(r.skip);child.failed=copyPipelineMap(r.failed);child.imageReady=copyPipelineMap(r.imageReady)
+        tasks=append(tasks,func()personResult{unlock:=lockMediaPath("person:"+p.ID);defer unlock();return child.handle(t,p)})
 	}
+    results:=make([]personResult,len(tasks));batchErr:=runPipelineBatch(context.Background(),len(tasks),3,func(i int)error{if personLane.stopRequested()||stopRequestedGlobal(){return fmt.Errorf("人物任务已取消")};results[i]=tasks[i]();return nil});if batchErr!=nil{stopped=true;log.Printf("[演职人员] 并发批次未完成: %v",batchErr)}
+    for i,res:=range results{if res.Name==""{continue};if res.Image{r.imaged[personIDs[i]]=true};r.results=append(r.results,res);logPersonResult(res)}
+    if stopped||capped{return stopped,capped}
 	// 停止 / 达到上限时这部没补完，下次从它接着来，到时再同步
+    localLockPath:=t.Path;if r.mapPath!=nil{localLockPath=r.mapPath(t.Path)};if strings.EqualFold(t.Type,"Movie"){localLockPath=filepath.Dir(localLockPath)};unlock:=lockMediaPath(localLockPath);defer unlock()
 	r.syncTitleNFO(t)
 	r.syncSeriesChildren(t)
 	return false, false
@@ -1257,6 +1290,7 @@ scan:
 
 	out := summarizePersonRun(r.results, titles)
 	out.NFOs, out.ActorImages = r.nfoStat.NFOs, r.nfoStat.Images
+    out.EmbyChanges=append([]string(nil),r.nfoStat.EmbyChanges...)
 	out.Merged, out.Relinked = merge.Merged, merge.Relinked
 	if len(merge.Problems) > 0 {
 		lines := make([]string, len(merge.Problems))

@@ -1,0 +1,4 @@
+package api
+import("testing";"strings")
+func TestRoleDisplayAbbreviation(t *testing.T){if !roleDisplayReady("PK","饰"){t.Fatal("PK should retain abbreviation")};for _,s:=range []string{"John","","Actor"}{if roleDisplayReady(s,"饰"){t.Fatal(s)}};if got:=vicetkWithRolePrefix("饰 PK","饰");got!="饰 PK"{t.Fatal(got)}}
+func TestDropEmptyRolePreservesCrew(t *testing.T){p:=[]any{map[string]any{"Type":"Actor","Role":""},map[string]any{"Type":"Actor","Role":"PK"},map[string]any{"Type":"Director"}};if got:=dropEmptyRolePeople(p);len(got)!=2{t.Fatal(got)};src:="<movie><actor><name>A</name><role> </role></actor><actor><name>B</name><role>PK</role></actor><director>C</director></movie>";got:=dropEmptyRoleNFO(src);if strings.Contains(got,"<name>A</name>")||!strings.Contains(got,"<role>PK</role>")||!strings.Contains(got,"<director>C</director>"){t.Fatal(got)}}

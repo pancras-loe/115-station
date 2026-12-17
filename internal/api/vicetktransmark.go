@@ -122,7 +122,7 @@ func peopleAuditIssues(people []embyPersonRef, cfg personFillCfg, images bool) [
 				prefix = "饰"
 			}
 			content := vicetkRoleContent(role, prefix)
-			if !vicetkRoleIsChinese(content) {
+			if !roleDisplayReady(content,prefix) {
 				issues = append(issues, label+":缺中文角色")
 			} else if role != vicetkWithRolePrefix(role, prefix) {
 				issues = append(issues, label+":缺角色前缀")
@@ -200,7 +200,10 @@ func (r *personRunner) auditTranslation(t embyTitleItem) bool {
 			vlog("[中文化复核] 标记写入失败: %v", err)
 		}
 	}
-	log.Printf("[中文化复核] 《%s》%s，缺项 %d", t.Name, row.State, len(issues))
+	if prev.State!=row.State || prev.Issues!=row.Issues {
+        state:="已通过";if row.State!="verified"{state="待补全"}
+        log.Printf("[中文化复核] 《%s》%s；缺项 %d：%s",t.Name,state,len(issues),strings.Join(issues,"；"))
+    }
 	return len(issues) > 0
 }
 

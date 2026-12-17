@@ -17,6 +17,8 @@ package api
 // 「AI 增强识别」那一套（loadAIRecognizeCfg）—— 用户不用再填一遍地址。
 
 import (
+ "context"
+ "sync"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -174,21 +176,26 @@ func vicetkZhRolesForStats(ctx string, needs []vicetkRoleNeed) (map[string]strin
 	} else {
 		vlog("  ➜ [角色名翻译] %s开始处理 %d 个词条...", ctxLabel(ctx), st.Submit)
 	}
-	for i := 0; i < len(pending); i += vicetkRoleBatch {
+    var mergeMu sync.Mutex
+    totalBatches:=st.Batches
+    _=runPipelineBatch(context.Background(),(len(pending)+vicetkRoleBatch-1)/vicetkRoleBatch,2,func(index int)error{
+        i:=index*vicetkRoleBatch
 		end := i + vicetkRoleBatch
 		if end > len(pending) {
 			end = len(pending)
 		}
 		no := i/vicetkRoleBatch + 1
-		if st.Batches > 1 {
-			log.Printf("  ➜ [角色名翻译] %s正在处理批次 %d/%d", ctxLabel(ctx), no, st.Batches)
+		if totalBatches > 1 {
+			log.Printf("  ➜ [角色名翻译] %s正在处理批次 %d/%d", ctxLabel(ctx), no, totalBatches)
 		}
-		before := st.Filled
-		vicetkTranslateBatch(pending[i:end], out, &st)
-		if st.Batches > 1 {
-			log.Printf("  ➜ [角色名翻译] %s批次 %d/%d 完成，成功 %d 个词条。", ctxLabel(ctx), no, st.Batches, st.Filled-before)
+        localOut:=map[string]string{};localStats:=vicetkRoleStats{}
+		vicetkTranslateBatch(pending[i:end], localOut, &localStats)
+        mergeMu.Lock();for k,v:=range localOut{out[k]=v};st.Filled+=localStats.Filled;st.Blank+=localStats.Blank;st.Same+=localStats.Same;st.NoHan+=localStats.NoHan;st.Failed+=localStats.Failed;mergeMu.Unlock()
+		if totalBatches > 1 {
+			log.Printf("  ➜ [角色名翻译] %s批次 %d/%d 完成，成功 %d 个词条。", ctxLabel(ctx), no, totalBatches, localStats.Filled)
 		}
-	}
+        return nil
+	})
 	vicetkLogRoleStats(ctx, st)
 	return out, st
 }
@@ -198,7 +205,7 @@ func vicetkLogRoleStats(ctx string, st vicetkRoleStats) {
 	skip := st.Blank + st.Same + st.NoHan
 	vlog("[角色名翻译]%s 词条 %d，缓存 %d，退避 %d，提交 %d/%d批，成功 %d，跳过 %d，失败 %d", ctxTail(ctx), st.Pending, st.CacheHit, st.Backoff, st.Submit, st.Batches, st.Filled, skip, st.Failed)
 	if st.Failed > 0 {
-		log.Printf("[角色名翻译]%s 请求失败 %d 个，未完成词条保留待补", ctxTail(ctx), st.Failed)
+		log.Printf("[角色名翻译]%s 未完成词条 %d 个；本轮未写入有效翻译，保留待后续补全", ctxTail(ctx), st.Failed)
 	}
 	if skip > 0 {
 		log.Printf("  ➜ 跳过明细: 回空 %d | 与原文相同 %d | 无汉字 %d", st.Blank, st.Same, st.NoHan)
@@ -228,7 +235,9 @@ func vicetkUniqChars(list []vicetkRoleNeed) int {
 }
 
 // vicetkTranslateBatch 一批角色名送 AI 翻译，结果直接写进 out 并落缓存
+var roleTranslationSlots=make(chan struct{},2)
 func vicetkTranslateBatch(batch []vicetkRoleNeed, out map[string]string, st *vicetkRoleStats) {
+ roleTranslationSlots<-struct{}{};defer func(){<-roleTranslationSlots}()
 	cfg := loadAIRecognizeCfg()
 	if cfg == nil || cfg.URL == "" {
 		log.Printf("  ➜ [角色名翻译] AI未启用（未配置接口），角色名保持原文。到「系统配置 → AI 增强识别」填地址即可共用。")

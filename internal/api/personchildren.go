@@ -77,7 +77,7 @@ func (r *personRunner) syncSeriesChildren(t embyTitleItem) {
 		var page struct {
 			Items []map[string]any `json:"Items"`
 		}
-		q := url.Values{"ParentId": {t.ID}, "Recursive": {"true"}, "IncludeItemTypes": {"Season,Episode"}, "StartIndex": {strconv.Itoa(start)}, "Limit": {"50"}, "Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating"}, "EnableUserData": {"false"}}
+		q := url.Values{"ParentId": {t.ID}, "Recursive": {"true"}, "IncludeItemTypes": {"Season,Episode"}, "StartIndex": {strconv.Itoa(start)}, "Limit": {"50"}, "Fields": {"People,ProviderIds,Overview,SortName,Path,Settings,Genres,Studios,Taglines,ProductionYear,PremiereDate,CommunityRating,OfficialRating,MediaStreams,MediaSources"}, "EnableUserData": {"false"}}
 		if err := embyGetJSONAny(r.base, r.key, "/Items", q, &page); err != nil {
 			log.Printf("[演职人员] 《%s》季集演员读取失败: %v", t.Name, err)
 			return
@@ -107,7 +107,10 @@ func (r *personRunner) syncSeriesChildren(t embyTitleItem) {
 		zh := vicetkZhRolesFor(needs)
 		for _, item := range page.Items {
 			people, _ := item["People"].([]any)
-			changed := localizeChildPeople(people, refs, r.cfg)
+            oldLen:=len(people)
+            for _,raw:=range people{p,ok:=raw.(map[string]any);if !ok{continue};id,_:=p["Id"].(string);role,_:=p["Role"].(string);if role==""&&refs[id]!=nil{if refRole,ok:=refs[id]["Role"].(string);ok&&roleDisplayReady(refRole,r.cfg.RolePrefix){p["Role"]=refRole}}}
+            if r.cfg.RoleTranslate{people=dropEmptyRolePeople(people)};people=limitEmbyCast(people,r.cfg.MaxCast);item["People"]=people
+			changed := localizeChildPeople(people, refs, r.cfg)||len(people)!=oldLen
 			for _, raw := range people {
 				p, ok := raw.(map[string]any)
 				if !ok || (p["Type"] != "Actor" && p["Type"] != "GuestStar") {

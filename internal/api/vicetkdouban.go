@@ -53,6 +53,7 @@ var vicetkDoubanUA = []string{
 var (
 	vicetkDoubanMu      sync.Mutex
 	vicetkDoubanLastReq time.Time
+    vicetkDoubanBlockedUntil time.Time
 )
 
 // vicetkDoubanSig frodo 签名：base64(HMAC-SHA1(secret, "GET&{path}&{ts}"))
@@ -194,6 +195,7 @@ func vicetkDoubanLookupByTitle(title, year, mtype string) (subjectID string, ok 
 
 // API 搜索受限时读取公开搜索；必须同时确认名称、年份、类型及唯一条目。
 func vicetkDoubanWebLookup(title, year, kind string) (string, bool) {
+    if doubanSearchBlocked(){return "",false}
 	if year == "" {
 		return "", false
 	}
@@ -217,6 +219,11 @@ func vicetkDoubanWebLookup(title, year, kind string) (string, bool) {
 		return "", false
 	}
 	defer resp.Body.Close()
+    if resp.StatusCode==http.StatusForbidden||resp.StatusCode==http.StatusTooManyRequests{
+        vicetkDoubanMu.Lock();vicetkDoubanBlockedUntil=time.Now().Add(15*time.Minute);vicetkDoubanMu.Unlock()
+        log.Printf("[豆瓣演员] 公开搜索访问受限（HTTP %d），暂停搜索15分钟；继续使用TMDB与已开启的AI翻译",resp.StatusCode)
+        return "",false
+    }
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if readErr != nil || resp.StatusCode != http.StatusOK {
 		log.Printf("  ➜ [豆瓣演员] 公开搜索《%s》(%s/%s) HTTP %d，读取失败=%v", title, year, kind, resp.StatusCode, readErr != nil)
@@ -339,8 +346,16 @@ func vicetkDoubanCelebrities(subjectID, mtype string) []vicetkDoubanCelebrity {
 		path = fmt.Sprintf("/tv/%s/celebrities", subjectID)
 	}
 	if err := vicetkDoubanGet(path, url.Values{}, &d); err != nil {
-		log.Printf("  ➜ [豆瓣演员] 拉取演职员失败（%s）: %v", subjectID, err)
-		return nil
+        if strings.Contains(err.Error(),"HTTP 404") {
+            // 部分条目没有celebrities子接口；仅回退相同类型与同一ID详情，禁止跨类型碰运气。
+            detailPath:=strings.TrimSuffix(path,"/celebrities")
+            if e:=vicetkDoubanGet(detailPath,url.Values{},&d);e==nil&&len(d.Actors)+len(d.Directors)>0{
+                log.Printf("[豆瓣演员] 条目%s演职员接口不可用，已从同条目详情取得资料",subjectID)
+            }else{log.Printf("[豆瓣演员] 条目%s演职员资料暂不可用（404）；保留TMDB资料，缺失中文按AI开关补全",subjectID);return nil}
+        } else {
+            log.Printf("  ➜ [豆瓣演员] 拉取演职员失败（%s）: %v", subjectID, err)
+            return nil
+        }
 	}
 	for i := range d.Actors {
 		d.Actors[i].Job = "Actor"
@@ -626,7 +641,10 @@ func nfoCrewNamesWithDouban(crew []tmdbCrewMember, keep func(tmdbCrewMember) boo
 }
 
 // 保留完整人物资料，v2键避免旧的角色字典/失败缓存掩盖头像数据。
+func doubanSearchBlocked()bool{vicetkDoubanMu.Lock();defer vicetkDoubanMu.Unlock();return time.Now().Before(vicetkDoubanBlockedUntil)}
+
 func vicetkDoubanPeopleFor(title, year, kind string) []vicetkDoubanCelebrity {
+    if doubanSearchBlocked(){return nil}
 	cfg := loadScrapeCfg()
 	if (!cfg.DoubanCast && !cfg.ImdbCast) || model.DB == nil || title == "" {
 		return nil
