@@ -127,7 +127,7 @@ func (h *Handler) mediaLibsNow() mediaLibsView {
 	v.EmbyConfigured = embyOK
 
 	used := map[uint][]string{}
-	stats := parseLibSyncStats(h.getSettingValue(libSyncStatsKey))
+	stats := parseLibSyncStats(h.getRuntimeState(libSyncStatsKey))
 	for _, l := range libs {
 		mv := mediaLibView{ID: l.ID, Name: l.Name, Account: l.Account, AccountName: acctName[l.Account], Cid: l.Cid, Path: l.Path,
 			Local: l.Local, LocalAbs: root + "/" + normLibLocal(l.Local), StagingCid: l.StagingCid, StagingPath: l.StagingPath,

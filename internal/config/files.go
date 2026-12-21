@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
@@ -26,6 +28,10 @@ func (c *Config) CookieFile() string {
 
 func (c *Config) SettingFile() string {
 	return filepath.Join(c.ConfigDir, "setting.yaml")
+}
+
+func (c *Config) SettingBackupFile() string {
+	return filepath.Join(c.ConfigDir, "setting.yaml.bak")
 }
 
 // ===== 管理员账号（auth.yaml）=====
@@ -295,14 +301,67 @@ func (c *Config) ClearOpenToken() error {
 // SettingFile 通用键值配置（value 为 JSON 字符串，与前端兼容）
 type SettingMap map[string]string
 
-// LoadSettings 读取所有配置
-func (c *Config) LoadSettings() (SettingMap, error) {
+// settingRetryDelays 写入前读盘遇到瞬态异常（挂载抖动 ENOENT / 临时 IO 错误）时的退避重试间隔。
+// 做成变量以便单测缩短等待
+var settingRetryDelays = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}
+
+// settingsCorruptLog 配置文件损坏告警只发一次（读热路径不刷屏）
+var settingsCorruptLog sync.Once
+
+// writeFileAtomic 写临时文件 + fsync + 原子替换：进程被强杀或断电时不会留下 0 字节或半截文件
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (c *Config) recordKnownKeysLocked(s SettingMap) {
+	if len(s) == 0 {
+		return
+	}
+	c.settingsKnown = true
+	if c.knownSettingKeys == nil {
+		c.knownSettingKeys = make(map[string]struct{}, len(s))
+	}
+	for k := range s {
+		c.knownSettingKeys[k] = struct{}{}
+	}
+}
+
+func (c *Config) hasBackupNonEmpty() bool {
+	info, err := os.Stat(c.SettingBackupFile())
+	return err == nil && info.Size() > 0
+}
+
+// readSettingDisk 从磁盘读取并解析 setting.yaml（不持锁，不吞 os.IsNotExist）
+func (c *Config) readSettingDisk() (SettingMap, []byte, error) {
 	data, err := os.ReadFile(c.SettingFile())
 	if err != nil {
-		if os.IsNotExist(err) {
-			return SettingMap{}, nil
-		}
-		return nil, err
+		return nil, nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return SettingMap{}, data, nil
 	}
 	var s SettingMap
 	if err := yaml.Unmarshal(data, &s); err != nil {
@@ -311,20 +370,89 @@ func (c *Config) LoadSettings() (SettingMap, error) {
 		settingsCorruptLog.Do(func() {
 			log.Printf("[配置] ⚠ setting.yaml 解析失败（%v），全部配置读取回空；已禁止覆盖保存防二次丢失，请从系统备份恢复后重启", err)
 		})
-		return nil, err
+		return nil, data, err
 	}
 	if s == nil {
 		s = SettingMap{}
 	}
+	return s, data, nil
+}
+
+// LoadSettings 读取所有配置
+func (c *Config) LoadSettings() (SettingMap, error) {
+	s, _, err := c.readSettingDisk()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return SettingMap{}, nil
+		}
+		return nil, err
+	}
+	if len(s) > 0 {
+		c.settingsMu.Lock()
+		c.recordKnownKeysLocked(s)
+		c.settingsMu.Unlock()
+	}
 	return s, nil
 }
 
-// settingsMu 配置文件读改写互斥：并发的 POST /config/setting 同时
-// LoadSettings→改→WriteFile 会互相覆盖丢 key
-var settingsMu sync.Mutex
-
-// settingsCorruptLog 配置文件损坏告警只发一次（读热路径不刷屏）
-var settingsCorruptLog sync.Once
+// loadSettingsForSaveLocked 写入前读取现有配置，带瞬态抖动重试与防覆盖清空守卫。
+//
+// 曾发生过 Docker/NAS 挂载瞬断返回 ENOENT（或断电留下 0 字节文件），被误当成首次启动、
+// 拿空表覆盖整份 setting.yaml 的事故。这里四重防线：
+//  1. 配置目录本身不可访问时中止；
+//  2. 本进程已见过非空配置，或同目录存在非空 setting.yaml.bak 时，ENOENT / 空文件一律视为异常并中止；
+//  3. setting.yaml 只有增改没有删 key，读出的键若少了已知键，直接熔断中止；
+//  4. 遇到瞬态异常先做短退避重试，扛过短暂挂载抖动。
+func (c *Config) loadSettingsForSaveLocked() (SettingMap, []byte, error) {
+	var lastErr error
+	for attempt := 0; attempt <= len(settingRetryDelays); attempt++ {
+		if attempt > 0 {
+			time.Sleep(settingRetryDelays[attempt-1])
+		}
+		s, raw, err := c.readSettingDisk()
+		if err != nil {
+			if os.IsNotExist(err) {
+				if _, statErr := os.Stat(c.ConfigDir); statErr != nil {
+					lastErr = fmt.Errorf("配置目录不可访问，为防覆盖丢失已中止保存: %w", statErr)
+					continue
+				}
+				if c.settingsKnown {
+					lastErr = fmt.Errorf("setting.yaml 意外消失（可能挂载目录瞬断），为防覆盖丢失已中止保存")
+					continue
+				}
+				if c.hasBackupNonEmpty() {
+					lastErr = fmt.Errorf("setting.yaml 缺失但存在有效备份 setting.yaml.bak，为防覆盖丢失已中止保存")
+					continue
+				}
+				return SettingMap{}, nil, nil
+			}
+			lastErr = fmt.Errorf("读取现有配置失败，为防覆盖丢失已中止保存: %w", err)
+			continue
+		}
+		if len(s) == 0 {
+			if c.settingsKnown || c.hasBackupNonEmpty() {
+				lastErr = fmt.Errorf("setting.yaml 为空（可能磁盘或挂载异常），为防覆盖丢失已中止保存")
+				continue
+			}
+			return s, raw, nil
+		}
+		if c.settingsKnown && len(c.knownSettingKeys) > 0 {
+			missing := 0
+			for k := range c.knownSettingKeys {
+				if _, ok := s[k]; !ok {
+					missing++
+				}
+			}
+			if missing > 0 {
+				lastErr = fmt.Errorf("setting.yaml 缺少 %d 个已知配置项（当前 %d 项，已知至少 %d 项），为防覆盖丢失已中止保存",
+					missing, len(s), len(c.knownSettingKeys))
+				continue
+			}
+		}
+		return s, raw, nil
+	}
+	return nil, nil, lastErr
+}
 
 // GetSetting 读取单个配置
 func (c *Config) GetSetting(key string) string {
@@ -335,27 +463,39 @@ func (c *Config) GetSetting(key string) string {
 	return s[key]
 }
 
-// SaveSetting 保存单个配置（保留其他配置）。临时文件+rename 原子落盘：
-// 进程中途被杀/断电不会留下截断的 setting.yaml。
-// 读失败（文件损坏等）绝不能拿空表覆盖——那会把其他所有配置一键清空，
-// 此处直接中止保存并报错，原始文件保留待从备份恢复
-func (c *Config) SaveSetting(key, value string) error {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-	s, err := c.LoadSettings()
+// saveSettingsLocked 原子写入配置并在覆盖前维护一份滚动备份 setting.yaml.bak
+func (c *Config) saveSettingsLocked(kv map[string]string) error {
+	s, oldRaw, err := c.loadSettingsForSaveLocked()
 	if err != nil {
-		return fmt.Errorf("读取现有配置失败，为防覆盖丢失已中止保存: %w", err)
+		return err
 	}
-	s[key] = value
+	for k, v := range kv {
+		s[k] = v
+	}
 	data, err := yaml.Marshal(&s)
 	if err != nil {
 		return err
 	}
-	tmp := c.SettingFile() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
+	if len(oldRaw) > 0 && !bytes.Equal(oldRaw, data) {
+		if berr := writeFileAtomic(c.SettingBackupFile(), oldRaw, 0644); berr != nil {
+			log.Printf("[配置] ○ 写入 setting.yaml.bak 失败: %v", berr)
+		}
+	}
+	if err := writeFileAtomic(c.SettingFile(), data, 0644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.SettingFile())
+	c.recordKnownKeysLocked(s)
+	return nil
+}
+
+// SaveSetting 保存单个配置（保留其他配置）。临时文件+fsync+rename 原子落盘：
+// 进程中途被杀/断电不会留下截断或 0 字节的 setting.yaml。
+// 读失败（文件损坏、挂载瞬断 ENOENT、空文件或已知键缺失）绝不拿空表覆盖——
+// 直接中止保存并报错，原始文件与 setting.yaml.bak 保留待恢复
+func (c *Config) SaveSetting(key, value string) error {
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
+	return c.saveSettingsLocked(map[string]string{key: value})
 }
 
 // SaveSettings 一次保存几个配置，同一次原子落盘：要么全写进去，要么一个都没变。
@@ -365,24 +505,9 @@ func (c *Config) SaveSettings(kv map[string]string) error {
 	if len(kv) == 0 {
 		return nil
 	}
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-	s, err := c.LoadSettings()
-	if err != nil {
-		return fmt.Errorf("读取现有配置失败，为防覆盖丢失已中止保存: %w", err)
-	}
-	for k, v := range kv {
-		s[k] = v
-	}
-	data, err := yaml.Marshal(&s)
-	if err != nil {
-		return err
-	}
-	tmp := c.SettingFile() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, c.SettingFile())
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
+	return c.saveSettingsLocked(kv)
 }
 
 // EnsureConfigDir 确保配置目录存在

@@ -1660,8 +1660,11 @@ func (h *Handler) GetSetting(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"key": key, "value": value})
 }
 
-// settingValueRaw 通用配置读取（配置源 > 数据库回退）
+// settingValueRaw 通用配置读取（运行态水位走 SQLite，用户配置走 setting.yaml > 数据库回退）
 func (h *Handler) settingValueRaw(key string) string {
+	if isRuntimeStateKey(key) {
+		return h.getRuntimeState(key)
+	}
 	value := h.Config.GetSetting(key)
 	if value == "" {
 		var s model.Setting

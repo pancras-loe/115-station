@@ -202,16 +202,16 @@ const acctLibSyncEvery = 6 * time.Hour
 const acctLibsSyncedKey = "acct_libs_synced_at"
 
 func (h *Handler) markAcctLibsSynced(t time.Time) {
-	if h.Config == nil {
+	if h.DB == nil && h.Config == nil {
 		return
 	}
-	if err := h.Config.SaveSetting(acctLibsSyncedKey, strconv.FormatInt(t.Unix(), 10)); err != nil {
+	if err := h.saveRuntimeState(acctLibsSyncedKey, strconv.FormatInt(t.Unix(), 10)); err != nil {
 		log.Printf("[同步] ○ 记录附加账号的库同步时间失败（下一轮定时会早一点再扫）: %v", err)
 	}
 }
 
 func (h *Handler) acctLibsSyncedAt() time.Time {
-	n, err := strconv.ParseInt(strings.TrimSpace(h.getSettingValue(acctLibsSyncedKey)), 10, 64)
+	n, err := strconv.ParseInt(strings.TrimSpace(h.getRuntimeState(acctLibsSyncedKey)), 10, 64)
 	if err != nil || n <= 0 {
 		return time.Time{}
 	}

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"115-station/internal/model"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -266,14 +268,14 @@ func currentUpdateStatus() UpdateStatus {
 
 // notifyUpdate 有新版本时推一次通知；同一个版本只推一次（重启也不重推）
 func notifyUpdate(st UpdateStatus) {
-	if !st.HasUpdate || !loadUpdateCfg().Notify || notifyConfigSource == nil {
+	if !st.HasUpdate || !loadUpdateCfg().Notify || (model.DB == nil && notifyConfigSource == nil) {
 		return
 	}
-	if notifyConfigSource.GetSetting(updateNotifiedKey) == st.Latest {
+	if getRuntimeStateGlobal(updateNotifiedKey) == st.Latest {
 		return
 	}
 	// 先记账再推：推送失败也不重试，免得通道坏着的时候每 12 小时刷一次错误日志
-	if err := notifyConfigSource.SaveSetting(updateNotifiedKey, st.Latest); err != nil {
+	if err := saveRuntimeStateGlobal(updateNotifiedKey, st.Latest); err != nil {
 		log.Printf("[更新] ✗ 记录已通知版本失败：%v", err)
 		return
 	}

@@ -143,13 +143,13 @@ func (h *Handler) IncrStatus(c *gin.Context) {
 		gate["message"] = "尚未体检（第一轮增量跑起来后才会检查）"
 	}
 
-	f := &lifeFetcher{load: h.getSettingValue}
+	f := &lifeFetcher{load: h.getRuntimeState}
 	endpoint := "主通道"
 	if f.currentApp() == "web" {
 		endpoint = "备用通道（主通道被限流，24 小时内不再尝试）"
 	}
 
-	cur := parseLifeCursor(h.getSettingValue("incr-cursor"))
+	cur := parseLifeCursor(h.getRuntimeState("incr-cursor"))
 	cursor := gin.H{"from_id": cur.FromID}
 	if cur.FromTime > 0 {
 		cursor["from_time"] = time.Unix(cur.FromTime, 0).Format("01-02 15:04:05")
@@ -219,11 +219,9 @@ func (h *Handler) IncrProbe(c *gin.Context) {
 	}
 	f := &lifeFetcher{
 		cookie: cookie,
-		load:   h.getSettingValue,
+		load:   h.getRuntimeState,
 		save: func(k, v string) {
-			if h.Config != nil {
-				h.Config.SaveSetting(k, v)
-			}
+			_ = h.saveRuntimeState(k, v)
 		},
 	}
 	// 顺手把「115 生活」开关打开：关着的话下面一定拉到空，

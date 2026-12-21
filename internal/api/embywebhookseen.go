@@ -61,11 +61,11 @@ func (h *Handler) noteEmbyWebhook(kind, why string) {
 		webhookSeen.v.Any = ts
 		urgent = now.Sub(webhookSeen.savedAt) >= webhookSeenSaveEvery
 	}
-	if !urgent || h.Config == nil {
+	if !urgent || (h.DB == nil && h.Config == nil) {
 		return
 	}
 	b, _ := json.Marshal(webhookSeen.v)
-	if err := h.Config.SaveSetting(embyWebhookSeenKey, string(b)); err == nil {
+	if err := h.saveRuntimeState(embyWebhookSeenKey, string(b)); err == nil {
 		webhookSeen.savedAt = now
 	}
 }
@@ -75,7 +75,7 @@ func (h *Handler) loadWebhookSeenLocked() {
 		return
 	}
 	webhookSeen.loaded = true
-	if raw := h.getSettingValue(embyWebhookSeenKey); raw != "" {
+	if raw := h.getRuntimeState(embyWebhookSeenKey); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &webhookSeen.v)
 	}
 }

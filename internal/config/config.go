@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -19,6 +20,12 @@ type Config struct {
 	// TokenExpire 登录令牌有效期。对齐 MoviePilot：默认 8 天，
 	// 环境变量 ACCESS_TOKEN_EXPIRE_MINUTES（分钟，同名同义）可改
 	TokenExpire time.Duration
+
+	// setting.yaml 读改写互斥与已知配置水位：防止挂载抖动（ENOENT / 0 字节 / 截断）
+	// 导致 SaveSetting 误判首次启动并用空表覆盖原有全部配置
+	settingsMu       sync.Mutex
+	settingsKnown    bool
+	knownSettingKeys map[string]struct{}
 }
 
 func Load() *Config {

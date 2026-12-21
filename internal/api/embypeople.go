@@ -1208,7 +1208,7 @@ func personHandledMessage(out personJobResult) string {
 const personFillCursorSetting = "personfill_cursor"
 
 func (h *Handler) loadPersonFillCursor() int {
-	n, _ := strconv.Atoi(strings.TrimSpace(h.Config.GetSetting(personFillCursorSetting)))
+	n, _ := strconv.Atoi(strings.TrimSpace(h.getRuntimeState(personFillCursorSetting)))
 	if n < 0 {
 		return 0
 	}
@@ -1216,7 +1216,7 @@ func (h *Handler) loadPersonFillCursor() int {
 }
 
 func (h *Handler) savePersonFillCursor(n int) {
-	if err := h.Config.SaveSetting(personFillCursorSetting, strconv.Itoa(n)); err != nil {
+	if err := h.saveRuntimeState(personFillCursorSetting, strconv.Itoa(n)); err != nil {
 		log.Printf("[演职人员] ✗ 保存续扫位置失败: %v", err)
 	}
 }

@@ -54,7 +54,7 @@ func loadSentPathsLocked() {
 		return
 	}
 	sentPaths.loaded = true
-	if raw := settingValueCompat(mediaNotifSentPathsKey); raw != "" {
+	if raw := getRuntimeStateGlobal(mediaNotifSentPathsKey); raw != "" {
 		var v struct {
 			Items []sentPathRecord `json:"items"`
 		}
@@ -89,13 +89,9 @@ func saveSentPathsLocked(now time.Time) {
 		v.Items = append(v.Items, sentPathRecord{Path: p, At: at})
 	}
 	if b, err := json.Marshal(v); err == nil {
-		if notifyConfigSource != nil {
-			if notifyConfigSource.SaveSetting(mediaNotifSentPathsKey, string(b)) == nil {
-				sentPaths.savedAt = now
-			}
+		if saveRuntimeStateGlobal(mediaNotifSentPathsKey, string(b)) == nil {
+			sentPaths.savedAt = now
 		}
-		// notifyConfigSource 为 nil（极早期/测试）时没有可靠的写入通道，跳过：
-		// 下次启动 setting 里没有台账，最坏情况是重发一遍卡片
 	}
 }
 

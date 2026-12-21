@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -248,17 +249,17 @@ func selfGoneAbs(fileID string, absPath func(cid string) string) string {
 }
 
 func (d *realIncrDeps) setting(key string) string {
-	return d.h.getSettingValue(acctRuntimeKey(d.acct, key))
+	return d.h.getRuntimeState(acctRuntimeKey(d.acct, key))
 }
 
 func (d *realIncrDeps) strmConfig() (string, string, bool, bool) { return d.h.getStrmConfig() }
 
-// saveSetting 写运行态水位。Config 为空只可能出现在测试里，静默跳过
+// saveSetting 写运行态水位（SQLite runtime_states）。落盘失败记日志，避免静默丢失游标
 func (d *realIncrDeps) saveSetting(key, val string) {
-	if d.h.Config == nil {
-		return
+	fullKey := acctRuntimeKey(d.acct, key)
+	if err := d.h.saveRuntimeState(fullKey, val); err != nil {
+		log.Printf("[增量] ⚠ 保存运行态 %s 失败: %v", fullKey, err)
 	}
-	d.h.Config.SaveSetting(acctRuntimeKey(d.acct, key), val)
 }
 
 // downloadAsset 取直链 → 下载 → 落盘；本地已存在时返回 errAssetExists

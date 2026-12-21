@@ -406,7 +406,7 @@ func (h *Handler) librariesNow() librariesView {
 	}
 	opts := loadLibOpts()
 	legacy := loadLegacyLibScrape()
-	syncStats := parseLibSyncStats(h.getSettingValue(libSyncStatsKey))
+	syncStats := parseLibSyncStats(h.getRuntimeState(libSyncStatsKey))
 	for i := range v.Libs {
 		v.Libs[i].Scrape = opts.of(v.Libs[i].Cid).Scrape
 		if v.Libs[i].Scrape == "" {

@@ -957,10 +957,10 @@ func (h *Handler) fullRefreshEmbyEnabled() bool {
 func (h *Handler) fullSyncEventCursor(cookie string) (lifeCursor, error) {
 	f := &lifeFetcher{
 		cookie: cookie,
-		load:   h.getSettingValue,
+		load:   h.getRuntimeState,
 		save: func(k, v string) {
-			if h.Config != nil {
-				h.Config.SaveSetting(k, v)
+			if err := h.saveRuntimeState(k, v); err != nil {
+				log.Printf("[同步] ⚠ 保存运行态 %s 失败: %v", k, err)
 			}
 		},
 	}
@@ -977,14 +977,14 @@ func (h *Handler) markEventsCoveredByFullSync(cursor lifeCursor, start time.Time
 		Where("account = ? AND status = ? AND event_time > 0 AND event_time < ?", acctMain, "pending", start.Unix()).
 		Updates(map[string]interface{}{"status": "applied", "applied_at": time.Now()})
 	covered := int(res.RowsAffected)
-	if res.Error != nil || cursor.FromID == "" || h.Config == nil {
+	if res.Error != nil || cursor.FromID == "" || (h.DB == nil && h.Config == nil) {
 		return covered, res.Error
 	}
-	old := parseLifeCursor(h.getSettingValue("incr-cursor"))
+	old := parseLifeCursor(h.getRuntimeState("incr-cursor"))
 	if cursor.FromTime < old.FromTime || (old.FromID != "" && !eventIDNewer(cursor.FromID, old.FromID)) {
 		return covered, nil
 	}
-	return covered, h.Config.SaveSetting("incr-cursor", encodeLifeCursor(cursor))
+	return covered, h.saveRuntimeState("incr-cursor", encodeLifeCursor(cursor))
 }
 
 // rename115 重命名网盘文件（单个；批量场景用 rename115Batch）

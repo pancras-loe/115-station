@@ -90,6 +90,14 @@ type Setting struct {
 	Value string `json:"value" gorm:"type:text"` // JSON 配置
 }
 
+// RuntimeState 高频运行态水位（增量游标、通道降级、同步统计、Webhook 观测、通知去重台账等）。
+// 与用户静态配置 setting.yaml 解耦：后台任务只写 SQLite，不再高频反复重写 setting.yaml
+type RuntimeState struct {
+	Key       string    `json:"key" gorm:"primaryKey;size:128"`
+	Value     string    `json:"value" gorm:"type:text"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type ScrapeRule struct {
 	ID      uint   `json:"id" gorm:"primaryKey"`
 	Type    string `json:"type" gorm:"size:50;not null"` // recognizer, rename_rule, metadata, cleanup, category
@@ -842,6 +850,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&SyncTask{},
 		&TmdbConfig{},
 		&Setting{},
+		&RuntimeState{},
 		&ScrapeRule{},
 		&CategoryRule{},
 		&MediaLibrary{},

@@ -297,7 +297,7 @@ const offlineMineKey = "offline-mine"
 // offlineMineLoad 读取归属标记（map 指纹 → 提交时间戳；顺带清理 7 天前的旧标记）
 func offlineMineLoad(h *Handler) map[string]int64 {
 	marks := map[string]int64{}
-	if v := h.getSettingValue(offlineMineKey); v != "" {
+	if v := h.getRuntimeState(offlineMineKey); v != "" {
 		_ = json.Unmarshal([]byte(v), &marks)
 	}
 	cutoff := time.Now().Add(-7 * 24 * time.Hour).Unix()
@@ -331,7 +331,9 @@ func offlineMineLoad(h *Handler) map[string]int64 {
 
 func offlineMineSave(h *Handler, marks map[string]int64) {
 	b, _ := json.Marshal(marks)
-	h.Config.SaveSetting(offlineMineKey, string(b))
+	if err := h.saveRuntimeState(offlineMineKey, string(b)); err != nil {
+		log.Printf("[离线] ⚠ 保存归属标记失败: %v", err)
+	}
 }
 
 // offlineMineAdd 提交成功后登记任务指纹（magnet→btih、ed2k→hash、以及原始 URL）

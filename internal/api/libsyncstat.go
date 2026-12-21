@@ -52,10 +52,10 @@ func libSyncStatKey(t fullTarget) string {
 
 // saveLibSyncStats 合并这次的结果写回；不在配置里的库顺手去掉
 func (h *Handler) saveLibSyncStats(got map[string]libSyncStat) {
-	if h.Config == nil || len(got) == 0 {
+	if (h.DB == nil && h.Config == nil) || len(got) == 0 {
 		return
 	}
-	all := parseLibSyncStats(h.getSettingValue(libSyncStatsKey))
+	all := parseLibSyncStats(h.getRuntimeState(libSyncStatsKey))
 	for k, v := range got {
 		if v.LastScan == nil {
 			v.LastScan = all[k].LastScan
@@ -78,7 +78,7 @@ func (h *Handler) saveLibSyncStats(got map[string]libSyncStat) {
 		}
 	}
 	b, _ := json.Marshal(all)
-	if err := h.Config.SaveSetting(libSyncStatsKey, string(b)); err != nil {
+	if err := h.saveRuntimeState(libSyncStatsKey, string(b)); err != nil {
 		log.Printf("[同步] ○ 记录各库同步结果失败（只影响媒体库卡片上的显示）: %v", err)
 	}
 }
@@ -109,7 +109,7 @@ type fullLastScan struct {
 
 // saveFullLastScan 保留旧任务的全局后缀记录，供还没有逐库记录的老数据参考。
 func (h *Handler) saveFullLastScan(p fullParams, stats map[string]libSyncStat) {
-	if h.Config == nil || p.AcctOnly || p.Libraries != nil {
+	if (h.DB == nil && h.Config == nil) || p.AcctOnly || p.Libraries != nil {
 		return
 	}
 	ok := false
@@ -120,7 +120,7 @@ func (h *Handler) saveFullLastScan(p fullParams, stats map[string]libSyncStat) {
 		return
 	}
 	b, _ := json.Marshal(fullLastScan{At: time.Now().Unix(), VideoExt: p.VideoExt, ImageExt: p.ImageExt, DataExt: p.DataExt})
-	if err := h.Config.SaveSetting(fullLastScanKey, string(b)); err != nil {
+	if err := h.saveRuntimeState(fullLastScanKey, string(b)); err != nil {
 		log.Printf("[同步] ○ 记录本次全量的后缀失败（只影响下次开跑前的提示）: %v", err)
 	}
 }
