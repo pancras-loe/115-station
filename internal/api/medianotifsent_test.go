@@ -93,15 +93,15 @@ func TestSentPathMatchesDirectoryPrefix(t *testing.T) {
 
 // 路径归一与持久化：反斜杠、尾斜杠都能对上；跨实例（重启）从 setting 读回
 func TestSentPathNormalizeAndPersist(t *testing.T) {
-	cfg := sentPathTestEnv(t)
+	sentPathTestEnv(t)
 	markSentPaths([]string{`/media\电影\国际机场 (1970)/`})
 	if !embySentPathEcho("/media/电影/国际机场 (1970)") {
 		t.Fatal("反斜杠与尾斜杠归一后应命中同一条记录")
 	}
-	// 落盘：markSentPaths 第一次是紧急写（savedAt 为零 → 立即写）
-	raw := cfg.GetSetting(mediaNotifSentPathsKey)
+	// 落盘：markSentPaths 第一次是紧急写（savedAt 为零 → 立即写进 SQLite runtime_states）
+	raw := getRuntimeStateGlobal(mediaNotifSentPathsKey)
 	if raw == "" {
-		t.Fatal("台账应已落盘到 setting")
+		t.Fatal("台账应已落盘到运行态存储")
 	}
 	var v struct {
 		Items []sentPathRecord `json:"items"`

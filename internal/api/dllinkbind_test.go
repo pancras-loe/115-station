@@ -11,6 +11,8 @@ import (
 )
 
 func TestDlLinkBindAndLookup(t *testing.T) {
+	prevDB := model.DB
+	t.Cleanup(func() { model.DB = prevDB })
 	db, err := model.InitDB("file:dllinkbind_test?mode=memory&cache=shared")
 	if err != nil {
 		t.Fatalf("InitDB: %v", err)
@@ -117,6 +119,8 @@ func TestHasBindTypeConflict(t *testing.T) {
 }
 
 func TestInheritBoundMedia(t *testing.T) {
+	prevDB := model.DB
+	t.Cleanup(func() { model.DB = prevDB })
 	db, err := model.InitDB("file:dllinkbind_inherit?mode=memory&cache=shared")
 	if err != nil {
 		t.Fatalf("InitDB: %v", err)

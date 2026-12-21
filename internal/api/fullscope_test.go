@@ -117,7 +117,7 @@ func TestFullSelectionQueueAndExecution(t *testing.T) {
 			t.Fatalf("只应标记剧集库的失效 STRM：%+v", stale[i])
 		}
 	}
-	stats := parseLibSyncStats(h.getSettingValue(libSyncStatsKey))
+	stats := parseLibSyncStats(h.getRuntimeState(libSyncStatsKey))
 	if stats["10"].At != 100 || stats[acctLibKey(account.ID, "20")].LastScan == nil || len(stats) != 2 {
 		t.Fatalf("只应更新剧集库的扫描记录：%+v", stats)
 	}
@@ -174,7 +174,7 @@ func TestFullScopeCoverageAndEventBoundary(t *testing.T) {
 	if n, err := h.markEventsCoveredByFullSync(cursor, start); n != 1 || err != nil {
 		t.Fatalf("只应标记扫描前的主号事件，实际 %d 条：%v", n, err)
 	}
-	if got := parseLifeCursor(h.getSettingValue("incr-cursor")); got != cursor {
+	if got := parseLifeCursor(h.getRuntimeState("incr-cursor")); got != cursor {
 		t.Fatalf("预期游标 %+v，实际 %+v", cursor, got)
 	}
 }
