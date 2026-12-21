@@ -104,6 +104,9 @@ export interface SubmitBody {
   subdir?: string
   /** 115 分享不转存、直接生成分享 STRM（后端 sharestrm.go），只认自己贴的链接 */
   strm?: boolean
+  /** 搜索选片后提交时带的 TMDB 绑定，整理时直接继承以跳过重名人工确认 */
+  tmdb_id?: number
+  media_type?: 'movie' | 'tv' | ''
 }
 
 export interface SubmitResult {

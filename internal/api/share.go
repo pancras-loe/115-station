@@ -201,26 +201,32 @@ func (h *Handler) shareReceiveManual(shareURL, code, target, source string, orga
 }
 
 func (h *Handler) shareReceiveOpt(shareURL, code, target, source string, organize, manual bool) (msg string, success, fail int, err error) {
+	msg, success, fail, _, err = h.shareReceiveLinked(shareURL, code, target, source, organize, manual)
+	return
+}
+
+// shareReceiveLinked 同 shareReceiveOpt，另返回登记的来源链接 id（提交时绑定 TMDB 用）
+func (h *Handler) shareReceiveLinked(shareURL, code, target, source string, organize, manual bool) (msg string, success, fail int, linkID uint, err error) {
 	shareCode := extractShareCode(shareURL)
 	if shareCode == "" {
-		return "", 0, 0, fmt.Errorf("无法从链接解析分享码")
+		return "", 0, 0, 0, fmt.Errorf("无法从链接解析分享码")
 	}
 	// 提取码允许为空：无提取码分享直接转存（影巢解锁的资源可能不带访问码）
 	// 目标目录：参数优先，否则取分享同步配置的接收文件夹
 	if target == "" {
 		var err error
 		if target, err = h.defaultXferTarget(); err != nil {
-			return "", 0, 0, err
+			return "", 0, 0, 0, err
 		}
 	}
 	if target == "" {
-		return "", 0, 0, fmt.Errorf("未配置接收文件夹（分享同步卡）")
+		return "", 0, 0, 0, fmt.Errorf("未配置接收文件夹（分享同步卡）")
 	}
 	// 别的账号的库：目标是 a{账号}:{cid}，用那个账号的 Cookie 转存（xfertarget.go）
 	acct, target := splitXferTarget(target)
 	cookie, err := h.cookieOf(acct)
 	if err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, 0, err
 	}
 	req := struct {
 		Organize bool
@@ -231,10 +237,10 @@ func (h *Handler) shareReceiveOpt(shareURL, code, target, source string, organiz
 	// 1. 文件列表 + 分享信息（GET /share/snap，只看根这一层：转存顶层条目即整份分享）
 	allItems, shareTitle, err := shareList(shareCode, code, "0", cookie)
 	if err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, 0, err
 	}
 	if len(allItems) == 0 {
-		return "分享为空", 0, 0, nil
+		return "分享为空", 0, 0, 0, nil
 	}
 	log.Printf("[上传] ▣ 分享「%s」共 %d 项，开始转存...", shareTitle, len(allItems))
 
@@ -244,7 +250,7 @@ func (h *Handler) shareReceiveOpt(shareURL, code, target, source string, organiz
 		ids = append(ids, f.ID)
 	}
 	if err := shareReceive(shareCode, code, ids, target, cookie); err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, 0, err
 	}
 	success, fail = len(allItems), 0
 	msg = fmt.Sprintf("「%s」转存完成: 成功 %d（共 %d 项）", shareTitle, success, len(allItems))
@@ -258,7 +264,7 @@ func (h *Handler) shareReceiveOpt(shareURL, code, target, source string, organiz
 			names = append(names, it.Name)
 		}
 	}
-	linkID := dlLinkRecord(h, shareURL, "share", shareTitle, source, names)
+	linkID = dlLinkRecord(h, shareURL, "share", shareTitle, source, names)
 	if manual {
 		h.shareOutMark(linkID, code)
 	}
@@ -267,7 +273,7 @@ func (h *Handler) shareReceiveOpt(shareURL, code, target, source string, organiz
 	if success > 0 && req.Organize {
 		go h.triggerOrganizeAndSync()
 	}
-	return msg, success, fail, nil
+	return msg, success, fail, linkID, nil
 }
 
 // re115Share 115 分享链接（含 115cdn / anxia 新域名）；分享码可能带 - _

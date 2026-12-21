@@ -281,6 +281,11 @@ type DownloadLink struct {
 	ResultFids  string `json:"result_fids" gorm:"type:text"`
 	ResultNames string `json:"result_names" gorm:"type:text"`
 
+	// TmdbID / MediaType 提交时选定的影片（影视转存页 / 机器人选片后提交），
+	// 自动整理认领到这条来源链接时直接继承，避免重名影片反复弹人工确认（0 = 未绑定）
+	TmdbID    int    `json:"tmdb_id,omitempty"`
+	MediaType string `json:"media_type,omitempty" gorm:"size:16"` // movie / tv
+
 	// ShareOut 整理完后要把这条分享发去哪些站（re0 / dian，逗号分隔，见 api/shareout.go）。
 	// 提交时按当时的开关写下，之后改开关不影响已经提交的；空 = 不分享。
 	// Code 是分享的访问码：URL 不带访问码，发布要用，只在打了分享标记的行上存

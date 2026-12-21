@@ -268,6 +268,8 @@ async function act(it: ResourceItem, strm = false) {
       points: it.points ?? undefined,
       subdir: strm ? undefined : subdir.value || undefined,
       strm: strm || undefined,
+      tmdb_id: props.query.tmdb_id || undefined,
+      media_type: props.query.tmdb_id ? props.query.type || undefined : undefined,
     })
     if (r.open_url) window.open(r.open_url, '_blank', 'noopener')
     const text = r.message + (r.code ? `（提取码 ${r.code}）` : '')

@@ -103,6 +103,9 @@ type ResourceItem struct {
 
 	// files 癫影不解锁就给的文件清单（订阅付费解锁前按它核对缺集，subrun.go），不下发前端
 	files []string
+	// tmdbID / mediaType 机器人选片后提交时透传给 submitResource（不参与 JSON 序列化）
+	tmdbID    int
+	mediaType string
 }
 
 // resResult 一个来源的搜索结果；Note 是给人看的附加说明（如不太灵匹配到了哪部站内影片）
@@ -944,6 +947,9 @@ type resSubmitReq struct {
 	Subdir string `json:"subdir"`
 	// Strm 115 分享不转存、直接生成分享 STRM（sharestrm.go）。只收用户自己贴的链接
 	Strm bool `json:"strm,omitempty"`
+	// TmdbID / MediaType 搜索选片后提交时带的 TMDB 绑定，整理认领来源链接时直接继承（0 = 未绑定）
+	TmdbID    int    `json:"tmdb_id,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
 }
 
 type resSubmitResult struct {
@@ -1002,7 +1008,10 @@ func (h *Handler) submitResource(req resSubmitReq, submitter string) (resSubmitR
 	switch rl.Action {
 	case "transfer":
 		// 直接贴的链接（req.Source 为空）才可能分享出去；从资源站选的不分享（shareout.go）
-		msg, ok, fail, err := h.shareReceiveOpt(rl.URL, rl.Code, target, label, true, req.Source == "")
+		msg, ok, fail, linkID, err := h.shareReceiveLinked(rl.URL, rl.Code, target, label, true, req.Source == "")
+		if err == nil && linkID > 0 && req.TmdbID > 0 {
+			dlLinkBindTmdb(h.DB, linkID, req.TmdbID, req.MediaType)
+		}
 		if rl.Unlocked {
 			if err != nil {
 				// 积分已经花了：把链接交回去，用户还能自己转存
@@ -1025,14 +1034,22 @@ func (h *Handler) submitResource(req resSubmitReq, submitter string) (resSubmitR
 		if len(rl.More) > 0 {
 			// 癫影 / RE0 一条离线资源常是一批 ed2k（一集一条）：逐条提交，一条一个离线任务。
 			// 之前提交过的（115 报任务已存在）跳过、接着提交别的 —— 原来第一条撞上就整批返回，后面几集一条没提交
-			return h.submitOfflineBatch(append([]string{rl.URL}, rl.More...), target, label), nil
+			return h.submitOfflineBatch(append([]string{rl.URL}, rl.More...), target, label, req.TmdbID, req.MediaType), nil
 		}
-		submit := h.offlineSubmitCore
-		if req.Source == "" {
-			// 直接贴的链接才可能分享出去，同上面的分享转存
-			submit = h.offlineSubmitManual
+		status, msg, linkID := h.offlineSubmitLinked(rl.URL, target, label, true)
+		if status == http.StatusOK {
+			if req.Source == "" && shareOutOfflineKind(classifyLink(rl.URL)) {
+				// 直接贴的链接才可能分享出去，同上面的分享转存
+				h.shareOutMark(linkID, "")
+			}
+			if linkID > 0 && req.TmdbID > 0 {
+				dlLinkBindTmdb(h.DB, linkID, req.TmdbID, req.MediaType)
+			}
+		} else if status == http.StatusConflict && req.TmdbID > 0 {
+			// 115 已有任务：顺手给本地已有来源链接补上 TMDB 绑定
+			dlLinkBindTmdbByURL(h.DB, rl.URL, req.TmdbID, req.MediaType)
 		}
-		if status, msg := submit(rl.URL, target, label, true); status != http.StatusOK {
+		if status != http.StatusOK {
 			if rl.Unlocked {
 				// 积分已经花了：把链接交回去，用户还能自己提交离线
 				return resSubmitResult{Message: "已解锁，但提交离线失败：" + msg, OpenURL: rl.URL}, nil
@@ -1061,15 +1078,22 @@ func (h *Handler) submitResource(req resSubmitReq, submitter string) (resSubmitR
 }
 
 // submitOfflineBatch 一次解锁出的一批离线链接逐条提交（只在解锁之后用：积分已经花了，失败的链接要交回去）
-func (h *Handler) submitOfflineBatch(links []string, target, label string) resSubmitResult {
+func (h *Handler) submitOfflineBatch(links []string, target, label string, tmdbID int, mediaType string) resSubmitResult {
 	var failed []string
 	ok, dup := 0, 0
 	for _, l := range links {
-		switch status, msg := h.offlineSubmitCore(l, target, label, true); status {
+		status, msg, linkID := h.offlineSubmitLinked(l, target, label, true)
+		switch status {
 		case http.StatusOK:
 			ok++
+			if linkID > 0 && tmdbID > 0 {
+				dlLinkBindTmdb(h.DB, linkID, tmdbID, mediaType)
+			}
 		case http.StatusConflict:
 			dup++
+			if tmdbID > 0 {
+				dlLinkBindTmdbByURL(h.DB, l, tmdbID, mediaType)
+			}
 			log.Printf("[资源] ○ 115 上已有这条离线任务，跳过（%s）", truncateStr(l, 60))
 		default:
 			failed = append(failed, l)
@@ -1529,7 +1553,8 @@ func (h *Handler) botSubmitResource(it ResourceItem, reply func(...string), paid
 	}
 	// 免费 / 解锁过的、或用户在确认屏点了确认的，才带 confirm（resolveResourceLink 只认带 confirm 的解锁请求）
 	r, err := h.submitResource(resSubmitReq{Source: it.Source, Action: it.Action, URL: it.URL, Code: it.Code, Ref: it.Ref, Title: it.Title,
-		Confirm: it.Action == "unlock" && (re0BotFree(it) || paid), Points: it.Points}, "机器人")
+		Confirm: it.Action == "unlock" && (re0BotFree(it) || paid), Points: it.Points,
+		TmdbID: it.tmdbID, MediaType: it.mediaType}, "机器人")
 	if err != nil {
 		if it.Action == "transfer" {
 			reply("✗ 转存失败（部分内容可能已转存，请先看一眼网盘转存目录再决定是否重试）：" + err.Error())

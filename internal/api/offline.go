@@ -147,13 +147,26 @@ func (h *Handler) offlineSubmitTask(rawURL, target, source string, organize bool
 	// CMS 同款极速响应——秒传场景 ~15 秒即开始整理）；未命中则 60 秒后再试，
 	// 仍没好就交给守望者/离线任务监视器（下载完成时触发）
 	if organize {
-		go func() {
+		go func(linkID uint, acct uint, target, cookie string) {
+			syncBound := func() {
+				// 秒传可能在离线监视器 30 秒轮询前就触发整理：若这条链接绑定了 TMDB 且还没回填
+				// 产物 file_id，触发整理前顺手拉一次离线任务列表回填，确保整理能认领到绑定
+				if !dlLinkNeedsSync(h.DB, linkID) {
+					return
+				}
+				if tasks, err := fetchOfflineTaskList(cookie); err == nil {
+					for _, t := range tasks {
+						dlLinkSyncTask(h, t)
+					}
+				}
+			}
 			time.Sleep(10 * time.Second)
 			// 看提交的目标目录（可能是绑定了媒体库的转存子目录），不是转存目录根：
 			// 根下挂着绑定子目录时永远「有条目」，试探就失去意义
 			if cid := target; cid != "" {
 				if ops, err := h.opsFor(acct); err == nil {
 					if entries, _, lerr := ops.listEntries(cid, 0); lerr == nil && stagingTopCount(entries, stagingLibMap(loadStagingLibs())) > 0 {
+						syncBound()
 						log.Printf("[上传] 秒传命中（目标目录已有 %d 个条目），立即整理", len(entries))
 						h.triggerOrganizeAndSync()
 						return
@@ -161,8 +174,9 @@ func (h *Handler) offlineSubmitTask(rawURL, target, source string, organize bool
 				}
 			}
 			time.Sleep(50 * time.Second)
+			syncBound()
 			h.triggerOrganizeAndSync()
-		}()
+		}(linkID, acct, target, cookie)
 	}
 	return http.StatusOK, "离线下载任务已提交，下载完成后自动生成 STRM", linkID, resp.InfoHash
 }

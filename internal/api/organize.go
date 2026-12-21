@@ -122,9 +122,10 @@ type orgCtx struct {
 	probes    *probeSession
 	probesFor string
 
-	// top 正在处理的顶层条目名（processEntry 第 0 层设置）：容器目录里的子目录、
-	// 同前缀的兄弟散文件要靠它认来源链接（分享转存只记了顶层条目名）
-	top string
+	// top / topFid 正在处理的顶层条目名与 fid（processEntry 第 0 层设置）：容器目录里的子目录、
+	// 同前缀的兄弟散文件要靠它认来源链接（分享转存只记了顶层条目名，离线回填记了顶层 fid）
+	top    string
+	topFid string
 	// washChoice 洗版待确认上用户的回答（orgwashask.go）：force = 强制洗版（洗版换成 forceWashStrategy），
 	// skip = 不洗版（不再问，新的移进「已存在」文件夹）；空 = 还没问过，开着 wash_ask 时判输的照常停下来问
 	washChoice string
@@ -1467,6 +1468,8 @@ type dirEntry struct {
 	PickCode string // 文件 pickcode（散文件一条龙落盘写 STRM 直链要用）
 	// Parent 容器目录名（「美剧/狂飙 (2023)/…」里的「美剧」）。识别时作为最外层的路径上下文
 	Parent string
+	// MultiContainer 来自「多部合集容器目录」拆分的子条目：不继承顶层容器的来源 TMDB 绑定
+	MultiContainer bool
 }
 
 // redundantEntryRel 目录条目的垃圾在冗余下的相对目录：容器里拆出来的子条目带上父目录名
@@ -1853,7 +1856,11 @@ func processEntry(ctx *orgCtx, guards *orgGuards, entry dirEntry, depth int, suc
 	}
 	if depth == 0 {
 		ctx.top = entry.Name
-		defer func() { ctx.top = "" }()
+		ctx.topFid = entry.Fid
+		defer func() {
+			ctx.top = ""
+			ctx.topFid = ""
+		}()
 	}
 	if ref, ok := ctx.held[entry.Fid]; ok {
 		if ctx.cfg.ManualConfirm || ref.sticky() {
@@ -1908,9 +1915,11 @@ func processEntry(ctx *orgCtx, guards *orgGuards, entry dirEntry, depth int, suc
 		}
 		if !hasDirectVideo && len(subDirs) > 0 {
 			onLog(fmt.Sprintf("▣ %s/ 为容器目录（无直接视频，含 %d 个子目录），逐个处理", entry.Name, len(subDirs)))
+			multi := entry.MultiContainer || isMultiTitleContainer(subDirs)
 			recsBefore := len(ctx.sink.recordsSnapshot())
 			for _, child := range subDirs {
 				child.Parent = entry.Name
+				child.MultiContainer = multi
 				results = append(results, processEntry(ctx, guards, child, depth+1, successCount)...)
 			}
 			// 容器壳处理：重新列目录确认真的空了才移冗余；
@@ -2135,6 +2144,15 @@ func processDir(ctx *orgCtx, dir dirEntry, files []remoteFile) []OrganizeResult 
 		media = ctx.forced
 		onLog(fmt.Sprintf("✦ 人工确认: %s → %s (%s)", shortLogName(dir.Name), media.Title, media.Year))
 	} else {
+		bindNames := []string{dir.Name}
+		if !dir.MultiContainer && dir.Parent != "" {
+			bindNames = append(bindNames, dir.Parent)
+		}
+		if bound := ctx.inheritBoundMedia(shortLogName(dir.Name), dir.MultiContainer, []string{dir.Fid}, bindNames, videoFiles); bound != nil {
+			media = bound
+		}
+	}
+	if media == nil {
 		if parsed.Title == "" && parsed.TmdbID == 0 {
 			if ctx.holdable() {
 				return append(results, ctx.holdForConfirm(dir.Name+"/", dir.Fid, "dir", nil, parsed, mainVideo.Name,
@@ -3246,6 +3264,8 @@ func processSingleFile(ctx *orgCtx, f remoteFile) (OrganizeResult, *model.Organi
 	if ctx.forced != nil {
 		media = ctx.forced
 		onLog(fmt.Sprintf("✦ 人工确认: %s → %s (%s)", shortLogName(f.Name), media.Title, media.Year))
+	} else if bound := ctx.inheritBoundMedia(shortLogName(f.Name), false, []string{f.Fid}, []string{f.Name}, []remoteFile{f}); bound != nil {
+		media = bound
 	} else {
 		if parsed.Title == "" && parsed.TmdbID == 0 {
 			if ctx.holdable() {

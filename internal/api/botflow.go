@@ -455,7 +455,11 @@ func (h *Handler) botSubmitAt(f *botFlow, i int, io botIO, paid bool) botView {
 		f.sent = map[int]bool{}
 	}
 	f.sent[i] = true
-	if !botSubmit(h, f.items[i], io.say, paid) {
+	it := f.items[i]
+	if f.media.ID > 0 {
+		it.tmdbID, it.mediaType = f.media.ID, f.media.Type
+	}
+	if !botSubmit(h, it, io.say, paid) {
 		delete(f.sent, i)
 		return botView{}
 	}

@@ -37,6 +37,126 @@ const downloadLinkKeepDays = 90
 // 太长会让同名内容错认到陈年旧链接上
 const dlClaimWindow = 14 * 24 * time.Hour
 
+// dlBindClaimWindow 带 TMDB 绑定的精确 fid 认领窗口：冷门离线可能下很久，放宽到 30 天
+const dlBindClaimWindow = 30 * 24 * time.Hour
+
+// normBindMediaType 规范化绑定用的媒体类型；不是 movie / tv 一律返回空
+func normBindMediaType(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "movie":
+		return "movie"
+	case "tv":
+		return "tv"
+	default:
+		return ""
+	}
+}
+
+// dlLinkBindTmdb 把搜索选片时的 TMDB 条目绑到刚登记的来源链接上。
+// 失败只记日志，不影响下载/转存主流程
+func dlLinkBindTmdb(db *gorm.DB, linkID uint, tmdbID int, mediaType string) {
+	mt := normBindMediaType(mediaType)
+	if db == nil || linkID == 0 || tmdbID <= 0 || mt == "" {
+		return
+	}
+	if err := db.Model(&model.DownloadLink{}).Where("id = ?", linkID).
+		Updates(map[string]interface{}{"tmdb_id": tmdbID, "media_type": mt}).Error; err != nil {
+		log.Printf("[来源链接] ○ 绑定 TMDB 失败（link=%d tmdb=%d）: %v", linkID, tmdbID, err)
+	}
+}
+
+// dlLinkBindTmdbByURL 115 离线报「任务已存在（409）」时没有新建 DownloadLink，
+// 按链接指纹（磁力 btih / ed2k hash）或原 URL 给最近一条已有记录补上 TMDB 绑定
+func dlLinkBindTmdbByURL(db *gorm.DB, rawURL string, tmdbID int, mediaType string) {
+	mt := normBindMediaType(mediaType)
+	if db == nil || rawURL == "" || tmdbID <= 0 || mt == "" {
+		return
+	}
+	var row model.DownloadLink
+	if hash := linkHashOf(rawURL); hash != "" {
+		if db.Where("hash = ?", hash).Order("id DESC").First(&row).Error == nil {
+			dlLinkBindTmdb(db, row.ID, tmdbID, mt)
+			return
+		}
+	}
+	if db.Where("url = ?", truncateStr(rawURL, 1000)).Order("id DESC").First(&row).Error == nil {
+		dlLinkBindTmdb(db, row.ID, tmdbID, mt)
+	}
+}
+
+// dlLinkNeedsSync 判断这条来源链接是否绑定了 TMDB 且还没回填产物 fid（秒传竞态兜底用）
+func dlLinkNeedsSync(db *gorm.DB, linkID uint) bool {
+	if db == nil || linkID == 0 {
+		return false
+	}
+	var row model.DownloadLink
+	if db.Select("id, tmdb_id, result_fids").First(&row, linkID).Error != nil {
+		return false
+	}
+	return row.TmdbID > 0 && len(unmarshalStrs(row.ResultFids)) == 0
+}
+
+// dlLinkTmdbFor 查待整理条目是否命中了带 TMDB 绑定的来源链接（纯本地 DB 查询，零 115 请求）。
+// fid 精确优先（30 天窗口），名字兜底（14 天窗口），新的优先。
+func dlLinkTmdbFor(db *gorm.DB, fids []string, names []string) (tmdbID int, mediaType string, ok bool) {
+	if db == nil {
+		return 0, "", false
+	}
+	now := time.Now()
+	var rows []model.DownloadLink
+	if err := db.Where("tmdb_id > 0 AND created_at > ?", now.Add(-dlBindClaimWindow)).
+		Order("id DESC").Limit(200).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return 0, "", false
+	}
+	fidSet := map[string]bool{}
+	for _, f := range fids {
+		if f = strings.TrimSpace(f); f != "" {
+			fidSet[f] = true
+		}
+	}
+	if len(fidSet) > 0 {
+		for _, row := range rows {
+			mt := normBindMediaType(row.MediaType)
+			if mt == "" {
+				continue
+			}
+			for _, rf := range unmarshalStrs(row.ResultFids) {
+				if rf != "" && fidSet[rf] {
+					return row.TmdbID, mt, true
+				}
+			}
+		}
+	}
+	nameSet := map[string]bool{}
+	for _, n := range names {
+		if n = strings.TrimSuffix(strings.TrimSpace(n), "/"); n != "" {
+			nameSet[n] = true
+		}
+	}
+	if len(nameSet) == 0 {
+		return 0, "", false
+	}
+	nameCutoff := now.Add(-dlClaimWindow)
+	for _, row := range rows {
+		if !row.CreatedAt.IsZero() && row.CreatedAt.Before(nameCutoff) {
+			continue
+		}
+		mt := normBindMediaType(row.MediaType)
+		if mt == "" {
+			continue
+		}
+		for _, rn := range unmarshalStrs(row.ResultNames) {
+			if nameSet[strings.TrimSuffix(strings.TrimSpace(rn), "/")] {
+				return row.TmdbID, mt, true
+			}
+		}
+		if row.Name != "" && nameSet[strings.TrimSuffix(strings.TrimSpace(row.Name), "/")] {
+			return row.TmdbID, mt, true
+		}
+	}
+	return 0, "", false
+}
+
 // downloadLinkName 只取链接自带的文件名；磁力名称由现有任务监视器回填。
 func downloadLinkName(raw string) string {
 	lower := strings.ToLower(raw)
