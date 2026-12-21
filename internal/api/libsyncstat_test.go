@@ -38,7 +38,7 @@ func TestSaveLibSyncStatsMergesAndPrunes(t *testing.T) {
 	_ = cfg.SaveSetting(libSyncStatsKey, `{"200":{"at":1,"ok":true,"videos":5},"300":{"at":1,"ok":true}}`)
 
 	h.saveLibSyncStats(map[string]libSyncStat{"100": {At: 2, OK: true, Videos: 7}, "a2:9": {At: 2, Error: "x"}})
-	got := parseLibSyncStats(cfg.GetSetting(libSyncStatsKey))
+	got := parseLibSyncStats(h.getRuntimeState(libSyncStatsKey))
 	if got["100"].Videos != 7 || got["200"].Videos != 5 || got["a2:9"].Error != "x" {
 		t.Fatalf("应合并（这次没同步的库留着上次的）：%+v", got)
 	}
