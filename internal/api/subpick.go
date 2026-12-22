@@ -456,8 +456,12 @@ func planSubCandidates(items []ResourceItem, c subPickCtx) (cands []subCand, ove
 					}
 					// 网页通道没读到预览（浏览器 / 登录 / 站点改版）：看不到文件就不花积分（维护者定的），不退回按标题判，
 					// 留给用户在找资源里手动解锁
-					if errors.Is(err, errRe0NoPreview) || errors.Is(err, errHdhavenNoPreview) {
-						c.skip("要花积分、没读到文件预览")
+					if errors.Is(err, errRe0NoPreview) {
+						c.skip("要花积分、没读到 RE0 文件预览")
+						continue
+					}
+					if errors.Is(err, errHdhavenNoPreview) {
+						c.skip("要花积分、没读到栖影文件预览")
 						continue
 					}
 					// 这一轮预览额度用完了：下一轮再看，不按标题判（2026-10-24 现场：额度被缓存里早就判过没用的几条占满，
