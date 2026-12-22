@@ -11,6 +11,7 @@ import TgSource from '@/components/transfer/sources/TgSource.vue'
 import MukakuSource from '@/components/transfer/sources/MukakuSource.vue'
 import Re0Source from '@/components/transfer/sources/Re0Source.vue'
 import DianSource from '@/components/transfer/sources/DianSource.vue'
+import HdhavenSource from '@/components/transfer/sources/HdhavenSource.vue'
 import FolderSettings from './FolderSettings.vue'
 import SubSettings, { type SubSettingsSec as SubSec } from '@/pages/subscribe/SubSettings.vue'
 import { transferApi } from '@/api'
@@ -48,6 +49,7 @@ const SOURCES: { key: SourceKey; title: string; hint: string }[] = [
   { key: 'mukaku', title: '不太灵影视', hint: '站内资源需 VIP Token' },
   { key: 're0', title: 'RE0', hint: '账号密码网页登录，解锁花站内积分' },
   { key: 'dian', title: '癫影', hint: 'm.dian115.com，账号密码网页登录，解锁花站内积分' },
+  { key: 'hdhaven', title: '栖影', hint: 'hdhaven.com，账号密码网页登录，解锁花站内积分' },
 ]
 const SUB_SECS: { key: SubSec; title: string }[] = [
   { key: 'check', title: '检查计划' },
@@ -141,6 +143,7 @@ const subSec = computed(() => SUB_SECS.find((s) => s.key === sec.value)?.key)
         <MukakuSource v-else-if="source.key === 'mukaku'" @changed="reload" />
         <Re0Source v-else-if="source.key === 're0'" @changed="reload" />
         <DianSource v-else-if="source.key === 'dian'" @changed="reload" />
+        <HdhavenSource v-else-if="source.key === 'hdhaven'" @changed="reload" />
       </SectionCard>
 
       <!-- 订阅设置整存整取：保持挂载，小节之间切换不丢没保存的改动 -->

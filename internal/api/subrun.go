@@ -192,8 +192,9 @@ type subRunner struct {
 	washSub   uint
 	washBeats func(k epKey, f washFile) bool
 	searched  map[uint]subSearchHit // 一轮里每个订阅只搜一次：补缺集与洗版共用
-	re0Left   int                   // 今天还能自动解锁多少 RE0 积分，<0 = 不限
-	dianLeft  int                   // 癫影同上（两个站的积分各算各的）
+	re0Left     int // 今天还能自动解锁多少 RE0 积分，<0 = 不限
+	dianLeft    int // 癫影同上（各站的积分各算各的）
+	hdhavenLeft int // 栖影同上
 	// stopPaid 解锁报了积分不足 / 没登录的来源：这一轮不再在这个来源付费解锁
 	stopPaid map[string]bool
 	// paidSubs 这一轮已经付费解锁过的订阅：补缺与洗版合起来一个订阅一轮最多付费 1 条
@@ -220,6 +221,9 @@ type subRunner struct {
 	re0Files func(slug string) (*re0Preview, error)
 	// re0Cached 这条资源的预览缓存里有没有：有的不占一轮的预览额度；nil = 都算没有
 	re0Cached func(slug string) bool
+	// hdhavenFiles 栖影文件预览（付费解锁前核对缺集）；nil = 不预览
+	hdhavenFiles  func(slug string) (*re0Preview, error)
+	hdhavenCached func(slug string) bool
 	// identity 订阅这一部的形态与同名条目（subtwin.go）；nil = 不查（测试）
 	identity func(sub *model.Subscription) (subIdentity, error)
 	// sleep 两条资源之间的冷却（subSleep）；nil = 不歇（测试）
@@ -282,7 +286,7 @@ func newSubRunner(h *Handler) (*subRunner, error) {
 		return nil, err
 	}
 	cfg := loadSubscribeCfg()
-	r := &subRunner{h: h, cfg: cfg, tc: tc, target: h.shareFolderCid(), now: time.Now, re0Left: -1, dianLeft: -1, sleep: subSleep, holdWrap: true}
+	r := &subRunner{h: h, cfg: cfg, tc: tc, target: h.shareFolderCid(), now: time.Now, re0Left: -1, dianLeft: -1, hdhavenLeft: -1, sleep: subSleep, holdWrap: true}
 	// 媒体库表（V2）：转存目录是库的转存文件夹，默认进哪个库见 subTargetLib（xfertarget.go）
 	if libs := loadLibraries(); len(libs) > 0 {
 		l, err := h.subTargetLib("", cfg.Subdir, libs)
@@ -308,6 +312,9 @@ func newSubRunner(h *Handler) (*subRunner, error) {
 	if cfg.DianDailyBudget > 0 {
 		r.dianLeft = max(cfg.DianDailyBudget-subPointsSpentToday(h, time.Now(), "dian"), 0)
 	}
+	if cfg.HdhavenDailyBudget > 0 {
+		r.hdhavenLeft = max(cfg.HdhavenDailyBudget-subPointsSpentToday(h, time.Now(), "hdhaven"), 0)
+	}
 	r.search = r.searchAll
 	r.mkdir = ops.mkdir
 	r.rmdir = func(cid string) error { return ops.deleteFiles([]string{cid}) }
@@ -331,6 +338,8 @@ func newSubRunner(h *Handler) (*subRunner, error) {
 	r.identity = func(sub *model.Subscription) (subIdentity, error) { return subIdentityOf(r.tc, sub) }
 	r.re0Files = func(slug string) (*re0Preview, error) { return re0PreviewFiles(h, slug) }
 	r.re0Cached = re0PreviewCached
+	r.hdhavenFiles = hdhavenPreviewFiles
+	r.hdhavenCached = hdhavenPreviewCached
 	return r, nil
 }
 
@@ -351,17 +360,26 @@ func (r *subRunner) canPay(sub *model.Subscription, c subCand) bool {
 
 // paidLeft 这个来源今天还能自动解锁多少积分，<0 = 不限
 func (r *subRunner) paidLeft(src string) int {
-	if src == "dian" {
+	switch src {
+	case "dian":
 		return r.dianLeft
+	case "hdhaven":
+		return r.hdhavenLeft
 	}
 	return r.re0Left
 }
 
 // paidSpend 记一笔自动解锁花掉的积分
 func (r *subRunner) paidSpend(src string, n int) {
-	if src == "dian" {
+	switch src {
+	case "dian":
 		if r.dianLeft >= 0 {
 			r.dianLeft = max(r.dianLeft-n, 0)
+		}
+		return
+	case "hdhaven":
+		if r.hdhavenLeft >= 0 {
+			r.hdhavenLeft = max(r.hdhavenLeft-n, 0)
 		}
 		return
 	}
@@ -372,8 +390,11 @@ func (r *subRunner) paidSpend(src string, n int) {
 
 // paidCfg 这个来源的单条上限与每日预算
 func (r *subRunner) paidCfg(src string) (unlockMax, budget int) {
-	if src == "dian" {
+	switch src {
+	case "dian":
 		return r.cfg.DianUnlockMax, r.cfg.DianDailyBudget
+	case "hdhaven":
+		return r.cfg.HdhavenUnlockMax, r.cfg.HdhavenDailyBudget
 	}
 	return r.cfg.Re0UnlockMax, r.cfg.Re0DailyBudget
 }
@@ -658,6 +679,7 @@ func (r *subRunner) searchAndSubmit(sub *model.Subscription, ev subEval, item *s
 		Include: splitKeywords(sub.Include),
 		Cond:    subCondOf(r.cfg, sub.Cond), Identity: identity,
 		Re0Max: r.cfg.Re0UnlockMax, Re0Left: r.re0Left, DianMax: r.cfg.DianUnlockMax, DianLeft: r.dianLeft,
+		HdhavenMax: r.cfg.HdhavenUnlockMax, HdhavenLeft: r.hdhavenLeft,
 		OfflineMode: r.cfg.offlineModeOf(sub), OfflineWait: time.Duration(r.cfg.OfflineWaitHours) * time.Hour,
 		MissingAir: ev.MissingAir, Skipped: map[string]int{}, Dropped: map[string]int{}, Prio: r.priorityOf(sub),
 	}
@@ -1100,13 +1122,46 @@ var errSubPreviewLater = errors.New("这一轮预览次数用完")
 
 // re0PreviewFn 给挑选用的预览：列预览 → 和真正转存同一套按集挑（sharePickOpts）→ 能补上的集
 func (r *subRunner) re0PreviewFn(sub *model.Subscription, missing map[epKey]bool) func(ResourceItem) ([]epKey, string, error) {
-	if r.re0Files == nil {
+	if r.re0Files == nil && r.hdhavenFiles == nil {
 		return nil
 	}
 	used := 0
 	return func(it ResourceItem) ([]epKey, string, error) {
 		if it.Source == "dian" {
 			return r.dianPreview(sub, it, missing)
+		}
+		if it.Source == "hdhaven" {
+			if r.hdhavenFiles == nil || it.Ref == "" {
+				return nil, "", errSubPreviewOff
+			}
+			if r.hdhavenCached == nil || !r.hdhavenCached(it.Ref) {
+				if used >= subRe0PreviewMax {
+					return nil, "", errSubPreviewLater
+				}
+				used++
+			}
+			subLane.setSub("预览栖影文件", 0, 0, truncateStr(it.Title, 40))
+			p, err := r.hdhavenFiles(it.Ref)
+			if err != nil {
+				then := "按标题判"
+				if errors.Is(err, errHdhavenNoPreview) {
+					then = "不花积分"
+				}
+				log.Printf("[订阅] ○ 《%s》栖影文件预览不可用，%s「%s」: %v", sub.Title, then, truncateStr(it.Title, 50), err)
+				return nil, "", err
+			}
+			pick := pickShareEpisodes(p.Entries, r.sharePickOpts(sub, it, missing))
+			if len(pick.Picks) == 0 {
+				log.Printf("[订阅] ○ 《%s》栖影「%s」文件预览里没有能用的：%s", sub.Title, truncateStr(it.Title, 50), pick.summary())
+				if len(pick.Rejected) > 0 {
+					return nil, "不符合资源条件", nil
+				}
+				return nil, "里没有缺的集", nil
+			}
+			if sub.MediaType == "movie" {
+				return []epKey{{}}, "", nil
+			}
+			return pick.Covered, "", nil
 		}
 		if it.Ref == "" {
 			return nil, "", errSubPreviewOff

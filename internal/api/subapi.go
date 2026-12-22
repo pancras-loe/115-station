@@ -595,12 +595,13 @@ func (h *Handler) SubTmdbSeasons(c *gin.Context) {
 // SubscribeGetConfig GET /subscribe/config
 func (h *Handler) SubscribeGetConfig(c *gin.Context) {
 	cfg := loadSubscribeCfg()
-	spent, dianSpent := 0, 0
+	spent, dianSpent, hdhavenSpent := 0, 0, 0
 	if h.DB != nil {
 		spent = subPointsSpentToday(h, time.Now(), "re0")
 		dianSpent = subPointsSpentToday(h, time.Now(), "dian")
+		hdhavenSpent = subPointsSpentToday(h, time.Now(), "hdhaven")
 	}
-	c.JSON(http.StatusOK, gin.H{"data": cfg, "re0_spent_today": spent, "dian_spent_today": dianSpent})
+	c.JSON(http.StatusOK, gin.H{"data": cfg, "re0_spent_today": spent, "dian_spent_today": dianSpent, "hdhaven_spent_today": hdhavenSpent})
 }
 
 // SubscribeSaveConfig POST /subscribe/config
@@ -645,6 +646,8 @@ func (h *Handler) SubscribeSaveUnlock(c *gin.Context) {
 		cfg.Re0UnlockMax, cfg.Re0DailyBudget = req.UnlockMax, req.DailyBudget
 	case "dian":
 		cfg.DianUnlockMax, cfg.DianDailyBudget = req.UnlockMax, req.DailyBudget
+	case "hdhaven":
+		cfg.HdhavenUnlockMax, cfg.HdhavenDailyBudget = req.UnlockMax, req.DailyBudget
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "不认识的站点"})
 		return

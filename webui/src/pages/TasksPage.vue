@@ -53,7 +53,7 @@ async function loadShareOut() {
     shareOut.value = {
       total: rec.counts?.all ?? 0,
       failed: rec.counts?.failed ?? 0,
-      enabled: !!cfg.re0?.enabled || !!cfg.dian?.enabled,
+      enabled: !!cfg.re0?.enabled || !!cfg.dian?.enabled || !!cfg.hdhaven?.enabled,
     }
   } catch {
     // 拉不到不影响页面其余部分

@@ -39,8 +39,9 @@ import (
 )
 
 const (
-	shareOutSiteRe0  = "re0"
-	shareOutSiteDian = "dian"
+	shareOutSiteRe0     = "re0"
+	shareOutSiteDian    = "dian"
+	shareOutSiteHdhaven = "hdhaven"
 
 	shareOutStatusDone    = "done"
 	shareOutStatusSkipped = "skipped"
@@ -55,7 +56,7 @@ const (
 	shareOutBatchMax    = 500              // 一条分享最多放几条离线链接（癫影前端的上限）
 )
 
-var shareOutSites = []string{shareOutSiteRe0, shareOutSiteDian}
+var shareOutSites = []string{shareOutSiteRe0, shareOutSiteDian, shareOutSiteHdhaven}
 
 // shareOutSiteCfg 一个站的分享设置
 type shareOutSiteCfg struct {
@@ -68,13 +69,17 @@ type shareOutSiteCfg struct {
 
 // shareOutCfg setting key `shareout`。单独一个 key，不塞进 re0 / dian：那两个的保存接口整份覆盖，混在一起会互相冲掉
 type shareOutCfg struct {
-	Re0  shareOutSiteCfg `json:"re0"`
-	Dian shareOutSiteCfg `json:"dian"`
+	Re0     shareOutSiteCfg `json:"re0"`
+	Dian    shareOutSiteCfg `json:"dian"`
+	Hdhaven shareOutSiteCfg `json:"hdhaven"`
 }
 
 func (c shareOutCfg) site(s string) shareOutSiteCfg {
-	if s == shareOutSiteDian {
+	switch s {
+	case shareOutSiteDian:
 		return c.Dian
+	case shareOutSiteHdhaven:
+		return c.Hdhaven
 	}
 	return c.Re0
 }
@@ -496,8 +501,9 @@ func shareOutSkipf(format string, args ...any) error {
 
 // shareOutPublishers 各站的发布函数（变量：测试里换成假的）
 var shareOutPublishers = map[string]shareOutPublisher{
-	shareOutSiteRe0:  re0PublishShare,
-	shareOutSiteDian: dianPublishShare,
+	shareOutSiteRe0:     re0PublishShare,
+	shareOutSiteDian:    dianPublishShare,
+	shareOutSiteHdhaven: hdhavenPublishShare,
 }
 
 func (h *Handler) shareOutRun(now time.Time) {
@@ -669,7 +675,7 @@ func (h *Handler) shareOutSend(u shareOutUnit, sites []string, have map[uint]map
 			case u.V.Skip != "":
 				row.Status, row.Message = shareOutStatusSkipped, u.V.Skip
 			case h.shareOutFromSite(row.ShareCode):
-				row.Status, row.Message = shareOutStatusSkipped, "这条链接是从 RE0 / 癫影拿到的，两站都不收重复链接"
+				row.Status, row.Message = shareOutStatusSkipped, "这条链接是从 RE0 / 癫影 / 栖影拿到的，各站都不收重复链接"
 			case h.shareOutSentBefore(site, row.ShareCode, l.ID):
 				row.Status, row.Message = shareOutStatusSkipped, "这条链接之前已经发过"
 			default:
@@ -752,11 +758,11 @@ func (h *Handler) shareOutFromSite(shareCode string) bool {
 		return false
 	}
 	var n int64
-	h.DB.Model(&model.DownloadLink{}).Where("id IN ? AND source IN ?", ids, []string{"RE0", "影巢", "癫影"}).Count(&n)
+	h.DB.Model(&model.DownloadLink{}).Where("id IN ? AND source IN ?", ids, []string{"RE0", "影巢", "癫影", "栖影"}).Count(&n)
 	if n > 0 {
 		return true
 	}
-	h.DB.Model(&model.SubAttempt{}).Where("link_id IN ? AND source IN ?", ids, []string{"re0", "dian"}).Count(&n)
+	h.DB.Model(&model.SubAttempt{}).Where("link_id IN ? AND source IN ?", ids, []string{"re0", "dian", "hdhaven"}).Count(&n)
 	return n > 0
 }
 
@@ -784,8 +790,11 @@ func shareOutRefusal(site, msg string) error {
 }
 
 func shareOutSiteLabel(site string) string {
-	if site == shareOutSiteDian {
+	switch site {
+	case shareOutSiteDian:
 		return "癫影"
+	case shareOutSiteHdhaven:
+		return "栖影"
 	}
 	return "RE0"
 }
@@ -814,25 +823,28 @@ func attachShareOuts(db *gorm.DB, links map[uint]*model.DownloadLink) {
 
 // ---------- 接口 ----------
 
-// ShareOutGetConfig GET /shareout/config：两站的分享设置，外加 RE0 现在走哪条通道（界面提示用）
+// ShareOutGetConfig GET /shareout/config：各站的分享设置，外加 RE0 现在走哪条通道（界面提示用）
 func (h *Handler) ShareOutGetConfig(c *gin.Context) {
 	rc := loadRe0Cfg()
+	sc := loadShareOutCfg()
 	c.JSON(http.StatusOK, gin.H{
-		"re0":             loadShareOutCfg().Re0,
-		"dian":            loadShareOutCfg().Dian,
-		"re0_channel":     re0Channel(rc),
-		"re0_ready":       re0ShareReady(rc),
-		"dian_configured": dianConfigured(loadDianCfg()),
+		"re0":                sc.Re0,
+		"dian":               sc.Dian,
+		"hdhaven":            sc.Hdhaven,
+		"re0_channel":        re0Channel(rc),
+		"re0_ready":          re0ShareReady(rc),
+		"dian_configured":    dianConfigured(loadDianCfg()),
+		"hdhaven_configured": hdhavenConfigured(loadHdhavenCfg()),
 	})
 }
 
-// ShareOutSaveConfig POST /shareout/config {site, enabled, unlock_points, anonymous}：只改这一个站，另一个站原样保留
+// ShareOutSaveConfig POST /shareout/config {site, enabled, unlock_points, anonymous}：只改这一个站，其余原样保留
 func (h *Handler) ShareOutSaveConfig(c *gin.Context) {
 	var req struct {
 		Site string `json:"site"`
 		shareOutSiteCfg
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || (req.Site != shareOutSiteRe0 && req.Site != shareOutSiteDian) {
+	if err := c.ShouldBindJSON(&req); err != nil || (req.Site != shareOutSiteRe0 && req.Site != shareOutSiteDian && req.Site != shareOutSiteHdhaven) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 		return
 	}
@@ -842,10 +854,14 @@ func (h *Handler) ShareOutSaveConfig(c *gin.Context) {
 	}
 	cfg := loadShareOutCfg()
 	sc := req.shareOutSiteCfg
-	if req.Site == shareOutSiteDian {
+	switch req.Site {
+	case shareOutSiteDian:
 		sc.Anonymous = false
 		cfg.Dian = sc
-	} else {
+	case shareOutSiteHdhaven:
+		sc.Anonymous = false
+		cfg.Hdhaven = sc
+	default:
 		cfg.Re0 = sc
 	}
 	if err := saveShareOutCfg(cfg); err != nil {

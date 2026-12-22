@@ -79,9 +79,12 @@ type subscribeCfg struct {
 	Re0UnlockMax   int `json:"re0_unlock_max"`
 	Re0DailyBudget int `json:"re0_daily_budget"`
 	// 癫影自动解锁：口径同 RE0，两个站的积分各算各的（维护者定的），所以上限与预算分开设
-	DianUnlockMax   int    `json:"dian_unlock_max"`
-	DianDailyBudget int    `json:"dian_daily_budget"`
-	ExcludeDefault  string `json:"exclude_default"` // 内置排除词，订阅自己的 Exclude 叠加在上面
+	DianUnlockMax   int `json:"dian_unlock_max"`
+	DianDailyBudget int `json:"dian_daily_budget"`
+	// 栖影自动解锁：同上，积分单独计算
+	HdhavenUnlockMax   int    `json:"hdhaven_unlock_max"`
+	HdhavenDailyBudget int    `json:"hdhaven_daily_budget"`
+	ExcludeDefault     string `json:"exclude_default"` // 内置排除词，订阅自己的 Exclude 叠加在上面
 	Notify          string `json:"notify"`          // 推哪几类通知：created,submit,ingested,done,stalled,paid
 	// NotifyVer 通知类型清单的版本：新增类型时加一，老配置读出来时把新类型补进 Notify。
 	// 不补的话已保存过设置的用户永远收不到新加的那类（Notify 是整串存的）
@@ -218,6 +221,12 @@ func normalizeSubscribeCfg(c subscribeCfg) subscribeCfg {
 	}
 	if c.DianDailyBudget < 0 {
 		c.DianDailyBudget = 0
+	}
+	if c.HdhavenUnlockMax < 0 {
+		c.HdhavenUnlockMax = 0
+	}
+	if c.HdhavenDailyBudget < 0 {
+		c.HdhavenDailyBudget = 0
 	}
 	c.ExcludeDefault = strings.TrimSpace(c.ExcludeDefault)
 	if !validSubOfflineMode(c.OfflineMode) {

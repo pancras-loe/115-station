@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"115-station/internal/model"
@@ -51,6 +52,13 @@ func shareOutSiteURL(o model.ShareOut, re0Base string) string {
 		// 站点的资源页是 /r/{key}，key 与列资源用的同一套编码（前端 An(mediaType, id)）
 		if o.TmdbID > 0 && o.MediaType != "" {
 			return dianBase + "/r/" + dianResourceKey(o.MediaType, o.TmdbID)
+		}
+	case shareOutSiteHdhaven:
+		if re0SlugLike.MatchString(o.Ref) {
+			return hdhavenBase + "/resource/115/" + strings.ReplaceAll(o.Ref, "-", "")
+		}
+		if o.TmdbID > 0 && o.MediaType != "" {
+			return fmt.Sprintf("%s/media/%s/%d#resources", hdhavenBase, o.MediaType, o.TmdbID)
 		}
 	}
 	return ""

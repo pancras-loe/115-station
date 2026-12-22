@@ -20,18 +20,23 @@ const form = ref<ShareOutSiteCfg>({ enabled: false, unlock_points: 0, anonymous:
 const saving = ref(false)
 const dirty = ref(false)
 
-const label = computed(() => (props.site === 'dian' ? '癫影' : 'RE0'))
+const label = computed(() => (props.site === 'dian' ? '癫影' : props.site === 'hdhaven' ? '栖影' : 'RE0'))
 // 发不了的原因：开着开关也只会记一笔「跳过」，提前说清楚
 const blocked = computed(() => {
   if (!all.value) return ''
   if (props.site === 'dian') return all.value.dian_configured ? '' : '先在上面填好癫影账号'
+  if (props.site === 'hdhaven') return all.value.hdhaven_configured ? '' : '先在上面填好栖影账号'
   return all.value.re0_ready
 })
 const tip = computed(
   () =>
     `只管你自己贴的 115 分享和 ed2k / 磁力（链接转存页、机器人里贴链接；同一部前后脚贴的几条离线链接合成一条分享），从资源站选的、订阅转存的都不分享。` +
     `等整理认出是哪一部之后才发布到${label.value}上；一条链接整理出好几部（合集）不发，同一条分享只发一次。` +
-    (props.site === 'dian' ? '癫影要求 115 分享带访问码、文件名里认得出分辨率，不满足的跳过。' : '') +
+    (props.site === 'dian'
+      ? '癫影要求 115 分享带访问码、文件名里认得出分辨率，不满足的跳过。'
+      : props.site === 'hdhaven'
+        ? '栖影支持 115 分享与 ED2K，不支持发布磁力链接。'
+        : '') +
     `结果显示在整理记录的来源链接旁边。搬运别人的分享可能违反站规，请先看清站点规则。`,
 )
 

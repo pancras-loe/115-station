@@ -185,8 +185,10 @@ type subPickCtx struct {
 	Identity *subIdentity
 	Re0Max   int // RE0 单条自动解锁上限，0 = 不自动解锁
 	Re0Left  int // 今天还能花多少，<0 = 不限
-	DianMax  int // 癫影：同上，积分与 RE0 分开算
-	DianLeft int
+	DianMax     int // 癫影：同上，积分与 RE0 分开算
+	DianLeft    int
+	HdhavenMax  int // 栖影：同上，积分单独算
+	HdhavenLeft int
 	// Re0Preview 付费解锁前看一眼 RE0 的文件预览：返回按文件能补上的缺集（电影挑得出能用的视频就是一个零值），
 	// 一集都补不上时 why 说明原因；err 非空 = 预览不可用，退回按标题判。nil = 不预览（测试 / 没接）
 	Re0Preview func(it ResourceItem) (covered []epKey, why string, err error)
@@ -205,10 +207,13 @@ type subPickCtx struct {
 	Dropped map[string]int
 }
 
-// paidCap 这个来源的单条自动解锁上限与今天还能花多少（RE0 / 癫影各算各的）
+// paidCap 这个来源的单条自动解锁上限与今天还能花多少（RE0 / 癫影 / 栖影各算各的）
 func (c subPickCtx) paidCap(src string) (max, left int) {
-	if src == "dian" {
+	switch src {
+	case "dian":
 		return c.DianMax, c.DianLeft
+	case "hdhaven":
+		return c.HdhavenMax, c.HdhavenLeft
 	}
 	return c.Re0Max, c.Re0Left
 }
@@ -451,8 +456,8 @@ func planSubCandidates(items []ResourceItem, c subPickCtx) (cands []subCand, ove
 					}
 					// 网页通道没读到预览（浏览器 / 登录 / 站点改版）：看不到文件就不花积分（维护者定的），不退回按标题判，
 					// 留给用户在找资源里手动解锁
-					if errors.Is(err, errRe0NoPreview) {
-						c.skip("要花积分、没读到 RE0 文件预览")
+					if errors.Is(err, errRe0NoPreview) || errors.Is(err, errHdhavenNoPreview) {
+						c.skip("要花积分、没读到文件预览")
 						continue
 					}
 					// 这一轮预览额度用完了：下一轮再看，不按标题判（2026-10-24 现场：额度被缓存里早就判过没用的几条占满，

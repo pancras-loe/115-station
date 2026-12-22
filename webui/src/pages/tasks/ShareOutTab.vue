@@ -87,7 +87,7 @@ function onSize(s: number) {
   void load()
 }
 
-const siteName = (s: ShareOutRecord['site']) => (s === 'dian' ? '癫影' : 'RE0')
+const siteName = (s: ShareOutRecord['site']) => (s === 'dian' ? '癫影' : s === 'hdhaven' ? '栖影' : 'RE0')
 
 function titleOf(r: ShareOutRecord) {
   return (r.title || r.share_name || '（没有片名）') + (r.year ? ` (${r.year})` : '')

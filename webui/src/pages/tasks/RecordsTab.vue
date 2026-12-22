@@ -501,11 +501,11 @@ function shareOutsOf(link?: OrganizeRecordLink): ShareOutView[] {
   const done = new Map((link.share_outs ?? []).map((o) => [o.site, o]))
   return link.share_out
     .split(',')
-    .filter((s): s is ShareOutResult['site'] => s === 're0' || s === 'dian')
+    .filter((s): s is ShareOutResult['site'] => s === 're0' || s === 'dian' || s === 'hdhaven')
     .map((site) => done.get(site) ?? { site, status: 'pending', message: '整理完、认出是哪一部之后分享', points: 0, attempts: 0 })
 }
 function shareOutText(o: ShareOutView): string {
-  const name = o.site === 'dian' ? '癫影' : 'RE0'
+  const name = o.site === 'dian' ? '癫影' : o.site === 'hdhaven' ? '栖影' : 'RE0'
   switch (o.status) {
     case 'done':
       return `已分享到${name}${o.points > 0 ? `（+${o.points} 积分）` : ''}`

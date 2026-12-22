@@ -221,6 +221,9 @@ export interface SubscribeConfig {
   /** 癫影自动解锁：积分与 RE0 分开算 */
   dian_unlock_max: number
   dian_daily_budget: number
+  /** 栖影自动解锁：积分单独计算 */
+  hdhaven_unlock_max: number
+  hdhaven_daily_budget: number
   exclude_default: string
   notify: string
   offline_mode: Exclude<OfflineMode, ''>
@@ -261,10 +264,10 @@ export const retryAttempt = (id: number, aid: number) =>
   http.post<{ message?: string }>(`/subscriptions/${id}/attempts/${aid}/retry`)
 export const seasons = (tmdbId: number) =>
   http.get<{ data: TmdbSeason[]; status?: string; ended?: boolean }>('/subscriptions/seasons', { params: { tmdb_id: tmdbId } })
-export const getConfig = () => http.get<{ data: SubscribeConfig; re0_spent_today: number; dian_spent_today?: number }>('/subscribe/config')
+export const getConfig = () => http.get<{ data: SubscribeConfig; re0_spent_today: number; dian_spent_today?: number; hdhaven_spent_today?: number }>('/subscribe/config')
 export const saveConfig = (c: SubscribeConfig) => http.post<{ data: SubscribeConfig; message?: string }>('/subscribe/config', c)
 /** 只改一个站的自动解锁积分（来源设置里用，不整份覆盖订阅设置） */
-export const saveUnlock = (b: { site: 're0' | 'dian'; unlock_max: number; daily_budget: number }) =>
+export const saveUnlock = (b: { site: 're0' | 'dian' | 'hdhaven'; unlock_max: number; daily_budget: number }) =>
   http.post<{ data: SubscribeConfig; message?: string }>('/subscribe/config/unlock', b)
 
 /** 订阅转回表单（编辑时用） */

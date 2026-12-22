@@ -129,6 +129,7 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	re0BrowserInit(h.Config.DataDir) // RE0 网页登录：查本地有没有浏览器，配了网页登录又没有就后台下载（re0browser.go）
 	StartRe0CheckinScheduler(h)      // RE0 每日签到：08:00 后今天没签成就签
 	StartDianCheckinScheduler(h)     // 癫影每日签到：同 RE0
+	StartHdhavenCheckinScheduler(h)  // 栖影每日签到：同 RE0 / 癫影
 	StartPtSigninScheduler(h)        // PT 站签到：每天时间窗里随机一刻（ptsignin.go）
 	StartCoverGenScheduler(h)
 	StartMetaFillScheduler(h)   // 媒体信息补全：cron 命中只入刮削队列（扫描完再建刮削 / 探测任务）
@@ -485,6 +486,12 @@ func SetupRoutes(r *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		protected.GET("/dian/checkin", h.DianCheckinGet)
 		protected.POST("/dian/checkin", h.DianCheckinSave)
 		protected.POST("/dian/checkin/run", h.DianCheckinRun)
+		protected.GET("/hdhaven/config", h.HdhavenGetConfig) // 栖影（hdhaven.go / hdhavenweb.go，浏览器与 RE0 共用）
+		protected.POST("/hdhaven/config", h.HdhavenSaveConfig)
+		protected.GET("/hdhaven/check", h.HdhavenCheck)
+		protected.GET("/hdhaven/checkin", h.HdhavenCheckinGet)
+		protected.POST("/hdhaven/checkin", h.HdhavenCheckinSave)
+		protected.POST("/hdhaven/checkin/run", h.HdhavenCheckinRun)
 
 		// 分享链接转存（转存到接收文件夹后由整理+增量接管）
 		protected.POST("/share/receive", h.ShareReceive)
@@ -1685,6 +1692,7 @@ var sensitiveSettingKeys = map[string]bool{
 	"emby-notify": true, // webhook token
 	"github":      true, // GitHub Token（github.go）
 	"dian":        true, // 癫影账号密码（dian.go）
+	"hdhaven":     true, // 栖影账号密码（hdhaven.go）
 	"rbclean":     true, // 各账号的 115 安全密钥（rbclean.go，界面走 /rbclean/config，眼睛查看走 /config/secret）
 	// 下面三个界面走各自的专用接口（/re0/config 等），但通用接口同样读得到，漏了就是明文
 	"re0":      true, // 应用 Secret、Access / Refresh Token、网页登录密码（re0.go）

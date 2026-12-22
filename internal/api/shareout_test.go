@@ -448,7 +448,7 @@ func TestShareOutFromSite(t *testing.T) {
 		t.Fatalf("从两站来的两条 × 两站应全部跳过，得到 %+v", skipped)
 	}
 	for _, o := range skipped {
-		if !strings.Contains(o.Message, "从 RE0 / 癫影拿到的") {
+		if !strings.Contains(o.Message, "从 RE0 / 癫影 / 栖影拿到的") {
 			t.Errorf("跳过原因不对: %+v", o)
 		}
 	}

@@ -255,6 +255,7 @@ func (r *subRunner) searchAndWash(sub *model.Subscription, st subWashState, prio
 		// 只用分享；要花积分的与补缺共用自动解锁的上限与预算
 		OfflineMode: subOfflineShareOnly,
 		Re0Max:      r.cfg.Re0UnlockMax, Re0Left: r.re0Left, DianMax: r.cfg.DianUnlockMax, DianLeft: r.dianLeft,
+		HdhavenMax:  r.cfg.HdhavenUnlockMax, HdhavenLeft: r.hdhavenLeft,
 		Skipped: map[string]int{}, Prio: prio,
 		PaidGate: func(it ResourceItem) string {
 			if !subWashTitleBeats(it.Title, st.Want, prio) {

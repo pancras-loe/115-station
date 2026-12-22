@@ -11,7 +11,7 @@ import { toastError, useFeedback } from '@/composables/useFeedback'
  * 值存在订阅配置（setting "subscribe"）里，保存走只改这两项的接口：订阅设置在另一个页签整存整取，
  * 这里整份提交会互相覆盖。卡片自己的「保存配置」存的是账号，所以这里另有一个保存按钮。
  */
-const props = defineProps<{ site: 're0' | 'dian' }>()
+const props = defineProps<{ site: 're0' | 'dian' | 'hdhaven' }>()
 const { message } = useFeedback()
 const max = ref(0)
 const budget = ref(0)
@@ -26,10 +26,14 @@ onMounted(async () => {
       max.value = d.data.re0_unlock_max
       budget.value = d.data.re0_daily_budget
       spent.value = d.re0_spent_today
-    } else {
+    } else if (props.site === 'dian') {
       max.value = d.data.dian_unlock_max
       budget.value = d.data.dian_daily_budget
       spent.value = d.dian_spent_today ?? 0
+    } else {
+      max.value = d.data.hdhaven_unlock_max
+      budget.value = d.data.hdhaven_daily_budget
+      spent.value = d.hdhaven_spent_today ?? 0
     }
     loaded.value = true
   } catch (e) {

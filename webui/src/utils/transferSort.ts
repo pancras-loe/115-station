@@ -10,6 +10,7 @@ export const SOURCE_LABEL: Record<SourceKey, string> = {
   mukaku: '不太灵',
   re0: 'RE0',
   dian: '癫影',
+  hdhaven: '栖影',
 }
 
 const PAN_LABEL: Record<string, string> = {

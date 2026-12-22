@@ -185,8 +185,19 @@ export const dianCheckin = () => http.get<Re0Checkin>('/dian/checkin')
 export const dianSaveCheckin = (enabled: boolean) => http.post('/dian/checkin', { enabled })
 export const dianRunCheckin = () => http.post<{ message: string }>('/dian/checkin/run', {}, { timeoutMs: 260_000 })
 
-// ============ 转存后分享到 RE0 / 癫影（后端 shareout.go）：只管贴链接转存的分享，整理认出是哪一部之后才发 ============
-export type ShareOutSite = 're0' | 'dian'
+// ============ 栖影（hdhaven.com）：浏览器与 RE0 / 癫影共用，进度读 re0Browser 的 op ============
+export const hdhavenConfig = () =>
+  http.get<{ username?: string; password?: string; configured?: boolean }>('/hdhaven/config')
+export const hdhavenSaveConfig = (body: { username: string; password: string }) =>
+  http.post<{ message?: string }>('/hdhaven/config', body)
+export const hdhavenCheck = () =>
+  http.get<{ message: string; user?: string; points?: number; vip?: boolean }>('/hdhaven/check', { timeoutMs: 200_000 })
+export const hdhavenCheckin = () => http.get<Re0Checkin>('/hdhaven/checkin')
+export const hdhavenSaveCheckin = (enabled: boolean) => http.post('/hdhaven/checkin', { enabled })
+export const hdhavenRunCheckin = () => http.post<{ message: string }>('/hdhaven/checkin/run', {}, { timeoutMs: 260_000 })
+
+// ============ 转存后分享到 RE0 / 癫影 / 栖影（后端 shareout.go）：只管贴链接转存的分享，整理认出是哪一部之后才发 ============
+export type ShareOutSite = 're0' | 'dian' | 'hdhaven'
 export interface ShareOutSiteCfg {
   enabled: boolean
   /** 分享出去的解锁积分；0 = 不设（RE0 免费，癫影用站点默认价） */
@@ -197,10 +208,12 @@ export interface ShareOutSiteCfg {
 export interface ShareOutConfig {
   re0: ShareOutSiteCfg
   dian: ShareOutSiteCfg
+  hdhaven: ShareOutSiteCfg
   re0_channel: '' | 'openapi' | 'web'
   /** RE0 发不了的原因（没配置 / 授权缺 write），空 = 能发 */
   re0_ready: string
   dian_configured: boolean
+  hdhaven_configured: boolean
 }
 export const shareOutConfig = () => http.get<ShareOutConfig>('/shareout/config')
 export const shareOutSave = (site: ShareOutSite, cfg: ShareOutSiteCfg) =>

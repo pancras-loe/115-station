@@ -131,14 +131,15 @@ var resSources = []resSource{
 	{Key: "mukaku", Label: "不太灵", ready: mukakuReady, search: mukakuResSearch},
 	{Key: "re0", Label: "RE0", ready: re0Ready, search: re0ResSearch},
 	{Key: "dian", Label: "癫影", ready: dianReadyReason, search: dianResSearch},
+	{Key: "hdhaven", Label: "栖影", ready: hdhavenReadyReason, search: hdhavenResSearch},
 }
 
-// resPaidSource 要花积分解锁的来源（Action=unlock）：RE0 / 癫影。
-// 两个站的积分各算各的，订阅的自动解锁上限与预算也分开（subscribeCfg）
-func resPaidSource(src string) bool { return src == "re0" || src == "dian" }
+// resPaidSource 要花积分解锁的来源（Action=unlock）：RE0 / 癫影 / 栖影。
+// 各站的积分各算各的，订阅的自动解锁上限与预算也分开（subscribeCfg）
+func resPaidSource(src string) bool { return src == "re0" || src == "dian" || src == "hdhaven" }
 
 // resByTmdb 按 TMDB 编号列资源的来源：列出来的本来就是这一部，相关性与同名检查都放行
-func resByTmdb(src string) bool { return src == "re0" || src == "dian" }
+func resByTmdb(src string) bool { return src == "re0" || src == "dian" || src == "hdhaven" }
 
 func resSourceOf(key string) *resSource {
 	for i := range resSources {
@@ -431,6 +432,44 @@ func dianItemOf(s dianShare) ResourceItem {
 		ri.Time = time.Unix(ri.TimeUnix, 0).Format("2006-01-02")
 	}
 	if zh, _ := s.TagDecoded["chn_sub"].(bool); zh || s.HasChineseSub {
+		ri.Tags.Zh = true
+	}
+	return ri
+}
+
+// hdhavenResSearch 栖影：按 TMDB 条目列分享（115 / 磁力 / ED2K 及其他网盘）
+func hdhavenResSearch(h *Handler, q resQuery) (resResult, error) {
+	if q.TmdbID == 0 || (q.Type != "movie" && q.Type != "tv") {
+		return resResult{Note: "栖影按 TMDB 条目查资源，跳过 TMDB 时不可用"}, nil
+	}
+	list, err := hdhavenListShares(q.Type, q.TmdbID)
+	if err != nil {
+		return resResult{}, err
+	}
+	out := make([]ResourceItem, 0, len(list))
+	for _, s := range list {
+		out = append(out, hdhavenItemOf(s))
+	}
+	return resResult{Items: out}, nil
+}
+
+// hdhavenItemOf 一条栖影分享 → ResourceItem
+func hdhavenItemOf(s hdhavenShare) ResourceItem {
+	ri := ResourceItem{
+		Source: "hdhaven", Kind: "pan", Pan: s.PanType, Action: "unlock", Title: s.title(), Ref: s.Slug,
+		Size: s.ShareSize, Points: s.UnlockPoints, Owned: s.owned(),
+		TimeUnix: resParseTime(s.CreatedAt),
+	}
+	switch s.panKind() {
+	case "115":
+		ri.Kind, ri.Pan = "share115", ""
+	case "magnet", "ed2k":
+		ri.Kind, ri.Pan = s.panKind(), ""
+	}
+	if ri.TimeUnix > 0 {
+		ri.Time = time.Unix(ri.TimeUnix, 0).Format("2006-01-02")
+	}
+	if s.hasZhSub() {
 		ri.Tags.Zh = true
 	}
 	return ri
@@ -1185,6 +1224,24 @@ func (h *Handler) resolveResourceLink(req resSubmitReq) (resLink, error) {
 		if !req.Confirm {
 			return resLink{}, fmt.Errorf("解锁会消耗%s积分，请确认后再提交", resSourceOf(req.Source).Label)
 		}
+		if req.Source == "hdhaven" {
+			u, err := hdhavenUnlock(req.Ref)
+			if err != nil {
+				return resLink{}, fmt.Errorf("解锁失败: %w", err)
+			}
+			if u.Share != "" {
+				l, c := splitShareLink(u.Share)
+				if l == "" {
+					l = u.Share
+				}
+				return resLink{Action: "transfer", URL: l, Code: firstNonEmpty(c, u.Code), Unlocked: true}, nil
+			}
+			switch classifyLink(u.Links[0]) {
+			case "magnet", "ed2k", "http", "ftp":
+				return resLink{Action: "offline", URL: u.Links[0], More: u.Links[1:], Unlocked: true}, nil
+			}
+			return resLink{Action: "open", URL: strings.Join(u.Links, "\n"), Code: u.Code, Unlocked: true}, nil
+		}
 		if req.Source == "dian" {
 			u, err := dianUnlock(req.Ref)
 			if err != nil {
@@ -1281,6 +1338,9 @@ func (h *Handler) TransferSaveSources(c *gin.Context) {
 	}
 	if !slices.Contains(req.Disabled, "dian") && dianConfigured(loadDianCfg()) {
 		ensureCloak("启用癫影来源")
+	}
+	if !slices.Contains(req.Disabled, "hdhaven") && hdhavenConfigured(loadHdhavenCfg()) {
+		ensureCloak("启用栖影来源")
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "已保存"})
 }
