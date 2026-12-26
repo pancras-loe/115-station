@@ -31,11 +31,11 @@ import (
 type hdhavenCfg struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	AuthMode string `json:"auth_mode"` // password（空同）/ cookie / both，见 hdhavencookie.go
+	Cookie   string `json:"cookie"`    // 用户自己登录后贴的
 }
 
-func hdhavenConfigured(cfg *hdhavenCfg) bool {
-	return strings.TrimSpace(cfg.Username) != "" && cfg.Password != ""
-}
+func hdhavenConfigured(cfg *hdhavenCfg) bool { return cfg.usePassword() || cfg.useCookie() }
 
 func loadHdhavenCfg() *hdhavenCfg {
 	cfg := &hdhavenCfg{}
@@ -55,8 +55,12 @@ func saveHdhavenCfg(cfg *hdhavenCfg) error {
 
 // hdhavenReadyReason 能不能用。没填账号就不碰浏览器
 func hdhavenReadyReason() string {
-	if !hdhavenConfigured(loadHdhavenCfg()) {
-		return "未配置栖影（在设置里填账号密码）"
+	cfg := loadHdhavenCfg()
+	if !hdhavenConfigured(cfg) {
+		return "未配置栖影（在设置里填账号密码或 Cookie）"
+	}
+	if err := hdhavenLoginBlocked(cfg); err != nil {
+		return err.Error()
 	}
 	return re0BrowserBlocked("找资源时发现栖影要用的浏览器没装")
 }
@@ -476,8 +480,12 @@ func updateHdhavenCheckinCfg(fn func(*re0CheckinCfg)) error {
 }
 
 func hdhavenCheckinReady() string {
-	if !hdhavenConfigured(loadHdhavenCfg()) {
-		return "未配置栖影账号密码"
+	cfg := loadHdhavenCfg()
+	if !hdhavenConfigured(cfg) {
+		return "未配置栖影账号"
+	}
+	if err := hdhavenLoginBlocked(cfg); err != nil {
+		return err.Error()
 	}
 	return re0BrowserBlocked("栖影签到时发现浏览器没装")
 }
@@ -579,7 +587,7 @@ func (h *Handler) runHdhavenCheckin(notify bool) (ok bool, msg string) {
 	return ok, msg
 }
 
-// StartHdhavenCheckinScheduler 每 10 分钟看一次该不该签
+// StartHdhavenCheckinScheduler 每 10 分钟看一次该不该签到、该不该给 Cookie 保活
 func StartHdhavenCheckinScheduler(h *Handler) {
 	go func() {
 		ticker := time.NewTicker(re0CheckinTick)
@@ -591,6 +599,7 @@ func StartHdhavenCheckinScheduler(h *Handler) {
 				return
 			}
 			h.hdhavenCheckinTick()
+			hdhavenKeepAliveTick() // 签到刚用过就不用再保活，所以排在后面
 		}
 	}()
 }
@@ -619,35 +628,80 @@ func (h *Handler) hdhavenCheckinTick() {
 
 // HdhavenGetConfig GET /hdhaven/config
 func (h *Handler) HdhavenGetConfig(c *gin.Context) {
-	cfg := loadHdhavenCfg()
-	c.JSON(http.StatusOK, gin.H{"username": cfg.Username, "password": maskIfSet(cfg.Password), "configured": hdhavenConfigured(cfg)})
+	cfg, st := loadHdhavenCfg(), loadHdhavenState()
+	out := gin.H{"username": cfg.Username, "password": maskIfSet(cfg.Password),
+		"auth_mode": hdhavenNormAuthMode(cfg.AuthMode), "cookie": maskIfSet(cfg.Cookie),
+		"cookie_bad": hdhavenCookieIsBad(cfg, st),
+		"use_proxy":  loadRe0Cfg().UseProxy, "configured": hdhavenConfigured(cfg)}
+	if st.OKAt > 0 {
+		out["ok_at"] = time.Unix(st.OKAt, 0).Format("2006-01-02 15:04")
+	}
+	c.JSON(http.StatusOK, out)
 }
 
-// HdhavenSaveConfig POST /hdhaven/config {username, password}
+// HdhavenSaveConfig POST /hdhaven/config {username, password, auth_mode, cookie, use_proxy}
+// use_proxy 就是 RE0 配置里那一个：几个站共用一个浏览器进程，代理是它的启动参数，不能一站一个
 func (h *Handler) HdhavenSaveConfig(c *gin.Context) {
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username string  `json:"username"`
+		Password string  `json:"password"`
+		AuthMode *string `json:"auth_mode"` // 后三项不带 = 不改
+		Cookie   *string `json:"cookie"`
+		UseProxy *bool   `json:"use_proxy"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 		return
 	}
 	cfg := loadHdhavenCfg()
-	oldUser := cfg.Username
+	old := *cfg
 	cfg.Username = strings.TrimSpace(req.Username)
 	if req.Password != settingMask {
 		cfg.Password = req.Password
+	}
+	if req.AuthMode != nil {
+		cfg.AuthMode = hdhavenNormAuthMode(*req.AuthMode)
+	}
+	if req.Cookie != nil && *req.Cookie != settingMask {
+		cfg.Cookie = strings.TrimSpace(*req.Cookie)
+		if cfg.Cookie != "" {
+			if _, err := parseHdhavenCookies(cfg.Cookie); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+		}
 	}
 	if err := saveHdhavenCfg(cfg); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if oldUser != "" && oldUser != cfg.Username {
-		go hdhavenLogout()
+	if old.Username != "" && old.Username != cfg.Username {
+		// 升级前登的没记是谁的：补上旧账号，下次打开时才知道要清掉
+		updateHdhavenState(func(st *hdhavenCookieState) {
+			if st.Session == "" {
+				st.Session = old.passwordSession()
+			}
+		})
+	}
+	if cfg.Cookie != old.Cookie {
+		// 换了或清空：轮换来的旧值与失效标记都作废（重新贴同一份也给它一次机会）；
+		// OKAt 清零让保活尽快验证一次新的
+		updateHdhavenState(func(st *hdhavenCookieState) { st.Live, st.LiveFP, st.BadFP, st.BadAt, st.OKAt = nil, "", "", 0, 0 })
+		hdhavenKeepAliveTried.Store(0)
+	}
+	if req.UseProxy != nil {
+		if rc := loadRe0Cfg(); rc.UseProxy != *req.UseProxy {
+			rc.UseProxy = *req.UseProxy
+			if err := saveRe0Cfg(rc); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "代理开关保存失败: " + err.Error()})
+				return
+			}
+			hdhavenCaptchaFailed.Store(0)
+			re0CloseBrowser("代理设置变了")
+		}
 	}
 	hdhavenForgetLists()
-	log.Printf("[栖影] ✓ 配置已保存（%s）", firstNonEmpty(re0MaskUser(cfg.Username), "未填账号"))
+	log.Printf("[栖影] ✓ 配置已保存（%s，登录方式 %s）", firstNonEmpty(re0MaskUser(cfg.Username), "未填账号"), hdhavenNormAuthMode(cfg.AuthMode))
 	msg := "保存成功"
 	if hdhavenConfigured(cfg) && !ensureCloak("保存栖影配置") {
 		if st := cloakSnapshot(); st.State != "ready" && st.State != "unsupported" {
@@ -657,32 +711,24 @@ func (h *Handler) HdhavenSaveConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": msg})
 }
 
-func hdhavenLogout() {
-	if err := hdhavenWeb("退出旧账号", false, 60*time.Second, func(c *hdhavenCaller) error {
-		_, err := c.do("POST", "/api/auth/logout", nil)
-		return err
-	}); err != nil {
-		log.Printf("[栖影] ⚠ 换账号时退出旧账号失败: %v", err)
-	}
-}
-
 // HdhavenCheck GET /hdhaven/check —— 真的登录一次，读账号与积分
 func (h *Handler) HdhavenCheck(c *gin.Context) {
 	cfg := loadHdhavenCfg()
 	if !hdhavenConfigured(cfg) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "还没有填栖影账号密码"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "还没有填栖影账号密码或 Cookie"})
 		return
 	}
 	var me *hdhavenMe
-	err := hdhavenWeb("检查登录", false, 120*time.Second, func(hc *hdhavenCaller) error {
+	err := hdhavenWebOpts("检查登录", hdhavenOpts{login: true, manual: true}, 120*time.Second, func(hc *hdhavenCaller) error {
 		var err error
-		me, err = hc.ensureLogin(cfg)
+		me, err = hc.me()
 		return err
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
+	log.Printf("[栖影]   %s", hdhavenExitNote())
 	msg := fmt.Sprintf("登录有效：%s，积分 %d", me.displayName(), me.Points)
 	if me.isVIP() {
 		msg += "（VIP）"

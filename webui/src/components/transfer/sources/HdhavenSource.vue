@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import HButton from '@/components/hero/HButton.vue'
 import HInput from '@/components/hero/HInput.vue'
+import HSegmented from '@/components/hero/HSegmented.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
 import SecretInput from '@/components/ui/SecretInput.vue'
 import FieldRow from '@/components/ui/FieldRow.vue'
@@ -9,19 +10,28 @@ import ShareOutRow from './ShareOutRow.vue'
 import AutoUnlockRows from './AutoUnlockRows.vue'
 import FormActions from '@/components/ui/FormActions.vue'
 import { resourcesApi } from '@/api'
-import type { Re0BrowserState, Re0Checkin, Re0OpState } from '@/api/resources'
+import type { HdhavenForm, Re0BrowserState, Re0Checkin, Re0OpState } from '@/api/resources'
 import { plainProps } from '@/utils/autofill'
 import { toastError, useFeedback } from '@/composables/useFeedback'
 
 /**
- * 栖影（hdhaven.com）：账号密码网页登录。浏览器（CloakBrowser）和 RE0 / 癫影共用同一个，
+ * 栖影（hdhaven.com）：账号密码或 Cookie 登录（可以都开，Cookie 兜底）。浏览器（CloakBrowser）和 RE0 / 癫影共用同一个，
  * 下载 / 重新下载在 RE0 那张卡片上；这里只显示状态。
  */
 const emit = defineEmits<{ changed: [] }>()
 const { message } = useFeedback()
 const shareOutRow = ref<InstanceType<typeof ShareOutRow> | null>(null)
 
-const form = ref({ username: '', password: '' })
+const form = ref<HdhavenForm>({ username: '', password: '', auth_mode: 'password', cookie: '', use_proxy: false })
+const MODES: { label: string; value: HdhavenForm['auth_mode'] }[] = [
+  { label: '账号密码', value: 'password' },
+  { label: 'Cookie', value: 'cookie' },
+  { label: '账密 + Cookie 兜底', value: 'both' },
+]
+const usePassword = computed(() => form.value.auth_mode !== 'cookie')
+const useCookie = computed(() => form.value.auth_mode !== 'password')
+const cookieBad = ref(false)
+const okAt = ref('')
 let savedForm = ''
 const saving = ref(false)
 const checking = ref(false)
@@ -85,12 +95,31 @@ const browserText = computed(() => {
 async function load() {
   try {
     const d = await resourcesApi.hdhavenConfig()
-    form.value = { username: d.username ?? '', password: d.password ?? '' }
+    form.value = {
+      username: d.username ?? '',
+      password: d.password ?? '',
+      auth_mode: d.auth_mode ?? 'password',
+      cookie: d.cookie ?? '',
+      use_proxy: !!d.use_proxy,
+    }
+    cookieBad.value = !!d.cookie_bad
+    okAt.value = d.ok_at ?? ''
     savedForm = JSON.stringify(form.value)
   } catch {
     // 首次使用尚无配置
   }
   await Promise.all([loadCheckin(), loadBrowser()])
+}
+
+/** 只刷新登录状态，不动表单里没保存的内容 */
+async function loadStatus() {
+  try {
+    const d = await resourcesApi.hdhavenConfig()
+    cookieBad.value = !!d.cookie_bad
+    okAt.value = d.ok_at ?? ''
+  } catch {
+    // 状态读不到不影响操作本身
+  }
 }
 
 async function loadBrowser() {
@@ -126,8 +155,9 @@ async function save() {
 }
 
 async function check() {
-  if (!form.value.username.trim() || !form.value.password) {
-    message.warning('请先填写栖影账号和密码')
+  const hasPassword = usePassword.value && !!form.value.username.trim() && !!form.value.password
+  if (!hasPassword && !(useCookie.value && form.value.cookie)) {
+    message.warning(form.value.auth_mode === 'cookie' ? '请先贴上栖影的 Cookie' : '请先填写栖影账号和密码')
     return
   }
   checking.value = true
@@ -149,6 +179,7 @@ async function check() {
   } finally {
     stopOpPoll()
     checking.value = false
+    await loadStatus()
   }
 }
 
@@ -187,9 +218,18 @@ onBeforeUnmount(stopOpPoll)
 
 <template>
   <FieldRow
+    label="登录方式"
+    wide
+    tip="账号密码要过登录页的人机验证，有的网络过不去，这时改用 Cookie。选「账密 + Cookie 兜底」时先用账密，登不上再用 Cookie。已经登录着就不会重新登。"
+  >
+    <HSegmented v-model="form.auth_mode" :options="MODES" aria-label="栖影登录方式" />
+  </FieldRow>
+
+  <FieldRow
+    v-if="usePassword"
     label="账号密码"
     wide
-    tip="栖影（hdhaven.com）走账号密码网页登录：本站用浏览器以你的账号登录 hdhaven.com，调站点自己的接口查资源、预览文件、解锁、签到。资源列表按 TMDB 条目读，解锁花站内积分。密码只发给栖影。"
+    tip="本站用浏览器以你的账号登录 hdhaven.com，调站点自己的接口查资源、预览文件、解锁、签到。资源列表按 TMDB 条目读，解锁花站内积分。密码只发给栖影。"
   >
     <div class="app-row">
       <HInput v-model="form.username" placeholder="用户名或邮箱" class="w220" :input-attrs="plainProps('hdhaven-username')" />
@@ -199,17 +239,36 @@ onBeforeUnmount(stopOpPoll)
     </div>
   </FieldRow>
 
+  <FieldRow
+    v-if="useCookie"
+    label="Cookie"
+    wide
+    tip="在自己的浏览器里登录 hdhaven.com，按 F12 打开「网络」，刷新页面，点开一条发往 hdhaven.com 的请求，复制请求头里整行 Cookie；也可以贴 Cookie 导出插件的 JSON。Cookie 等于登录凭证，只存在本站、只发给栖影。"
+  >
+    <SecretInput v-model="form.cookie" name="hdhaven-cookie" :reveal="{ key: 'hdhaven', field: 'cookie' }" placeholder="整行 Cookie，形如 a=1; b=2" />
+    <div v-if="cookieBad" class="hint bad">这份 Cookie 已失效：重新登录栖影后贴新的</div>
+    <div class="hint last">超过 6 小时没用过会自动保活一次。站点若设了固定有效期，到期仍要重新贴，失效时会推送通知。</div>
+  </FieldRow>
+
+  <FieldRow label="通过代理访问" tip="几个站共用同一个浏览器，这个开关和 RE0 设置里的是同一个，改一处两处都变。">
+    <div class="app-row">
+      <HSwitch v-model="form.use_proxy" aria-label="通过代理访问栖影" />
+      <span class="hint">走「系统配置 → 代理」（默认直连）；RE0、癫影、不太灵会一起变</span>
+    </div>
+  </FieldRow>
+
   <FieldRow label="浏览器" tip="与 RE0 / 癫影网页登录共用同一个 CloakBrowser，下载与重新下载在「RE0」小节里。">
     <span class="state" :class="browser?.state">{{ browserText }}</span>
   </FieldRow>
 
-  <FieldRow label="检查登录" tip="会真的打开浏览器登录一次，读出账号与积分。登录态存在浏览器的用户数据目录里，之后不用每次登录。">
+  <FieldRow label="检查登录" tip="会真的打开浏览器登录一次，读出账号与积分。人机验证没通过后 30 分钟内不会自动再登，点这里可以马上重试。登录态存在浏览器的用户数据目录里，之后不用每次登录。">
     <div class="app-row">
       <HButton variant="tertiary" :loading="checking" @click="check">检查状态</HButton>
       <span v-if="account?.user" class="hint">
         {{ account.user }}　积分 <b>{{ account.points }}</b>{{ account.vip ? '　VIP' : '' }}
       </span>
     </div>
+    <div v-if="okAt" class="hint last">上次确认登录有效：{{ okAt }}</div>
     <div v-if="checking" class="op">⏳ {{ opText }}</div>
   </FieldRow>
 
@@ -260,6 +319,10 @@ onBeforeUnmount(stopOpPoll)
 }
 .hint b {
   color: var(--foreground);
+}
+.hint.bad {
+  margin-top: 6px;
+  color: var(--danger);
 }
 .state {
   font-size: 13px;

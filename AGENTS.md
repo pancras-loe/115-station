@@ -605,6 +605,11 @@ git tag v26.10.9 && git push origin v26.10.9
       私钥读写站点自己的那条 IndexedDB（`portal-browser-security-v1`），**别改成每次新生成**：会话可能绑定这把钥匙。
       站点前有 Cloudflare WAF：Go 直接发请求连静态 JS 都会 403，无头 UA 带 HeadlessChrome 时站点自己也回 `browser required`，所以必须走浏览器。
       站点的 OpenAPI 只给审批过的开发者（封包 SDK），普通用户用不了。站点改版先跑 `dian_live_test.go`，再看站点前端 `/assets/index-*.js` 里的接口。
+    - **栖影也共用这个浏览器**（`hdhaven.go` / `hdhavenweb.go` / `hdhavencookie.go`，hdhaven.com，2026-12-22）：登录方式 `auth_mode` 三选一：账密（默认）/ Cookie / 账密 + Cookie 兜底（2026-12-26，现场账密登录稳定过不了登录页的人机验证）。
+      人机验证**只点一次，判不通过马上停**，30 分钟内自动入口不再试（`hdhavenCaptchaCooling`，「检查状态」不受限）；**别改成多点几次，也别为它调浏览器指纹、时区语言**：过不去就让用户自己登录后贴 Cookie。
+      Cookie 原文存 setting `hdhaven`，站点轮换后的值存运行态 `hdhaven-cookie`；`cf_*` 一律不收。浏览器里的登录态是谁的记在 `Session`，换账号 / 方式时只清本地、不调站点 logout（会把用户自己浏览器的登录踢掉）。
+      保活 `hdhavenKeepAliveTick`：6 小时没用过就读一次账号，不走账密、遇验证放弃；确认失效推一次通知后不再自动用。代理开关就是 `re0` 配置里的 `use_proxy`（一个浏览器进程只有一条线路），栖影设置里能直接改。
+      出口按域名分流时浏览器按当前访问的站点查出口对齐（`re0StartBrowserFor`，切换站点且出口不一致时自动重启对齐）。登录流程冒烟 `hdhaven_browser_test.go`（build tag `hdhavenbrowser`，本机 Edge + 本地假站点，不访问真站点）；**Cookie 登录还没用真账号跑过**。
 
 ---
 

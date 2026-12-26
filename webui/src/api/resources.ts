@@ -187,8 +187,18 @@ export const dianRunCheckin = () => http.post<{ message: string }>('/dian/checki
 
 // ============ 栖影（hdhaven.com）：浏览器与 RE0 / 癫影共用，进度读 re0Browser 的 op ============
 export const hdhavenConfig = () =>
-  http.get<{ username?: string; password?: string; configured?: boolean }>('/hdhaven/config')
-export const hdhavenSaveConfig = (body: { username: string; password: string }) =>
+  http.get<Partial<HdhavenForm> & { configured?: boolean; cookie_bad?: boolean; ok_at?: string }>('/hdhaven/config')
+/** 登录方式：只用账密 / 只用 Cookie / 先账密、登不上再用 Cookie */
+export type HdhavenAuthMode = 'password' | 'cookie' | 'both'
+export interface HdhavenForm {
+  username: string
+  password: string
+  auth_mode: HdhavenAuthMode
+  cookie: string
+  /** 与 RE0 设置里的是同一个开关：几个站共用一个浏览器 */
+  use_proxy: boolean
+}
+export const hdhavenSaveConfig = (body: HdhavenForm) =>
   http.post<{ message?: string }>('/hdhaven/config', body)
 export const hdhavenCheck = () =>
   http.get<{ message: string; user?: string; points?: number; vip?: boolean }>('/hdhaven/check', { timeoutMs: 200_000 })

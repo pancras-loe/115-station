@@ -153,3 +153,57 @@ func TestRe0CFStateText(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestCloakSiteKeyAndMatches(t *testing.T) {
+	if k := cloakSiteKey("https://HDHaven.com/login?a=1"); k != "https://hdhaven.com" {
+		t.Fatalf("got %q", k)
+	}
+	if k := cloakSiteKey("not-a-url"); k != "" {
+		t.Fatalf("got %q", k)
+	}
+
+	hk1 := cloakGeo{IP: "1.1.1.1", Country: "HK", Timezone: "Asia/Hong_Kong"}
+	hk2 := cloakGeo{IP: "1.1.1.2", Country: "HK"}
+	us := cloakGeo{IP: "2.2.2.2", Country: "US"}
+	empty := cloakGeo{}
+
+	cases := []struct {
+		name      string
+		cur, want cloakGeo
+		viaProxy  bool
+		ok        bool
+	}{
+		{"目标无 trace 保持复用", hk1, empty, true, true},
+		{"当前没查到但目标查到需重启", empty, hk1, true, false},
+		{"同 IP 可复用", hk1, cloakGeo{IP: "1.1.1.1", Country: "HK"}, true, true},
+		{"走代理同国不同 IP 需重启（WebRTC IP 不同）", hk1, hk2, true, false},
+		{"走代理不同国家需重启", hk1, us, true, false},
+		{"直连同国不同 IP 可复用", hk1, hk2, false, true},
+		{"直连不同国家需重启", hk1, us, false, false},
+	}
+	for _, c := range cases {
+		if got := cloakGeoMatches(c.cur, c.want, c.viaProxy); got != c.ok {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.ok)
+		}
+	}
+}
+
+func TestCloakLookupTZReusesExit(t *testing.T) {
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		fmt.Fprint(w, `{"ip":"5.6.7.8","country":"JP","timezone":"Asia/Tokyo"}`)
+	}))
+	defer srv.Close()
+	old := cloakGeoLookups
+	defer func() { cloakGeoLookups = old }()
+	cloakGeoLookups = []string{srv.URL + "/tz/%s"}
+
+	g, err := cloakLookupTZ(cloakGeo{IP: "5.6.7.8", Country: "JP"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Timezone != "Asia/Tokyo" || strings.Join(hits, ",") != "/tz/5.6.7.8" {
+		t.Fatalf("got %+v, hits=%v", g, hits)
+	}
+}

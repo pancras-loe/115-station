@@ -102,7 +102,7 @@ func mukakuWebDo(cfg *mukakuCfg, method, full string, reqBody []byte) (int, []by
 }
 
 func mukakuWebRun(cfg *mukakuCfg, what, method, full string, reqBody []byte) (status int, raw []byte, retErr error) {
-	b, err := re0StartBrowser()
+	b, err := re0StartBrowserFor(cfg.BaseURL)
 	if err != nil {
 		return 0, nil, err
 	}

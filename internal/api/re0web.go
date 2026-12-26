@@ -83,32 +83,74 @@ func re0BrowserBlocked(reason string) string {
 var (
 	re0OpMu sync.Mutex // 同一时间只做一件事：页面操作互相不干扰，也免得两个任务同时登录
 
-	re0BrMu       sync.Mutex
-	re0BrLauncher *launcher.Launcher
-	re0Br         *rod.Browser
-	re0BrLastUse  time.Time
-	re0BrJanitor  sync.Once
-	re0BrProxy    string // 浏览器这次启动走的线路（「直连」/「代理 …」），过不了 Cloudflare 时写进日志
+	re0BrMu        sync.Mutex
+	re0BrLauncher  *launcher.Launcher
+	re0Br          *rod.Browser
+	re0BrLastUse   time.Time
+	re0BrJanitor   sync.Once
+	re0BrProxy     string          // 浏览器这次启动走的线路（「直连」/「代理 …」），过不了 Cloudflare 时写进日志
+	re0BrProxyFull string          // 本次启动用的完整代理 URL（空 = 直连），全局代理改了时触发重启
+	re0BrGeo       cloakGeo        // 本次启动对齐的出口（IP / 国家 / 时区）
+	re0BrSites     map[string]bool // 本次浏览器出口已核对一致的站点（cloakSiteKey）
 )
 
-// re0StartBrowser 起浏览器（已经起着就复用）。调用方持有 re0OpMu
+// re0StartBrowser 起浏览器（按 RE0 出口对齐，已经起着且出口一致就复用）。调用方持有 re0OpMu
 func re0StartBrowser() (*rod.Browser, error) {
+	return re0StartBrowserFor(loadRe0Cfg().BaseURL)
+}
+
+// re0StartBrowserFor 起浏览器并按 siteBase 的出口对齐时区 / 语言 / WebRTC IP（已经起着且出口一致就复用）。
+// 代理按域名分流时，不同站点可能走不同节点；出口不一致时重启浏览器对齐，登录态在用户数据目录里不会丢。
+// 调用方持有 re0OpMu
+func re0StartBrowserFor(siteBase string) (*rod.Browser, error) {
 	re0BrMu.Lock()
 	defer re0BrMu.Unlock()
 	re0BrLastUse = time.Now()
+	cfg := loadRe0Cfg()
+	if strings.TrimSpace(siteBase) == "" {
+		siteBase = cfg.BaseURL
+	}
+	wantSite := cloakSiteKey(siteBase)
+	proxyNote, proxyFull, proxyServer := "直连", "", ""
+	if cfg.UseProxy {
+		if pu := getProxyURL(); pu != "" {
+			if u, err := url.Parse(pu); err == nil && u.Host != "" {
+				proxyNote, proxyFull, proxyServer = "代理 "+u.Scheme+"://"+u.Host, pu, u.Scheme+"://"+u.Host
+			}
+		}
+	}
+	var prefetchedExit cloakGeo
 	if re0Br != nil {
 		// 进程可能被杀了：探一下
-		if _, err := (proto.BrowserGetVersion{}).Call(re0Br); err == nil {
+		if _, err := (proto.BrowserGetVersion{}).Call(re0Br); err != nil {
+			log.Printf("[RE0浏览器] ○ 常驻浏览器已失联，重新启动")
+			re0killLocked()
+		} else if re0BrProxyFull != proxyFull {
+			log.Printf("[RE0浏览器] ○ 代理配置已变更，重启浏览器")
+			re0killLocked()
+		} else if wantSite == "" || re0BrSites[wantSite] {
 			return re0Br, nil
+		} else {
+			re0Step("核对出口 IP")
+			exit := cloakTraceExit(siteBase, proxyFull)
+			if cloakGeoMatches(re0BrGeo, exit, proxyFull != "") {
+				if exit.IP != "" {
+					if re0BrSites == nil {
+						re0BrSites = map[string]bool{}
+					}
+					re0BrSites[wantSite] = true
+				}
+				return re0Br, nil
+			}
+			log.Printf("[RE0浏览器] ○ %s 出口 %s 与当前浏览器（%s）不一致，重启浏览器对齐", cloakSiteHost(siteBase), exit, re0BrGeo)
+			re0killLocked()
+			prefetchedExit = exit
 		}
-		log.Printf("[RE0浏览器] ○ 常驻浏览器已失联，重新启动")
-		re0killLocked()
 	}
 	bin, ok := cloakInstalled()
 	if !ok {
 		return nil, errRe0BrowserNotReady
 	}
-	cfg := loadRe0Cfg()
 	l := launcher.New().
 		Bin(bin).
 		Leakless(false). // leakless 会往临时目录释放一个守护程序；进程由我们自己管
@@ -130,24 +172,26 @@ func re0StartBrowser() (*rod.Browser, error) {
 		"disable-default-apps", "disable-hang-monitor", "disable-prompt-on-repost", "disable-sync"} {
 		l.Delete(flags.Flag(f))
 	}
-	proxyNote, proxyFull := "直连", ""
 	if cfg.UseProxy {
-		if pu := getProxyURL(); pu != "" {
-			if u, err := url.Parse(pu); err == nil && u.Host != "" {
-				if u.User != nil {
-					log.Printf("[RE0浏览器] ⚠ 代理带账号密码，Chromium 的 --proxy-server 不支持，去掉账号部分照用（不通的话请换不带认证的代理）")
-				}
-				l.Proxy(u.Scheme + "://" + u.Host)
-				proxyNote, proxyFull = "代理 "+u.Scheme+"://"+u.Host, pu
+		if proxyServer != "" {
+			if u, err := url.Parse(proxyFull); err == nil && u.User != nil {
+				log.Printf("[RE0浏览器] ⚠ 代理带账号密码，Chromium 的 --proxy-server 不支持，去掉账号部分照用（不通的话请换不带认证的代理）")
 			}
+			l.Proxy(proxyServer)
 		} else {
 			log.Printf("[RE0浏览器] ○ 勾了「通过代理访问」但系统配置里没填代理，按直连")
 		}
 	}
-	// 时区 / 语言 / WebRTC 跟出口对齐（cloakgeo.go）：走代理时出口和容器所在地对不上，Cloudflare 据此判机器人。
-	// 浏览器癫影、不太灵也在用，代理开关只有 RE0 这一个，出口也按 RE0 的线路认
+	// 时区 / 语言 / WebRTC 跟当前访问站点的出口对齐（cloakgeo.go）：走代理或按域名分流时，
+	// 出口和容器所在地 / 其他站点对不上，Cloudflare 据此判机器人
 	re0Step("查出口 IP")
-	geo, gerr := cloakResolveGeo(cfg.BaseURL, proxyFull)
+	var geo cloakGeo
+	var gerr error
+	if prefetchedExit.IP != "" {
+		geo, gerr = cloakLookupTZ(prefetchedExit, proxyFull)
+	} else {
+		geo, gerr = cloakResolveGeo(siteBase, proxyFull)
+	}
 	gargs := cloakGeoArgs(geo, proxyFull != "", os.Getenv("TZ"))
 	for k, v := range gargs {
 		l.Set(flags.Flag(k), v)
@@ -157,9 +201,9 @@ func re0StartBrowser() (*rod.Browser, error) {
 		desc += "、WebRTC 报出口 IP"
 	}
 	if gerr != nil {
-		log.Printf("[RE0浏览器] ○ 出口所在地没查全（%v），%s", gerr, desc)
+		log.Printf("[RE0浏览器] ○ %s 出口所在地没查全（%v），%s", cloakSiteHost(siteBase), gerr, desc)
 	} else {
-		log.Printf("[RE0浏览器]   出口 %s（时区由 %s 查得）→ %s", geo, geo.Via, desc)
+		log.Printf("[RE0浏览器]   %s 出口 %s（时区由 %s 查得）→ %s", cloakSiteHost(siteBase), geo, geo.Via, desc)
 	}
 	if geo.IP != "" {
 		proxyNote += "，出口 " + geo.String()
@@ -183,7 +227,11 @@ func re0StartBrowser() (*rod.Browser, error) {
 	if v, err := (proto.BrowserGetVersion{}).Call(b); err == nil {
 		log.Printf("[RE0浏览器] ✓ 浏览器已启动（%s，pid %d，用时 %s）", v.Product, l.PID(), time.Since(start).Round(time.Millisecond))
 	}
-	re0BrLauncher, re0Br, re0BrProxy = l, b, proxyNote
+	re0BrLauncher, re0Br, re0BrProxy, re0BrProxyFull, re0BrGeo = l, b, proxyNote, proxyFull, geo
+	re0BrSites = map[string]bool{}
+	if wantSite != "" {
+		re0BrSites[wantSite] = true
+	}
 	re0BrJanitor.Do(func() { go re0BrowserJanitor() })
 	return b, nil
 }
@@ -196,6 +244,7 @@ func re0killLocked() {
 		re0BrLauncher.Kill() // 不调 Cleanup：那会删掉用户数据目录，登录态就没了
 	}
 	re0Br, re0BrLauncher = nil, nil
+	re0BrProxy, re0BrProxyFull, re0BrGeo, re0BrSites = "", "", cloakGeo{}, nil
 }
 
 // re0CloseBrowser 关掉常驻浏览器（空闲 / 退出 / 换账号 / 重新下载）
@@ -318,7 +367,7 @@ func re0Web(what, target string, timeout time.Duration, fn func(p *rod.Page) err
 }
 
 func re0WebRun(cfg *re0Cfg, what, target string, timeout time.Duration, fn func(p *rod.Page) error) (retErr error) {
-	b, err := re0StartBrowser()
+	b, err := re0StartBrowserFor(cfg.BaseURL)
 	if err != nil {
 		return err
 	}

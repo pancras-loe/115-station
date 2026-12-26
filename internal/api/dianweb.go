@@ -259,7 +259,7 @@ func dianWeb(what string, login bool, timeout time.Duration, fn func(c *dianCall
 }
 
 func dianWebRun(cfg *dianCfg, what string, login bool, timeout time.Duration, fn func(c *dianCaller) error) (retErr error) {
-	b, err := re0StartBrowser()
+	b, err := re0StartBrowserFor(dianBase)
 	if err != nil {
 		return err
 	}

@@ -9,7 +9,7 @@ package api
 // 与 RE0 / 癫影共用同一个 CloakBrowser 进程、用户数据目录与 re0OpMu 操作锁：
 //   - 打开首页 → 若遇 Cloudflare 验证页或 /verify-session 则过 Turnstile → 注入同源 fetch 包装；
 //   - 会话在 HttpOnly Cookie 里，用户数据目录持久化后不用每次登；
-//   - 未登录时跳转到 /login，填写账号密码并等 Turnstile token 出来后再点击登录。
+//   - 未登录时按登录方式来：账密走 /login（填账号密码、等 Turnstile token 出来后再点登录），Cookie 见 hdhavencookie.go。
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -57,8 +58,13 @@ const hdhavenTurnstileTokenJS = `() => {
 
 // hdhavenCaller 一次网页操作里调接口用
 type hdhavenCaller struct {
-	p *rod.Page
+	p      *rod.Page
+	quiet  bool // 后台保活：不走账密登录，遇到人机验证直接放弃
+	manual bool // 用户点的「检查状态」：不受人机验证冷却与「Cookie 已失效」标记限制
 }
+
+// hdhavenOpts 一次网页操作的选项
+type hdhavenOpts struct{ login, quiet, manual bool }
 
 // hdhavenAPIErr 站点接口返回的错误（success=false 或 HTTP 非 2xx）
 type hdhavenAPIErr struct {
@@ -200,7 +206,13 @@ func hdhavenOnPath(p *rod.Page, prefix string) bool {
 
 // passSessionVerify 打开 /verify-session，等 Turnstile 验证通过并跳离验证页，再重新注入 fetch 包装
 func (c *hdhavenCaller) passSessionVerify() error {
-	re0Step("过栖影会话验证（最长 90 秒）")
+	if c.quiet {
+		return errors.New("站点要求人机验证，后台保活不处理")
+	}
+	if err := hdhavenCaptchaCooling(); err != nil && !c.manual {
+		return err
+	}
+	re0Step("过栖影会话验证")
 	if !hdhavenOnPath(c.p, hdhavenVerify) {
 		if err := c.p.Navigate(hdhavenBase + hdhavenVerify + "?next=%2F"); err != nil {
 			return err
@@ -216,60 +228,97 @@ func (c *hdhavenCaller) passSessionVerify() error {
 	return err
 }
 
-// hdhavenWaitTurnstile 等页面内嵌的 Cloudflare Turnstile 控件产出 token（leaveVerify=true 时等离开 /verify-session）
+const (
+	hdhavenCaptchaMax   = 60 * time.Second // 整个人机验证最多等多久
+	hdhavenCaptchaAfter = 25 * time.Second // 点过之后多久没结果就算没过
+	hdhavenCaptchaCool  = 30 * time.Minute // 没过之后多久内不再自动试（用户点「检查状态」不受限）
+)
+
+var hdhavenCaptchaFailed atomic.Int64 // 上次人机验证没过的时间（unix 秒），0 = 没有
+
+// hdhavenCaptchaCooling 刚没过人机验证：同样的线路马上再试还是一样，找资源 / 订阅 / 签到别接连去撞
+func hdhavenCaptchaCooling() error {
+	at := hdhavenCaptchaFailed.Load()
+	if left := time.Until(time.Unix(at, 0).Add(hdhavenCaptchaCool)); at > 0 && left > 0 {
+		return fmt.Errorf("栖影人机验证刚才没通过，%d 分钟内不再自动登录（可在栖影设置里改用 Cookie 登录，或换线路后点「检查状态」）", int(left.Minutes())+1)
+	}
+	return nil
+}
+
+// hdhavenCaptchaRejected 验证框里的字是不是「验证失败」。界面语言跟着浏览器语言走，认常见的几种；
+// 认不出的语言靠 hdhavenCaptchaAfter 收尾
+func hdhavenCaptchaRejected(state string) bool {
+	low := strings.ToLower(state)
+	for _, w := range []string{"失敗", "失败", "failed", "failure", "실패", "fehlgeschlagen", "échec", "échoué", "error de verificación", "falha", "falló", "не удал"} {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// hdhavenWaitTurnstile 等页面内嵌的 Cloudflare Turnstile 控件产出 token（leaveVerify=true 时等离开 /verify-session）。
+// 只点一次；Cloudflare 判了不通过马上停：2026-12-22 现场连点三次三次都判失败，还干等到 90 秒
 func hdhavenWaitTurnstile(p *rod.Page, leaveVerify bool) error {
 	start := time.Now()
-	deadline := start.Add(90 * time.Second)
-	clicks, sawFrame := 0, false
-	var nextClick time.Time
-	var shown string
-	for time.Now().Before(deadline) {
+	var clickedAt time.Time
+	sawFrame, shown := false, ""
+	fail := func(why string) error {
+		hdhavenCaptchaFailed.Store(time.Now().Unix())
+		line := hdhavenExitNote()
+		log.Printf("[栖影] ✗ 人机验证没通过，已停止（%s；%s）", why, line)
+		return fmt.Errorf("栖影人机验证没通过（%s；%s）。可以改用 Cookie 登录，或切换「通过代理访问」后再试", why, line)
+	}
+	for {
+		if err := p.GetContext().Err(); err != nil {
+			return err
+		}
 		if leaveVerify && !hdhavenOnPath(p, hdhavenVerify) {
+			hdhavenCaptchaFailed.Store(0)
 			return nil
 		}
 		if !leaveVerify {
 			if res, err := p.Eval(hdhavenTurnstileTokenJS); err == nil && res.Value.Str() != "" {
 				log.Printf("[栖影] ✓ Turnstile 验证已通过（用时 %s）", time.Since(start).Round(time.Millisecond))
+				hdhavenCaptchaFailed.Store(0)
 				return nil
 			}
 		}
-		if time.Now().After(nextClick) {
-			state, clicked := re0CFWidget(p, clicks < 3)
-			if state != "" && state != shown {
-				shown = state
-				log.Printf("[栖影]   验证框显示：%s", state)
-			}
-			if clicked {
-				clicks++
-				log.Printf("[栖影]   已点 Turnstile 验证框（第 %d 次）", clicks)
-				re0Step("过人机验证：已点验证框（第 %d 次），等结果", clicks)
-			}
-			nextClick = time.Now().Add(5 * time.Second)
+		state, clicked := re0CFWidget(p, clickedAt.IsZero())
+		if state != "" && state != shown {
+			shown = state
+			log.Printf("[栖影]   验证框显示：%s", state)
 		}
-		if !sawFrame {
-			sawFrame = re0CFFramePresent(p)
+		if hdhavenCaptchaRejected(state) {
+			return fail("Cloudflare 判定不通过")
 		}
-		if err := p.GetContext().Err(); err != nil {
-			return err
+		if clicked {
+			clickedAt = time.Now()
+			log.Printf("[栖影]   已点 Turnstile 验证框，等结果")
+			re0Step("过人机验证：已点验证框，等结果")
 		}
-		time.Sleep(500 * time.Millisecond)
+		sawFrame = sawFrame || re0CFFramePresent(p)
+		switch {
+		case !clickedAt.IsZero() && time.Since(clickedAt) > hdhavenCaptchaAfter:
+			return fail(fmt.Sprintf("点了验证框 %d 秒没有结果", int(hdhavenCaptchaAfter.Seconds())))
+		case time.Since(start) > hdhavenCaptchaMax && !sawFrame:
+			return fail(fmt.Sprintf("验证框 %d 秒内没加载出来", int(hdhavenCaptchaMax.Seconds())))
+		case time.Since(start) > hdhavenCaptchaMax:
+			return fail(fmt.Sprintf("%d 秒内没有结果", int(hdhavenCaptchaMax.Seconds())))
+		}
+		time.Sleep(time.Second)
 	}
-	if !sawFrame {
-		return fmt.Errorf("人机验证框 90 秒内没加载出来，请检查网络或代理设置")
-	}
-	last := ""
-	if shown != "" {
-		last = "，验证框最后显示「" + shown + "」"
-	}
-	return fmt.Errorf("人机验证 90 秒内没通过（点了 %d 次%s），可能是出口 IP 被判高风险", clicks, last)
 }
 
-// ensureLogin 读一次 /api/auth/me，没登录就去 /login 填账号密码 + 过 Turnstile 登录
+// ensureLogin 读一次 /api/auth/me，没登录就按登录方式登：账密在前，Cookie 兜底（只开一种就只用那一种）
 func (c *hdhavenCaller) ensureLogin(cfg *hdhavenCfg) (*hdhavenMe, error) {
 	if !hdhavenOnPath(c.p, hdhavenLoginPath) {
 		me, err := c.me()
 		if err == nil {
 			log.Printf("[栖影] ○ 登录态有效（%s）", me.displayName())
+			if cfg.usePassword() && loadHdhavenState().Session == "" {
+				updateHdhavenState(func(st *hdhavenCookieState) { st.Session = cfg.passwordSession() })
+			}
 			return me, nil
 		}
 		var ae *hdhavenAPIErr
@@ -277,6 +326,34 @@ func (c *hdhavenCaller) ensureLogin(cfg *hdhavenCfg) (*hdhavenMe, error) {
 			return nil, err
 		}
 	}
+	var perr error
+	if cfg.usePassword() && !c.quiet {
+		if perr = hdhavenCaptchaCooling(); perr == nil || c.manual {
+			var me *hdhavenMe
+			if me, perr = c.passwordLogin(cfg); perr == nil {
+				updateHdhavenState(func(st *hdhavenCookieState) { st.Session = cfg.passwordSession() })
+				return me, nil
+			}
+		}
+	}
+	if !cfg.useCookie() {
+		if perr == nil {
+			perr = errors.New("栖影未登录")
+		}
+		return nil, perr
+	}
+	if perr != nil {
+		log.Printf("[栖影] ○ 账密登录没成（%v），改用 Cookie", perr)
+	}
+	me, cerr := c.cookieLogin(cfg)
+	if cerr != nil && perr != nil {
+		return nil, fmt.Errorf("账密登录：%v；Cookie 兜底：%w", perr, cerr)
+	}
+	return me, cerr
+}
+
+// passwordLogin 去 /login 填账号密码 + 过 Turnstile 登录
+func (c *hdhavenCaller) passwordLogin(cfg *hdhavenCfg) (*hdhavenMe, error) {
 	re0Step("登录栖影")
 	log.Printf("[栖影] ○ 未登录，登录账号 %s", re0MaskUser(cfg.Username))
 	if !hdhavenOnPath(c.p, hdhavenLoginPath) {
@@ -410,9 +487,21 @@ func hdhavenFillAndSubmitLogin(p *rod.Page, cfg *hdhavenCfg) error {
 // hdhavenWeb 一次网页操作：起（复用）浏览器 → 打开首页 → 注入同源调用 → login=true 时确保已登录 → fn。
 // 与 RE0 / 癫影共用浏览器进程与 re0OpMu：同一个浏览器同一时间只做一件事
 func hdhavenWeb(what string, login bool, timeout time.Duration, fn func(c *hdhavenCaller) error) error {
+	return hdhavenWebOpts(what, hdhavenOpts{login: login}, timeout, fn)
+}
+
+func hdhavenWebOpts(what string, opt hdhavenOpts, timeout time.Duration, fn func(c *hdhavenCaller) error) error {
 	cfg := loadHdhavenCfg()
-	if login && !hdhavenConfigured(cfg) {
-		return fmt.Errorf("未配置栖影账号密码")
+	if opt.login && !hdhavenConfigured(cfg) {
+		return fmt.Errorf("未配置栖影账号")
+	}
+	if opt.login && !opt.manual {
+		if err := hdhavenLoginBlocked(cfg); err != nil {
+			return err
+		}
+	}
+	if cfg.usePassword() && cfg.useCookie() {
+		timeout += 60 * time.Second // 账密没登上还要再走一遍 Cookie
 	}
 	if why := re0BrowserBlocked("栖影" + what + "时发现浏览器没装"); why != "" {
 		return errors.New(why)
@@ -436,7 +525,7 @@ func hdhavenWeb(what string, login bool, timeout time.Duration, fn func(c *hdhav
 		re0BrLastUse = time.Now()
 		re0BrMu.Unlock()
 	}()
-	err := hdhavenWebRun(cfg, what, login, timeout, fn)
+	err := hdhavenWebRun(cfg, what, opt, timeout, fn)
 	if err != nil {
 		log.Printf("[栖影] ✗ %s 失败（用时 %s）: %v", what, time.Since(start).Round(time.Millisecond), err)
 		return err
@@ -445,8 +534,8 @@ func hdhavenWeb(what string, login bool, timeout time.Duration, fn func(c *hdhav
 	return nil
 }
 
-func hdhavenWebRun(cfg *hdhavenCfg, what string, login bool, timeout time.Duration, fn func(c *hdhavenCaller) error) (retErr error) {
-	b, err := re0StartBrowser()
+func hdhavenWebRun(cfg *hdhavenCfg, what string, opt hdhavenOpts, timeout time.Duration, fn func(c *hdhavenCaller) error) (retErr error) {
+	b, err := re0StartBrowserFor(hdhavenBase)
 	if err != nil {
 		return err
 	}
@@ -465,26 +554,18 @@ func hdhavenWebRun(cfg *hdhavenCfg, what string, login bool, timeout time.Durati
 	}()
 	p := page.Context(ctx)
 	_ = (proto.EmulationSetDeviceMetricsOverride{Width: 1920, Height: 947, DeviceScaleFactor: 1}).Call(p)
-	re0Step("打开栖影")
-	if err := p.Navigate(hdhavenBase + "/"); err != nil {
-		return fmt.Errorf("打开栖影失败: %v", err)
+	c := &hdhavenCaller{p: p, quiet: opt.quiet, manual: opt.manual}
+	if st := loadHdhavenState(); !hdhavenSessionFits(cfg, st.Session) {
+		log.Printf("[栖影] ○ 账号或登录方式变了，清掉浏览器里旧的登录态")
+		if err := hdhavenClearCookies(p); err != nil {
+			return fmt.Errorf("清理旧登录态失败: %v", err)
+		}
+		updateHdhavenState(func(st *hdhavenCookieState) { st.Session = "" })
 	}
-	wctx, wcancel := context.WithTimeout(ctx, 30*time.Second)
-	_ = p.Context(wctx).WaitLoad()
-	wcancel()
-	if err := re0WaitCloudflare(p); err != nil {
+	if err := c.openHome(); err != nil {
 		return err
 	}
-	c := &hdhavenCaller{p: p}
-	if hdhavenOnPath(p, hdhavenVerify) {
-		if err := c.passSessionVerify(); err != nil {
-			return err
-		}
-	}
-	if _, err := p.Eval(hdhavenFetchJS); err != nil {
-		return fmt.Errorf("注入脚本失败: %v", err)
-	}
-	if login {
+	if opt.login {
 		re0Step("确认登录状态")
 		if _, err := c.ensureLogin(cfg); err != nil {
 			return err
@@ -495,5 +576,35 @@ func hdhavenWebRun(cfg *hdhavenCfg, what string, login bool, timeout time.Durati
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("操作超时（%s）: %v", timeout, err)
 	}
+	if err == nil && opt.login {
+		c.saveSession(cfg)
+	}
 	return err
+}
+
+// openHome 打开首页，过掉验证页，注入同源调用
+func (c *hdhavenCaller) openHome() error {
+	re0Step("打开栖影")
+	if err := c.p.Navigate(hdhavenBase + "/"); err != nil {
+		return fmt.Errorf("打开栖影失败: %v", err)
+	}
+	wctx, wcancel := context.WithTimeout(c.p.GetContext(), 30*time.Second)
+	_ = c.p.Context(wctx).WaitLoad()
+	wcancel()
+	if c.quiet {
+		if res, err := c.p.Eval(re0ChallengeJS); err == nil && res.Value.Bool() {
+			return errors.New("站点要求人机验证，后台保活不处理")
+		}
+	} else if err := re0WaitCloudflare(c.p); err != nil {
+		return err
+	}
+	if hdhavenOnPath(c.p, hdhavenVerify) {
+		if err := c.passSessionVerify(); err != nil {
+			return err
+		}
+	}
+	if _, err := c.p.Eval(hdhavenFetchJS); err != nil {
+		return fmt.Errorf("注入脚本失败: %v", err)
+	}
+	return nil
 }

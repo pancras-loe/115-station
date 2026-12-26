@@ -49,7 +49,7 @@ const SOURCES: { key: SourceKey; title: string; hint: string }[] = [
   { key: 'mukaku', title: '不太灵影视', hint: '站内资源需 VIP Token' },
   { key: 're0', title: 'RE0', hint: '账号密码网页登录，解锁花站内积分' },
   { key: 'dian', title: '癫影', hint: 'm.dian115.com，账号密码网页登录，解锁花站内积分' },
-  { key: 'hdhaven', title: '栖影', hint: 'hdhaven.com，账号密码网页登录，解锁花站内积分' },
+  { key: 'hdhaven', title: '栖影', hint: 'hdhaven.com，账号密码或 Cookie 登录，解锁花站内积分' },
 ]
 const SUB_SECS: { key: SubSec; title: string }[] = [
   { key: 'check', title: '检查计划' },

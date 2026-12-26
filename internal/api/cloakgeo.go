@@ -67,16 +67,12 @@ var (
 
 var cloakTZRe = regexp.MustCompile(`^(UTC|[A-Za-z]+(?:/[A-Za-z0-9_+\-]+){1,2})$`)
 
-// cloakResolveGeo 按浏览器这次的线路查出口。siteBase 是站点根地址（https://re0.me），proxy 空 = 直连
+// cloakResolveGeo 按浏览器这次的线路查出口。siteBase 是站点根地址（如 https://re0.me、https://hdhaven.com），proxy 空 = 直连
 func cloakResolveGeo(siteBase, proxy string) (cloakGeo, error) {
 	var g cloakGeo
-	tr := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}
-	if proxy != "" {
-		pu, err := url.Parse(proxy)
-		if err != nil || pu.Host == "" {
-			return g, fmt.Errorf("代理地址认不出") // 别把地址打出来：可能带账号密码
-		}
-		tr.Proxy = http.ProxyURL(pu)
+	tr, err := cloakGeoTransport(proxy)
+	if err != nil {
+		return g, err
 	}
 	defer tr.CloseIdleConnections()
 	cl := &http.Client{Transport: tr, Timeout: cloakGeoEach}
@@ -92,6 +88,38 @@ func cloakResolveGeo(siteBase, proxy string) (cloakGeo, error) {
 	if g.IP == "" {
 		return g, fmt.Errorf("%s 里没有出口 IP", trace)
 	}
+	return cloakLookupTZWithClient(ctx, cl, g)
+}
+
+// cloakLookupTZ 已知出口 IP（例如核对站点出口时已查过 /cdn-cgi/trace），只补查时区，避免重复请求 trace
+func cloakLookupTZ(g cloakGeo, proxy string) (cloakGeo, error) {
+	if g.IP == "" {
+		return g, fmt.Errorf("缺少出口 IP")
+	}
+	tr, err := cloakGeoTransport(proxy)
+	if err != nil {
+		return g, err
+	}
+	defer tr.CloseIdleConnections()
+	cl := &http.Client{Transport: tr, Timeout: cloakGeoEach}
+	ctx, cancel := context.WithTimeout(context.Background(), cloakGeoBudget)
+	defer cancel()
+	return cloakLookupTZWithClient(ctx, cl, g)
+}
+
+func cloakGeoTransport(proxy string) (*http.Transport, error) {
+	tr := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}
+	if proxy != "" {
+		pu, err := url.Parse(proxy)
+		if err != nil || pu.Host == "" {
+			return nil, fmt.Errorf("代理地址认不出") // 别把地址打出来：可能带账号密码
+		}
+		tr.Proxy = http.ProxyURL(pu)
+	}
+	return tr, nil
+}
+
+func cloakLookupTZWithClient(ctx context.Context, cl *http.Client, g cloakGeo) (cloakGeo, error) {
 	var errs []string
 	for _, tpl := range cloakGeoLookups {
 		if ctx.Err() != nil {
@@ -122,6 +150,61 @@ func cloakResolveGeo(siteBase, proxy string) (cloakGeo, error) {
 		errs = append(errs, "超时")
 	}
 	return g, fmt.Errorf("查不到 %s 的时区（%s）", g.IP, strings.Join(errs, "；"))
+}
+
+// cloakTraceExit 只查站点看到的出口 IP 与国家（不查时区），查不到返回空
+func cloakTraceExit(siteBase, proxy string) cloakGeo {
+	tr, err := cloakGeoTransport(proxy)
+	if err != nil {
+		return cloakGeo{}
+	}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), cloakGeoEach)
+	defer cancel()
+	body, err := cloakGeoGet(ctx, &http.Client{Transport: tr}, strings.TrimRight(siteBase, "/")+"/cdn-cgi/trace")
+	if err != nil {
+		return cloakGeo{}
+	}
+	var g cloakGeo
+	g.IP, g.Country = parseCFTrace(body)
+	return g
+}
+
+// cloakSiteKey 站点根地址归一化成 scheme://host（小写），区分浏览器对齐的是哪个站点
+func cloakSiteKey(siteBase string) string {
+	u, err := url.Parse(strings.TrimSpace(siteBase))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
+// cloakSiteHost 取站点的 host 用于日志
+func cloakSiteHost(siteBase string) string {
+	if u, err := url.Parse(strings.TrimSpace(siteBase)); err == nil && u.Host != "" {
+		return strings.ToLower(u.Host)
+	}
+	return strings.TrimSpace(siteBase)
+}
+
+// cloakGeoMatches 当前常驻浏览器的出口能不能直接给目标站点复用（不重启浏览器）。
+// want.IP 为空（目标站点无 /cdn-cgi/trace 或临时查不到）时继续复用，避免无意义重启。
+func cloakGeoMatches(cur, want cloakGeo, viaProxy bool) bool {
+	if want.IP == "" {
+		return true
+	}
+	if cur.IP == "" {
+		return false
+	}
+	if sameIP(cur.IP, want.IP) {
+		return true
+	}
+	// 走代理时浏览器设了 --fingerprint-webrtc-ip=<cur.IP>，出口 IP 不同就要重启对齐
+	if viaProxy {
+		return false
+	}
+	// 直连不设 WebRTC IP，同国家即可复用（如 IPv4 / IPv6 双栈出口）
+	return cur.Country != "" && cur.Country == want.Country
 }
 
 func cloakGeoGet(ctx context.Context, cl *http.Client, u string) ([]byte, error) {

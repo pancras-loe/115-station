@@ -356,7 +356,7 @@ const subRoutes: Record<string, unknown> = {
   '/re0/checkin': { enabled: true, done_today: true, hour: 8, last_result: '签到成功 +3 积分' },
   '/dian/config': { email: 'demo@example.com', password: '••••', configured: true },
   '/dian/checkin': { enabled: false, done_today: false, hour: 8 },
-  '/hdhaven/config': { username: 'demo', password: '••••', configured: true },
+  '/hdhaven/config': { username: 'demo', password: '••••', auth_mode: 'both', cookie: '••••', use_proxy: false, cookie_bad: false, ok_at: '2026-12-26 08:00', configured: true },
   '/hdhaven/checkin': { enabled: false, done_today: false, hour: 8 },
 }
 for (const s of SUBS) {

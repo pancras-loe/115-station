@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
     </div>
     <div class="app-row sub">
       <HSwitch v-model="form.use_proxy" size="sm" aria-label="通过代理访问 RE0" />
-      <span class="hint">浏览器通过「系统配置 → 代理」访问 RE0（默认直连；代理不支持带账号密码）</span>
+      <span class="hint">浏览器通过「系统配置 → 代理」访问 RE0（默认直连；代理不支持带账号密码；癫影、栖影、不太灵共用这个开关）</span>
     </div>
   </FieldRow>
 
