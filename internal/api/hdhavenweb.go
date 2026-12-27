@@ -2,9 +2,11 @@ package api
 
 // ==================== 栖影（hdhaven.com）网页通道：浏览器里调站点自己的接口 ====================
 //
-// 站点是 Next.js (App Router) 应用，数据全走同源 /api/*（Cookie 鉴权，无前端请求签名）。两道门：
+// 站点是 Next.js (App Router) 应用，数据全走同源 /api/*（Cookie + 设备密钥签名鉴权）：
 //   - 直接 HTTP 请求 /api/* 返回 403 BROWSER_REQUIRED；
-//   - 登录页（/login）与偶发会话核验（/verify-session）带 Cloudflare Turnstile 人机验证。
+//   - 登录页（/login）与偶发会话核验（/verify-session）带 Cloudflare Turnstile 人机验证；
+//   - 2026-12 起站点启用 WebCrypto ECDSA P-256 设备绑定：登录时在 IndexedDB（hdh_security_v1/keys/device_p256）
+//     生成不可导出密钥对并用 X-HDH-Device-Key 上报公钥，后续 /api/* 必须带 X-HDH-Proof 签名头，否则报「登录凭证缺少设备签名」。
 //
 // 与 RE0 / 癫影共用同一个 CloakBrowser 进程、用户数据目录与 re0OpMu 操作锁：
 //   - 打开首页 → 若遇 Cloudflare 验证页或 /verify-session 则过 Turnstile → 注入同源 fetch 包装；
@@ -33,21 +35,134 @@ const (
 )
 
 // hdhavenFetchJS 注入页面：window.__s115hdh(method, path, body) → {status, text}，path 为 /api/...
+// 自动从 IndexedDB（hdh_security_v1 / keys / device_p256）读取站点登录时生成的 ECDSA P-256 设备私钥，
+// 为需要鉴权的 /api/* 请求附加 X-HDH-Proof（ts.nonce.sig），并在 409 SESSION_PROOF_CLOCK 时校准时钟重试一次。
 const hdhavenFetchJS = `() => {
   if (window.__s115hdh) return
-  window.__s115hdh = async (method, path, body) => {
-    const headers = { 'X-Requested-With': 'XMLHttpRequest' }
-    if (body != null) headers['Content-Type'] = 'application/json'
-    const r = await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers,
-      body: body == null ? undefined : JSON.stringify(body),
-    })
-    const text = await r.text()
-    return { status: r.status, text }
+  const devKeyPaths = new Set([
+    '/api/auth/login', '/api/auth/register', '/api/auth/unfreeze', '/api/account/telegram-login',
+  ])
+  const noProofPaths = new Set([
+    ...devKeyPaths,
+    '/api/auth/logout', '/api/auth/registration-config', '/api/auth/login-backdrop',
+    '/api/auth/signup-code', '/api/auth/invitation', '/api/account/services',
+    '/api/account/forgot', '/api/account/reset', '/api/openapi/spec', '/api/openapi/quota',
+  ])
+  let keyPromise = null
+  let clockOffset = 0
+  const b64url = (bytes) => {
+    let s = ''
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i])
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
   }
+  const normPath = (u) => {
+    try { return new URL(u, window.location.origin).pathname.replace(/\/+$/, '') || '/' }
+    catch { return String(u).split('?')[0].replace(/\/+$/, '') || '/' }
+  }
+  const openKey = async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('hdh_security_v1', 1)
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('keys')) req.result.createObjectStore('keys')
+      }
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error || new Error('indexedDB open failed'))
+    })
+    try {
+      const rec = await new Promise((resolve, reject) => {
+        const req = db.transaction('keys', 'readonly').objectStore('keys').get('device_p256')
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      })
+      if (rec && rec.privateKey instanceof CryptoKey && typeof rec.publicKeySpki === 'string' && rec.publicKeySpki.length >= 40) {
+        return { privateKey: rec.privateKey, publicKeySpki: rec.publicKeySpki }
+      }
+      const pair = await window.crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+      const spki = new Uint8Array(await window.crypto.subtle.exportKey('spki', pair.publicKey))
+      const created = { privateKey: pair.privateKey, publicKeySpki: b64url(spki) }
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('keys', 'readwrite')
+        tx.objectStore('keys').put(created, 'device_p256')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('indexedDB write failed'))
+      })
+      return created
+    } finally {
+      db.close()
+    }
+  }
+  const getKey = () => keyPromise || (keyPromise = openKey().catch((e) => { keyPromise = null; throw e }))
+  const makeProof = async (method, pathname) => {
+    const { privateKey } = await getKey()
+    const ts = Math.floor((Date.now() + clockOffset) / 1000)
+    const rand = new Uint8Array(12)
+    window.crypto.getRandomValues(rand)
+    const nonce = b64url(rand)
+    const msg = new TextEncoder().encode(method + '\n' + pathname + '\n' + ts + '\n' + nonce)
+    const sig = new Uint8Array(await window.crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, msg))
+    return ts + '.' + nonce + '.' + b64url(sig)
+  }
+  window.__s115hdh = async (method, path, body) => {
+    const m = String(method || 'GET').toUpperCase()
+    const pathname = normPath(path)
+    const needDevKey = devKeyPaths.has(pathname)
+    const needProof = !noProofPaths.has(pathname) && pathname.startsWith('/api/')
+    const canSign = !!(window.crypto && window.crypto.subtle && typeof indexedDB !== 'undefined')
+    const send = async () => {
+      const headers = { 'X-Requested-With': 'XMLHttpRequest' }
+      if (body != null) headers['Content-Type'] = 'application/json'
+      if (canSign && needDevKey) {
+        headers['X-HDH-Device-Key'] = (await getKey()).publicKeySpki
+      } else if (canSign && needProof) {
+        headers['X-HDH-Proof'] = await makeProof(m, pathname)
+      }
+      const r = await fetch(path, {
+        method: m,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers,
+        body: body == null ? undefined : JSON.stringify(body),
+      })
+      const text = await r.text()
+      return { status: r.status, text }
+    }
+    let res = await send()
+    if (res.status === 409 && needProof && canSign) {
+      try {
+        const j = JSON.parse(res.text)
+        if (j && j.code === 'SESSION_PROOF_CLOCK' && typeof j.server_time === 'number' && Number.isFinite(j.server_time) && j.server_time > 16e11) {
+          clockOffset = j.server_time - Date.now()
+          res = await send()
+        }
+      } catch {}
+    }
+    return res
+  }
+}`
+
+// hdhavenNeedTurnstileJS 判断登录页是否需要等 Turnstile：
+// 登录页异步请求 /api/auth/registration-config 拿到 turnstile_site_key 后才动态加载 Turnstile 脚本，
+// 直接查 DOM 会抢跑导致「请先完成人机验证」。返回 yes / no / unknown。
+const hdhavenNeedTurnstileJS = `async () => {
+  if (document.querySelector('input[name="cf-turnstile-response"]')) return 'yes'
+  try {
+    const r = await fetch('/api/auth/registration-config', { credentials: 'same-origin', cache: 'no-store' })
+    if (r.ok) {
+      const j = await r.json()
+      if (j && j.data && typeof j.data.turnstile_site_key === 'string') {
+        return j.data.turnstile_site_key.trim() ? 'yes' : 'no'
+      }
+    }
+  } catch {}
+  return 'unknown'
+}`
+
+// hdhavenLoginAlertJS 读取登录表单里的 inline 报错横幅（提交中不读）
+const hdhavenLoginAlertJS = `() => {
+  const f = document.querySelector('form')
+  if (f && f.getAttribute('aria-busy') === 'true') return ''
+  const el = document.querySelector('form [role="alert"]')
+  return el ? (el.innerText || '').trim() : ''
 }`
 
 // hdhavenTurnstileTokenJS 读取登录页 Turnstile 隐藏字段里的 token
@@ -432,11 +547,19 @@ func hdhavenFillAndSubmitLogin(p *rod.Page, cfg *hdhavenCfg) error {
 		return fmt.Errorf("登录表单填不上，已停止提交")
 	}
 
-	// 等 Turnstile 控件自动或点击通过（仅当页面存在 Turnstile 隐藏域或 CF iframe 时）
+	// 等 Turnstile 控件自动或点击通过：
+	// /login 先异步拉 /api/auth/registration-config 才渲染 Turnstile，不能只看当下 DOM 里有没有 iframe
 	hasTurnstile := re0CFFramePresent(p)
 	if !hasTurnstile {
-		if res, err := p.Eval(`() => !!document.querySelector('input[name="cf-turnstile-response"]')`); err == nil && res.Value.Bool() {
-			hasTurnstile = true
+		if res, err := p.Eval(hdhavenNeedTurnstileJS); err == nil {
+			switch res.Value.Str() {
+			case "yes":
+				hasTurnstile = true
+			case "no":
+				hasTurnstile = false
+			default:
+				hasTurnstile = re0CFFramePresent(p)
+			}
 		}
 	}
 	if hasTurnstile {
@@ -444,6 +567,7 @@ func hdhavenFillAndSubmitLogin(p *rod.Page, cfg *hdhavenCfg) error {
 		if err := hdhavenWaitTurnstile(p, false); err != nil {
 			return err
 		}
+		time.Sleep(200 * time.Millisecond) // 等 Turnstile onToken 回调写入 React state
 	}
 
 	_, _ = p.Eval(re0ToastObserverJS)
@@ -469,6 +593,11 @@ func hdhavenFillAndSubmitLogin(p *rod.Page, cfg *hdhavenCfg) error {
 		for _, t := range re0ReadToasts(p) {
 			if t.Status == "error" || strings.Contains(t.Text, "错误") || strings.Contains(t.Text, "失败") || strings.Contains(t.Text, "冻结") {
 				return fmt.Errorf("登录失败：%s", truncateStr(strings.ReplaceAll(strings.TrimSpace(t.Text), "\n", " "), 120))
+			}
+		}
+		if res, err := p.Eval(hdhavenLoginAlertJS); err == nil {
+			if alert := strings.TrimSpace(res.Value.Str()); alert != "" {
+				return fmt.Errorf("登录失败：%s", truncateStr(strings.ReplaceAll(alert, "\n", " "), 120))
 			}
 		}
 		if err := p.GetContext().Err(); err != nil {
