@@ -68,10 +68,11 @@ export const gyConfig = () => http.get<GyConfig>('/guanying/config')
 export const gyCheck = () => http.get<{ logged_in: boolean }>('/guanying/check')
 export const gySaveConfig = (body: { base_url: string; username: string; password: string }) =>
   http.post('/guanying/config', body)
-/** 观影点选验证码：img 是 data URL，按 text 的顺序点字，坐标换算到 w×h */
+/** 观影点选验证码：img 是 data URL，按 text_img（新版图片字）或 text（旧版文字）的顺序点字，坐标换算到 w×h */
 export interface GyCaptcha {
   img: string
-  text: string
+  text?: string
+  text_img?: string[]
   w: number
   h: number
 }

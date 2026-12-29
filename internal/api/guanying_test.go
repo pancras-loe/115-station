@@ -282,3 +282,95 @@ func TestGyNeedCaptcha(t *testing.T) {
 		}
 	}
 }
+
+// TestGyPowNewProtocol 验证新版 PoW 流程：提取 window.powChallengeId → GET /res/pow 带 X-Pow-Id →
+// POST /res/pow 带 y 与 id → 清理已删除的 browser_pow cookie 并重放原请求
+func TestGyPowNewProtocol(t *testing.T) {
+	oldDelay := gyPowMinDelay
+	gyPowMinDelay = 0
+	t.Cleanup(func() { gyPowMinDelay = oldDelay })
+
+	var gotPowHeader, gotPostID, gotPostY string
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/res/pow":
+			if r.Method == http.MethodGet {
+				gotPowHeader = r.Header.Get("X-Pow-Id")
+				w.Write([]byte(`{"N":"61","x":"2","t":5,"challenge_id":"cid-from-api"}`))
+				return
+			}
+			r.ParseForm()
+			gotPostID = r.Form.Get("id")
+			gotPostY = r.Form.Get("y")
+			if gotPostID != "cid-from-api" || gotPostY == "" {
+				w.Write([]byte(`{"success":false}`))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "browser_verified", Value: "ok-token", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "browser_pow", Value: "deleted", MaxAge: -1, Path: "/"})
+			w.Write([]byte(`{"success":true,"challenge_id":"cid-from-api"}`))
+		default:
+			if c, err := r.Cookie("browser_verified"); err == nil && c.Value == "ok-token" {
+				w.Write([]byte(`<html><title>首页</title></html>`))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "browser_pow", Value: "cid-from-page", Path: "/"})
+			w.Write([]byte(`<!DOCTYPE html><script src="/static/cache/js/powSolve-be6bffb8.js"></script><script>window.powChallengeId="cid-from-page";</script>`))
+		}
+	}))
+	defer site.Close()
+
+	jar := &gyJar{m: map[string]string{}}
+	client := gyClient(jar)
+	body, err := gyDo(client, site.URL, http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatalf("gyDo 失败: %v", err)
+	}
+	if !strings.Contains(body, "首页") {
+		t.Fatalf("未拿到重放后的页面: %q", body)
+	}
+	if gotPowHeader != "cid-from-page" {
+		t.Errorf("GET /res/pow 未带 X-Pow-Id: got %q", gotPowHeader)
+	}
+	if gotPostID != "cid-from-api" {
+		t.Errorf("POST /res/pow id 不对: got %q", gotPostID)
+	}
+	if jar.m["browser_verified"] != "ok-token" {
+		t.Errorf("未保存 browser_verified: %+v", jar.m)
+	}
+	if _, exists := jar.m["browser_pow"]; exists {
+		t.Errorf("已删除的 browser_pow 应当从 jar 清理: %+v", jar.m)
+	}
+}
+
+// TestGyCaptchaFetchTextImg 验证新版验证码返回 text_img 数组（不再返回 text 字符串）
+func TestGyCaptchaFetchTextImg(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"type":"jpeg","img":"QUJD","text_img":["iVBOR1","iVBOR2"]}`))
+	}))
+	defer site.Close()
+
+	client := gyClient(&gyJar{m: map[string]string{}})
+	img, err := gyCaptchaFetch(client, site.URL)
+	if err != nil {
+		t.Fatalf("gyCaptchaFetch 失败: %v", err)
+	}
+	if img.Img != "data:image/jpeg;base64,QUJD" {
+		t.Errorf("Img 不对: %q", img.Img)
+	}
+	if len(img.TextImg) != 2 || img.TextImg[0] != "data:image/png;base64,iVBOR1" || img.TextImg[1] != "data:image/png;base64,iVBOR2" {
+		t.Errorf("TextImg 不对: %+v", img.TextImg)
+	}
+}
+
+func TestGyIsNoLogin(t *testing.T) {
+	if !gyIsNoLogin(`<script src="/static/cache/js/nologin-d3de73c6.js"></script>`) {
+		t.Error("新版 nologin 脚本哈希未识别")
+	}
+	if !gyIsNoLogin(`<title>未登录，访问受限</title>`) {
+		t.Error("受限标题未识别")
+	}
+	if gyIsNoLogin(`<title>观影</title>`) {
+		t.Error("正常页面误判为未登录")
+	}
+}

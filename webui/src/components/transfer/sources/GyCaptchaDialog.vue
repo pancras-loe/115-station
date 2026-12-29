@@ -16,7 +16,9 @@ const open = defineModel<boolean>('show', { required: true })
 const points = ref<number[][]>([])
 // 标记按图片的显示位置画（百分比），提交时才换算成站点坐标
 const marks = ref<{ left: number; top: number }[]>([])
+const textImgs = computed(() => props.captcha?.text_img ?? [])
 const chars = computed(() => Array.from(props.captcha?.text ?? ''))
+const targetCount = computed(() => textImgs.value.length || chars.value.length)
 
 watch(
   () => props.captcha,
@@ -28,14 +30,14 @@ watch(
 
 function onClick(e: MouseEvent) {
   const cap = props.captcha
-  if (!cap || props.busy || points.value.length >= chars.value.length) return
+  if (!cap || props.busy || points.value.length >= targetCount.value) return
   const el = e.currentTarget as HTMLElement
   const rect = el.getBoundingClientRect()
   const rx = (e.clientX - rect.left) / rect.width
   const ry = (e.clientY - rect.top) / rect.height
   points.value.push([Math.round(rx * cap.w), Math.round(ry * cap.h)])
   marks.value.push({ left: rx * 100, top: ry * 100 })
-  if (points.value.length === chars.value.length) emit('submit', points.value.slice())
+  if (points.value.length === targetCount.value) emit('submit', points.value.slice())
 }
 
 // 点标记撤回到这一步（站点前端同款）
@@ -51,9 +53,19 @@ function undo(i: number) {
     <div v-if="captcha" class="gy-cap">
       <p class="gy-cap-title">
         请依次点击
-        <template v-for="(c, i) in chars" :key="i">
-          <span :class="['gy-cap-char', i < points.length && 'done']">“{{ c }}”</span>
-          <template v-if="i < chars.length - 1">、</template>
+        <template v-if="textImgs.length">
+          <template v-for="(src, i) in textImgs" :key="i">
+            <span :class="['gy-cap-char', i < points.length && 'done']">
+              “<img :src="src" alt="" class="gy-cap-char-img" draggable="false" />”
+            </span>
+            <template v-if="i < textImgs.length - 1">、</template>
+          </template>
+        </template>
+        <template v-else>
+          <template v-for="(c, i) in chars" :key="i">
+            <span :class="['gy-cap-char', i < points.length && 'done']">“{{ c }}”</span>
+            <template v-if="i < chars.length - 1">、</template>
+          </template>
         </template>
       </p>
       <div class="gy-cap-img" @click="onClick">
@@ -89,12 +101,31 @@ function undo(i: number) {
 .gy-cap-title {
   margin: 0;
   font-size: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
 }
 .gy-cap-char {
+  display: inline-flex;
+  align-items: center;
   font-weight: 600;
 }
 .gy-cap-char.done {
   color: var(--accent);
+}
+.gy-cap-char-img {
+  display: inline-block;
+  height: 22px;
+  width: auto;
+  vertical-align: middle;
+  border-radius: 3px;
+  background: #fff;
+  padding: 1px 2px;
+}
+.gy-cap-char.done .gy-cap-char-img {
+  opacity: 0.45;
+  outline: 1.5px solid var(--accent);
 }
 .gy-cap-img {
   position: relative;

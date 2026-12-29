@@ -3,9 +3,10 @@ package api
 // ==================== 观影（GuanYing）资源站接入 ====================
 //
 // 观影是服务端渲染的网盘资源索引站，全站两层门槛：
-//  1. PoW 反爬：未携带通行 Cookie 的请求会拿到「Loading...」中间页，
-//     需 GET /res/pow 取挑战 {N,x,t}，计算 y = x^(2^t) mod N（t 次平方），
-//     POST 回 /res/pow 换取放行 Cookie（RSW 工作量证明，Go big.Int 可解）
+//  1. PoW 反爬：未携带通行 Cookie 的请求会拿到验证中间页（含 window.powChallengeId），
+//     需 GET /res/pow（带 X-Pow-Id）取挑战 {N,x,t,challenge_id}，
+//     计算 y = x^(2^t) mod N（t 次平方，且总耗时需 >= 1s，否则服务端拒收），
+//     POST 回 /res/pow（y + id）换取放行 Cookie（RSW 工作量证明，Go big.Int 可解）
 //  2. 站内登录：搜索/详情仅登录用户可见，表单 POST /user/login
 //     （username/password/cookietime；账号输错过密码 / 风控时站点要点选验证码，
 //     响应带 captcha，界面弹图让用户点一次，见下面「点选验证码」）
@@ -107,7 +108,12 @@ type gyJar struct {
 func (j *gyJar) SetCookies(u *url.URL, cs []*http.Cookie) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	now := time.Now()
 	for _, c := range cs {
+		if c.MaxAge < 0 || c.Value == "" || c.Value == "deleted" || (!c.Expires.IsZero() && c.Expires.Before(now)) {
+			delete(j.m, c.Name)
+			continue
+		}
 		j.m[c.Name] = c.Value
 	}
 }
@@ -171,14 +177,30 @@ func gyIsPow(body string) bool {
 	return strings.Contains(body, "powSolve") || strings.Contains(body, "pow.core")
 }
 
+var (
+	reGyPowChallengeID = regexp.MustCompile(`powChallengeId\s*=\s*["']([^"']+)["']`)
+	// gyPowMinDelay 站点 powSolve.js 在算完后要求总耗时 >= 1s 才提交，
+	// Go big.Int 算 20 万次通常只需 ~500ms，直接提交会被服务端判 {"success":false}；
+	// 留 100ms 余量避免边界抖动（单测可置 0）
+	gyPowMinDelay = 1100 * time.Millisecond
+)
+
+// gyExtractPowID 从 PoW 验证页提取 window.powChallengeId
+func gyExtractPowID(body string) string {
+	if m := reGyPowChallengeID.FindStringSubmatch(body); len(m) >= 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
 // gyIsNoLogin 判断页面是否提示需要登录（访客标记：nologin 脚本 / 受限标题）
 func gyIsNoLogin(body string) bool {
-	return strings.Contains(body, "nologin-e02c") || strings.Contains(body, "请登录后继续") ||
+	return strings.Contains(body, "/nologin-") || strings.Contains(body, "请登录后继续") ||
 		strings.Contains(body, "未登录，访问受限")
 }
 
-// gyPow 过 PoW 验证：取挑战→反复平算→提交换 Cookie
-func gyPow(client *http.Client, base string) error {
+// gyPow 过 PoW 验证：取挑战→反复平方取模→等满最小耗时→提交换 Cookie
+func gyPow(client *http.Client, base, challengeID string) error {
 	// 挑战与提交的 UA 必须和后续业务请求完全一致——站点把放行凭证绑定到
 	// 浏览器指纹（UA 不一致时业务请求会报「浏览器验证已过期」）
 	req, err := http.NewRequest(http.MethodGet, base+"/res/pow", nil)
@@ -186,6 +208,9 @@ func gyPow(client *http.Client, base string) error {
 		return err
 	}
 	req.Header.Set("User-Agent", gyUA)
+	if challengeID != "" {
+		req.Header.Set("X-Pow-Id", challengeID)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("获取 PoW 挑战失败: %s", sanitizeWecomErr(err))
@@ -193,9 +218,10 @@ func gyPow(client *http.Client, base string) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	resp.Body.Close()
 	var ch struct {
-		N string `json:"N"`
-		X string `json:"x"`
-		T int    `json:"t"`
+		N           string `json:"N"`
+		X           string `json:"x"`
+		T           int    `json:"t"`
+		ChallengeID string `json:"challenge_id"`
 	}
 	if json.Unmarshal(raw, &ch) != nil || ch.N == "" || ch.X == "" || ch.T <= 0 {
 		return fmt.Errorf("PoW 挑战解析失败: %s", truncateStr(string(raw), 100))
@@ -205,13 +231,26 @@ func gyPow(client *http.Client, base string) error {
 	if !ok1 || !ok2 {
 		return fmt.Errorf("PoW 挑战数值非法")
 	}
+	t0 := time.Now()
 	// y = x^(2^t) mod N：等价于连续 t 次平方取模（RSW 谜题，无法并行加速）
 	for i := 0; i < ch.T; i++ {
 		y.Mul(y, y)
 		y.Mod(y, n)
 	}
+	if gyPowMinDelay > 0 {
+		if wait := gyPowMinDelay - time.Since(t0); wait > 0 {
+			time.Sleep(wait)
+		}
+	}
 
+	useID := ch.ChallengeID
+	if useID == "" {
+		useID = challengeID
+	}
 	form := url.Values{"y": {y.Text(16)}}
+	if useID != "" {
+		form.Set("id", useID)
+	}
 	req2, err := http.NewRequest(http.MethodPost, base+"/res/pow", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -267,7 +306,7 @@ func gyDoReq(client *http.Client, base, method, path string, form url.Values, hd
 		resp.Body.Close()
 		body := string(raw)
 		if gyIsPow(body) && attempt < 2 {
-			if err := gyPow(client, base); err != nil {
+			if err := gyPow(client, base, gyExtractPowID(body)); err != nil {
 				return "", err
 			}
 			continue // 过完验证重放原请求
@@ -344,7 +383,7 @@ func gyLoginOnce(client *http.Client, base, username, password, code string) err
 		// 浏览器验证过期类报错 → 重过一次 PoW 再试登录（验证码那种不算，重试也是同一个结果）
 		var ce *errGyCaptcha
 		if err != nil && !errors.As(err, &ce) && (strings.Contains(jr.Msg, "验证") || strings.Contains(body, "powSolve")) {
-			if gyPow(client, base) == nil {
+			if gyPow(client, base, gyExtractPowID(body)) == nil {
 				body, err2 := gyDoReq(client, base, http.MethodPost, "/user/login", form, hdrs)
 				if err2 != nil {
 					return err2
@@ -370,8 +409,8 @@ func gyLoginOnce(client *http.Client, base, username, password, code string) err
 
 // ==================== 点选验证码 ====================
 //
-// 站点前端 captcha-*.js：POST /res/captcha/2 {webp} 取图 {type, img(base64), text}，
-// 用户在 350×200 的画布上依次点 text 里的字，结果串「x1,y1-x2,y2-…;宽;高」先
+// 站点前端 login-*.js：POST /res/captcha/2 {webp} 取图 {type, img(base64), text_img([base64 png...]) / text}，
+// 用户在 350×200 的画布上依次点提示里的字，结果串「x1,y1-x2,y2-…;宽;高」先
 // POST /res/captcha/2 {do:check, info} 核对（code=200 才算过），再作为登录表单的 code 提交。
 // 验证码绑定在会话 Cookie 上，所以取图、核对、登录必须用同一个 Jar：
 // 弹验证码那次登录的 Jar 暂存在这里，用户点完再接着用
@@ -404,12 +443,14 @@ func gyPendGet() *gyJar {
 	return gyPendJar
 }
 
-// gyCaptchaImg 一张验证码：Img 是 data URL，Text 是要依次点的字
+// gyCaptchaImg 一张验证码：Img 是 data URL，TextImg 是要依次点的字图（新版站点），
+// Text 是纯文字（兼容旧版）
 type gyCaptchaImg struct {
-	Img  string `json:"img"`
-	Text string `json:"text"`
-	W    int    `json:"w"`
-	H    int    `json:"h"`
+	Img     string   `json:"img"`
+	Text    string   `json:"text,omitempty"`
+	TextImg []string `json:"text_img,omitempty"`
+	W       int      `json:"w"`
+	H       int      `json:"h"`
 }
 
 func gyCaptchaFetch(client *http.Client, base string) (*gyCaptchaImg, error) {
@@ -419,18 +460,39 @@ func gyCaptchaFetch(client *http.Client, base string) (*gyCaptchaImg, error) {
 		return nil, err
 	}
 	var r struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-		Img  string `json:"img"`
+		Type    string   `json:"type"`
+		Text    string   `json:"text"`
+		TextImg []string `json:"text_img"`
+		Img     string   `json:"img"`
 	}
-	if json.Unmarshal([]byte(body), &r) != nil || r.Img == "" || r.Text == "" {
+	if json.Unmarshal([]byte(body), &r) != nil || r.Img == "" || (r.Text == "" && len(r.TextImg) == 0) {
 		// 前端对取图失败的提示就是这句
 		return nil, fmt.Errorf("取验证码失败（请求太频繁，请稍后再试）: %s", truncateStr(body, 100))
 	}
 	if r.Type == "" {
 		r.Type = "jpeg"
 	}
-	return &gyCaptchaImg{Img: "data:image/" + r.Type + ";base64," + r.Img, Text: r.Text, W: gyCaptchaW, H: gyCaptchaH}, nil
+	var textImgs []string
+	if len(r.TextImg) > 0 {
+		textImgs = make([]string, 0, len(r.TextImg))
+		for _, item := range r.TextImg {
+			if item == "" {
+				continue
+			}
+			if strings.HasPrefix(item, "data:") {
+				textImgs = append(textImgs, item)
+			} else {
+				textImgs = append(textImgs, "data:image/png;base64,"+item)
+			}
+		}
+	}
+	return &gyCaptchaImg{
+		Img:     "data:image/" + r.Type + ";base64," + r.Img,
+		Text:    r.Text,
+		TextImg: textImgs,
+		W:       gyCaptchaW,
+		H:       gyCaptchaH,
+	}, nil
 }
 
 // gyCaptchaInfo 把界面点的坐标（已换算到 350×200）拼成站点要的结果串
