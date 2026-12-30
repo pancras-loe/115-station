@@ -159,7 +159,13 @@ export interface PersonFillConfig {
   types: PersonType[]
   image: boolean
   zh_name: boolean
+  /** TMDB 查不到中文名时用「AI 增强识别」大模型翻译人物名兜底 */
+  zh_name_ai: boolean
   zh_bio: boolean
+  /** 复用「AI 增强识别」大模型翻译英文角色名，同步写回 Emby 与本地 NFO */
+  role_translate: boolean
+  /** 角色名展示前缀（如 "饰 "），留空不加 */
+  role_prefix: string
   max_cast: number
   max_per_run: number
   /** 补完后同步本地 NFO：演职人员名换中文、演员头像存进 .actors */

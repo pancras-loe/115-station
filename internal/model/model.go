@@ -499,6 +499,20 @@ type EmbyPersonMark struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// RoleTranslationCache 演职人员 AI 翻译缓存与失败退避（api/embypeoplerole.go）。
+// Kind 为 role（角色名，按片名上下文缓存）或 name（人物名 AI 兜底）。
+// Zh 为空表示最近翻过未得有效中文，NextAt 之前不再重复请求 AI
+type RoleTranslationCache struct {
+	CacheKey  string    `json:"cache_key" gorm:"primaryKey;size:255"`
+	Kind      string    `json:"kind" gorm:"size:16;index"`
+	Title     string    `json:"title" gorm:"size:255"`
+	Orig      string    `json:"orig" gorm:"size:255"`
+	Zh        string    `json:"zh" gorm:"size:255"`
+	Tries     int       `json:"tries"`
+	NextAt    time.Time `json:"next_at" gorm:"index"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // MetaFillMark 媒体信息补全（影视刮削页，api/metafill.go）对片目补刮的记账（按台账片目 key）。
 // 补刮过、缺的还是那几样（TMDB 上就是没有背景图、目录名认不出条目 …）的片目，不记账的话每次定时都要白刮一遍。
 // Lack 记当时缺什么（「背景图,3 集 NFO」）：缺的东西变了（新加了几集）就不算同一回事，照常补
@@ -874,6 +888,7 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		&MediaProbe{},
 		&PersonMeta{},
 		&EmbyPersonMark{},
+		&RoleTranslationCache{},
 		&MetaFillMark{},
 		&ScrapeArtGap{},
 		&Subscription{},

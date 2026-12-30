@@ -51,6 +51,7 @@ type personNFOStat struct {
 var (
 	reNFOActor      = regexp.MustCompile(`(?s)<actor>.*?</actor>`)
 	reNFOActorName  = regexp.MustCompile(`(?s)<name>(.*?)</name>`)
+	reNFOActorRole  = regexp.MustCompile(`(?s)<role>(.*?)</role>`)
 	reNFOActorID    = regexp.MustCompile(`<tmdbid>\s*(\d+)\s*</tmdbid>`)
 	reNFOActorType  = regexp.MustCompile(`(?s)<type>(.*?)</type>`)
 	reNFOActorThumb = regexp.MustCompile(`(?s)<thumb[^>]*>(.*?)</thumb>`)
@@ -68,6 +69,9 @@ type nfoPerson struct {
 // nfoNamer 给 NFO 里的一个人定新名字：返回空 = 不改。typ：Actor / Director / Writer
 type nfoNamer func(tmdbID int, name, typ string) string
 
+// nfoRoler 给 NFO 里的一个演员角色定新角色名：返回空 = 不改
+type nfoRoler func(role string) string
+
 func xmlText(s string) string {
 	var b bytes.Buffer
 	_ = xml.EscapeText(&b, []byte(s))
@@ -76,6 +80,11 @@ func xmlText(s string) string {
 
 // rewriteNFOPeople 换掉 NFO 里演员、导演、编剧的名字（纯函数）。返回新文本与演员列表（按 NFO 里的顺序）
 func rewriteNFOPeople(src string, namer nfoNamer) (string, []nfoPerson) {
+	return rewriteNFOPeopleWithRoles(src, namer, nil)
+}
+
+// rewriteNFOPeopleWithRoles 换掉 NFO 里演员/导演/编剧名字以及（可选）演员 <role> 角色名
+func rewriteNFOPeopleWithRoles(src string, namer nfoNamer, roler nfoRoler) (string, []nfoPerson) {
 	var actors []nfoPerson
 	out := reNFOActor.ReplaceAllStringFunc(src, func(block string) string {
 		m := reNFOActorName.FindStringSubmatchIndex(block)
@@ -95,29 +104,80 @@ func rewriteNFOPeople(src string, namer nfoNamer) (string, []nfoPerson) {
 			typ = strings.TrimSpace(ty[1])
 		}
 		// NFO 的 <actor> 里本站只写演员；别的工具写进来的导演之类不进 .actors，名字照样换
-		if n := namer(p.TmdbID, orig, typ); n != "" && n != orig {
-			p.Name = n
-			block = block[:m[2]] + xmlText(n) + block[m[3]:]
+		if namer != nil {
+			if n := namer(p.TmdbID, orig, typ); n != "" && n != orig {
+				p.Name = n
+				block = block[:m[2]] + xmlText(n) + block[m[3]:]
+			}
+		}
+		if roler != nil && (typ == "Actor" || typ == "GuestStar") {
+			if rm := reNFOActorRole.FindStringSubmatchIndex(block); rm != nil {
+				origRole := strings.TrimSpace(html.UnescapeString(block[rm[2]:rm[3]]))
+				if newRole := roler(origRole); newRole != "" && newRole != origRole {
+					block = block[:rm[2]] + xmlText(newRole) + block[rm[3]:]
+				}
+			}
 		}
 		if orig != "" && (typ == "Actor" || typ == "GuestStar") {
 			actors = append(actors, p)
 		}
 		return block
 	})
-	out = reNFOCrew.ReplaceAllStringFunc(out, func(s string) string {
-		m := reNFOCrew.FindStringSubmatch(s)
-		orig := strings.TrimSpace(html.UnescapeString(m[2]))
-		typ := "Director"
-		if m[1] == "credits" {
-			typ = "Writer"
-		}
-		n := namer(0, orig, typ)
-		if n == "" || n == orig {
-			return s
-		}
-		return "<" + m[1] + ">" + xmlText(n) + "</" + m[1] + ">"
-	})
+	if namer != nil {
+		out = reNFOCrew.ReplaceAllStringFunc(out, func(s string) string {
+			m := reNFOCrew.FindStringSubmatch(s)
+			orig := strings.TrimSpace(html.UnescapeString(m[2]))
+			typ := "Director"
+			if m[1] == "credits" {
+				typ = "Writer"
+			}
+			n := namer(0, orig, typ)
+			if n == "" || n == orig {
+				return s
+			}
+			return "<" + m[1] + ">" + xmlText(n) + "</" + m[1] + ">"
+		})
+	}
 	return out, actors
+}
+
+// readSmallNFO 读取本地 NFO 文本（超过 2MB 跳过，防止异常文件占内存）
+func readSmallNFO(p string) (string, error) {
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() || st.Size() > 2<<20 {
+		return "", os.ErrNotExist
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// extractNFORoles 从 NFO 文本中提取前 maxCast 位演员待翻译的 <role>
+func extractNFORoles(src string, maxCast int, prefix string) []string {
+	var out []string
+	actors := 0
+	for _, block := range reNFOActor.FindAllString(src, -1) {
+		typ := "Actor"
+		if ty := reNFOActorType.FindStringSubmatch(block); ty != nil && strings.TrimSpace(ty[1]) != "" {
+			typ = strings.TrimSpace(ty[1])
+		}
+		if typ != "Actor" && typ != "GuestStar" {
+			continue
+		}
+		actors++
+		if maxCast > 0 && actors > maxCast {
+			break
+		}
+		if rm := reNFOActorRole.FindStringSubmatch(block); rm != nil {
+			role := strings.TrimSpace(html.UnescapeString(rm[1]))
+			if roleNeedsTranslate(role, prefix) {
+				out = append(out, role)
+			}
+		}
+	}
+	return out
 }
 
 // actorImageName .actors 下的文件名：Kodi 的规则是名字里的空格换成下划线、去掉文件名非法字符
@@ -248,7 +308,7 @@ func (r *personRunner) nfoNamerFor(t embyTitleItem) nfoNamer {
 }
 
 // syncTitleNFO 把这一部片目的本地 NFO 与 Emby 对齐（见文件头）
-func (r *personRunner) syncTitleNFO(t embyTitleItem) {
+func (r *personRunner) syncTitleNFO(t embyTitleItem, roleMap map[string]string) {
 	if !r.nfoSync {
 		return
 	}
@@ -268,7 +328,16 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 		vlog("[演职人员] ○ 《%s》的 NFO 是网盘镜像，不改写", t.Name)
 		return
 	}
-	text, actors := rewriteNFOPeople(string(raw), r.nfoNamerFor(t))
+	var roler nfoRoler
+	if r.cfg.RoleTranslate {
+		roler = func(role string) string {
+			if want, ok := r.resolveRole(role, roleMap); ok {
+				return want
+			}
+			return ""
+		}
+	}
+	text, actors := rewriteNFOPeopleWithRoles(string(raw), r.nfoNamerFor(t), roler)
 	if text != string(raw) {
 		st0, had := stampOfPath(nfo)
 		uploaded := had && model.DB != nil && uploadStampDone(model.DB, nfo, st0)
@@ -287,7 +356,7 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem) {
 			markEmbyMetaRewrite(nfo)
 		}
 		r.nfoStat.NFOs++
-		vlog("[演职人员] ✓ 《%s》NFO 演职人员名已换成中文", t.Name)
+		vlog("[演职人员] ✓ 《%s》NFO 演职人员信息已同步中文", t.Name)
 	}
 	if r.cfg.Image {
 		r.saveActorImages(t, dir, actors)

@@ -215,6 +215,7 @@ func execPersonTargets(r *personRunner, job *model.TaskJob, targets []personTarg
 
 	out := summarizePersonRun(r.results, titles)
 	out.NFOs, out.ActorImages = r.nfoStat.NFOs, r.nfoStat.Images
+	out.Roles = r.rolesUpdated
 	msg := personHandledMessage(out)
 	if len(pending) > 0 {
 		var names []string

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import HButton from '@/components/hero/HButton.vue'
 import HCheckbox from '@/components/hero/HCheckbox.vue'
+import HInput from '@/components/hero/HInput.vue'
 import HNumberInput from '@/components/hero/HNumberInput.vue'
 import HPopconfirm from '@/components/hero/HPopconfirm.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
@@ -32,7 +33,10 @@ const DEFAULTS: PersonFillConfig = {
   types: ['actor', 'director', 'writer'],
   image: true,
   zh_name: true,
+  zh_name_ai: false,
   zh_bio: true,
+  role_translate: false,
+  role_prefix: '',
   max_cast: 20,
   max_per_run: 300,
   nfo_sync: true,
@@ -77,7 +81,8 @@ function toggleType(t: PersonType, on: boolean) {
 
 const invalid = computed(() => {
   if (!form.value.types.length) return '至少勾选一类人物'
-  if (!form.value.image && !form.value.zh_name && !form.value.zh_bio) return '头像、中文名、中文简介至少开一项'
+  if (!form.value.image && !form.value.zh_name && !form.value.zh_bio && !form.value.role_translate)
+    return '头像、中文名、中文简介、角色名中文化至少开一项'
   return ''
 })
 
@@ -198,8 +203,29 @@ function openLastJob() {
         >
           <HSwitch v-model="form.zh_name" aria-label="中文名" />
         </FieldRow>
+        <FieldRow
+          label="人名 AI 兜底"
+          hint="复用「自动整理 → AI 增强识别」的大模型接口"
+          tip="开启中文名后生效：TMDB 查不到中文译名或对不上 TMDB 编号时，调用大模型翻译人物姓名并做同名冲突检查；译名会落库缓存，失败按退避间隔跳过，不重复消耗额度。"
+        >
+          <HSwitch v-model="form.zh_name_ai" :disabled="!form.zh_name" aria-label="人名 AI 兜底" />
+        </FieldRow>
         <FieldRow label="中文简介" tip="原简介为空或不是中文、而 TMDB 有中文简介时替换，同样锁定字段。已有头像和中文名、只缺中文简介的人物也会处理。">
           <HSwitch v-model="form.zh_bio" aria-label="中文简介" />
+        </FieldRow>
+        <FieldRow
+          label="角色名中文化"
+          hint="复用「自动整理 → AI 增强识别」的大模型接口"
+          tip="按片名上下文批量把前 N 位演员的英文角色名翻译为简体中文（保留 FBI/CIA 等 2–5 位大写缩写），同步写回 Emby（电影、剧集及季/集，完整 DTO 写回不丢音视频轨道）与本地 NFO 的 <role> 字段。"
+        >
+          <HSwitch v-model="form.role_translate" aria-label="角色名中文化" />
+        </FieldRow>
+        <FieldRow
+          v-if="form.role_translate"
+          label="角色名前缀"
+          tip="可选：给中文化后的角色名统一加上前缀（如「饰 」），已有该前缀不重复添加，留空不加。"
+        >
+          <HInput v-model="form.role_prefix" placeholder="留空不加，例如：饰 " aria-label="角色名前缀" />
         </FieldRow>
 
         <div class="sub-title">写回与整理</div>

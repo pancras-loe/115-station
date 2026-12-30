@@ -187,7 +187,7 @@ func TestPersonNFOSyncGuards(t *testing.T) {
 	item := embyTitleItem{ID: "s1", Name: "某剧", Type: "Series", Path: filepath.ToSlash(dir)}
 
 	model.DB.Create(&model.SyncedFile{RelPath: "库/剧集/某剧/tvshow.nfo"})
-	r.syncTitleNFO(item)
+	r.syncTitleNFO(item, nil)
 	if b, _ := os.ReadFile(nfo); string(b) != orig {
 		t.Fatal("台账里有的 NFO（网盘镜像）不该改写")
 	}
@@ -199,7 +199,7 @@ func TestPersonNFOSyncGuards(t *testing.T) {
 		t.Fatalf("媒体库外的路径不该认: %s", n)
 	}
 
-	r.syncTitleNFO(item)
+	r.syncTitleNFO(item, nil)
 	if b, _ := os.ReadFile(nfo); !strings.Contains(string(b), "<name>汤姆·汉克斯</name>") {
 		t.Fatalf("应改写成中文名: %s", b)
 	}
