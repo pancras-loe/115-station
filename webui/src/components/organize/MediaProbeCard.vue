@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import HButton from '@/components/hero/HButton.vue'
+import HInput from '@/components/hero/HInput.vue'
 import HSwitch from '@/components/hero/HSwitch.vue'
 import HSelect from '@/components/hero/HSelect.vue'
 import HAlert from '@/components/hero/HAlert.vue'
@@ -19,8 +20,10 @@ interface MediaProbeCfg {
   overwrite: boolean
   /** 剧集每集都读；默认同一个版本只读一集 */
   each_episode: boolean
+  /** 可选：115 网盘在本地的挂载根目录（如 /mnt/cd2/115），填了优先本地直读文件头，零 115 请求 */
+  mount_root: string
 }
-const DEFAULTS: MediaProbeCfg = { enabled: false, overwrite: false, each_episode: false }
+const DEFAULTS: MediaProbeCfg = { enabled: false, overwrite: false, each_episode: false, mount_root: '' }
 
 /** 当前的四条命名模板：一个能补的变量都没用到时提示一句，开了也不会读 */
 const props = defineProps<{ templates: string[] }>()
@@ -87,6 +90,13 @@ const epMode = computed({
         tip="同一个目录里文件名画质串、发布组、扩展名一样、体积相近的几集算同一个版本，只读第一集，其余沿用。几百集的番逐集读要取几百次直链，整理期间同步都在排队。"
       >
         <HSelect v-model="epMode" :options="EP_MODES" aria-label="剧集读取方式" />
+      </FieldRow>
+      <FieldRow
+        label="本地挂载根目录"
+        hint="可选：如部署了 CD2 / Rclone 挂载 115，填挂载根路径后优先直接读本地文件头（零 115 请求），找不到自动回退 115 直链"
+        tip="填写 115 网盘根目录挂载到本机/容器内的路径（例如 /mnt/cd2/115）。整理读取媒体信息时会按网盘路径优先直接打开本地挂载文件并核对文件大小，大幅提速且不消耗 115 直链配额；播放仍走 302 直链不变。留空则始终走 115 直链。"
+      >
+        <HInput v-model="model.mount_root" placeholder="留空走 115 直链，例如：/mnt/cd2/115" aria-label="本地挂载根目录" />
       </FieldRow>
 
       <HAlert v-if="!usesVars" status="warning" class="note">

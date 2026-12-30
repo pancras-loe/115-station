@@ -380,6 +380,9 @@ func (r *personRunner) resolveRole(raw string, roleMap map[string]string) (want 
 
 // applyRolesToPeople 更新 People 切片中前 MaxCast 位演员（Actor/GuestStar）的 Role，返回实际变更数量
 func (r *personRunner) applyRolesToPeople(people []any, roleMap map[string]string) int {
+	if !r.cfg.RoleTranslate {
+		return 0
+	}
 	changed := 0
 	actors := 0
 	for _, raw := range people {
@@ -404,8 +407,98 @@ func (r *personRunner) applyRolesToPeople(people []any, roleMap map[string]strin
 	return changed
 }
 
-// peopleRefsNeedRoleUpdate 预判 Emby 列表里的 People 是否有角色名需要更新（无变化不拉完整 DTO）
+// filterEmptyRolePeople 移除角色名为空的 Actor/GuestStar 引用（导演、编剧原样保留）。
+// 防清空守卫：若过滤后一个演员都不剩（如纪录片/综艺在 TMDB 全员无角色名），整条跳过不删。
+func filterEmptyRolePeople(people []any) ([]any, int) {
+	totalActors, nonEmptyActors := 0, 0
+	for _, raw := range people {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ := fmt.Sprint(m["Type"])
+		if typ != "Actor" && typ != "GuestStar" {
+			continue
+		}
+		totalActors++
+		if role, _ := m["Role"].(string); strings.TrimSpace(role) != "" {
+			nonEmptyActors++
+		}
+	}
+	if totalActors == 0 || nonEmptyActors == 0 || nonEmptyActors == totalActors {
+		return people, 0
+	}
+	out := make([]any, 0, len(people))
+	removed := 0
+	for _, raw := range people {
+		m, ok := raw.(map[string]any)
+		if ok {
+			typ := fmt.Sprint(m["Type"])
+			if typ == "Actor" || typ == "GuestStar" {
+				if role, _ := m["Role"].(string); strings.TrimSpace(role) == "" {
+					removed++
+					continue
+				}
+			}
+		}
+		out = append(out, raw)
+	}
+	return out, removed
+}
+
+// trimCastPeople 按 maxCast 上限裁剪 Actor/GuestStar（导演、编剧原样保留）。maxCast <= 0 不裁剪。
+func trimCastPeople(people []any, maxCast int) ([]any, int) {
+	if maxCast <= 0 {
+		return people, 0
+	}
+	out := make([]any, 0, len(people))
+	actors, removed := 0, 0
+	for _, raw := range people {
+		m, ok := raw.(map[string]any)
+		if ok {
+			typ := fmt.Sprint(m["Type"])
+			if typ == "Actor" || typ == "GuestStar" {
+				actors++
+				if actors > maxCast {
+					removed++
+					continue
+				}
+			}
+		}
+		out = append(out, raw)
+	}
+	return out, removed
+}
+
+// peopleRefsNeedPrune 预判 Emby 列表里的 People 是否会被 D1（裁剪上限）或 D2（去空角色）改动
+func peopleRefsNeedPrune(people []embyPersonRef, cfg personFillCfg) bool {
+	totalActors, nonEmptyActors := 0, 0
+	for _, p := range people {
+		if p.Type != "Actor" && p.Type != "GuestStar" {
+			continue
+		}
+		totalActors++
+		if strings.TrimSpace(p.Role) != "" {
+			nonEmptyActors++
+		}
+	}
+	if cfg.DropEmptyRole && totalActors > 0 && nonEmptyActors > 0 && nonEmptyActors < totalActors {
+		return true
+	}
+	if cfg.TrimCast && cfg.MaxCast > 0 && totalActors > cfg.MaxCast {
+		return true
+	}
+	return false
+}
+
+// peopleRefsNeedRoleUpdate 预判 Emby 列表里的 People 是否有角色名或演员表需要更新（无变化不拉完整 DTO）
 func (r *personRunner) peopleRefsNeedRoleUpdate(people []embyPersonRef, roleMap map[string]string) bool {
+	if peopleRefsNeedPrune(people, r.cfg) {
+		return true
+	}
+	if !r.cfg.RoleTranslate {
+		return false
+	}
 	actors := 0
 	for _, p := range people {
 		if p.Type != "Actor" && p.Type != "GuestStar" {
@@ -482,27 +575,38 @@ func (r *personRunner) listSeriesChildren(seriesID string) []embyChildBrief {
 }
 
 // writeItemRolesFullDTO 通过 embyFullItem 读取完整 DTO（天然保留 MediaStreams / MediaSources），
-// 更新 People[].Role 后写回 Emby，并标记回声抑制
-func (r *personRunner) writeItemRolesFullDTO(itemID, label string, roleMap map[string]string) int {
+// 按顺序执行：角色名中文化 → 移除空角色演员（带防清空守卫）→ 按上限裁剪演员表，
+// 写回 Emby 并标记回声抑制。返回 (角色名变更数, 移除的演员引用数)。
+func (r *personRunner) writeItemRolesFullDTO(itemID, label string, roleMap map[string]string) (roleChanged, pruned int) {
 	uid, err := r.adminUID()
 	if err != nil {
-		vlog("[演职人员] ○ 无法获取 Emby 管理员用户，跳过角色写回: %v", err)
-		return 0
+		vlog("[演职人员] ○ 无法获取 Emby 管理员用户，跳过演员表写回: %v", err)
+		return 0, 0
 	}
 	item, err := embyFullItem(r.base, r.key, uid, itemID)
 	if err != nil {
 		vlog("[演职人员] ○ 《%s》读取完整条目失败: %v", label, err)
-		return 0
+		return 0, 0
 	}
 	people, _ := item["People"].([]any)
-	changed := r.applyRolesToPeople(people, roleMap)
-	if changed == 0 {
-		return 0
+	roleChanged = r.applyRolesToPeople(people, roleMap)
+	if r.cfg.DropEmptyRole {
+		var n int
+		people, n = filterEmptyRolePeople(people)
+		pruned += n
+	}
+	if r.cfg.TrimCast && r.cfg.MaxCast > 0 {
+		var n int
+		people, n = trimCastPeople(people, r.cfg.MaxCast)
+		pruned += n
+	}
+	if roleChanged == 0 && pruned == 0 {
+		return 0, 0
 	}
 	item["People"] = people
 	if err := embyUpdateItem(r.base, r.key, itemID, item); err != nil {
-		vlog("[演职人员] ✗ 《%s》写回 Emby 角色名失败: %v", label, err)
-		return 0
+		vlog("[演职人员] ✗ 《%s》写回 Emby 演员表失败: %v", label, err)
+		return 0, 0
 	}
 	// 写回会触发 Emby 重新入库推送，标记本地路径抑制回声
 	if p := item.str("Path"); p != "" && r.mapPath != nil {
@@ -511,45 +615,96 @@ func (r *personRunner) writeItemRolesFullDTO(itemID, label string, roleMap map[s
 			markEmbyMetaRewrite(local)
 		}
 	}
-	return changed
+	return roleChanged, pruned
 }
 
-// syncTitleRoles 角色名中文化主流程：收集待译角色 → AI 批量翻译 → 写回 Emby（主条目 + 剧集季/集），
+// syncTitleRoles 角色名中文化与演员表精简主流程：
+// 若开启角色名中文化，收集待译角色并批量 AI 翻译；随后按需写回 Emby（主条目 + 剧集季/集），
 // 返回角色译名表供随后的 syncTitleNFO 复用
 func (r *personRunner) syncTitleRoles(t embyTitleItem) map[string]string {
-	if !r.cfg.RoleTranslate {
+	needTrim := r.cfg.TrimCast && r.cfg.MaxCast > 0
+	if !r.cfg.RoleTranslate && !r.cfg.DropEmptyRole && !needTrim {
 		return nil
 	}
 	var children []embyChildBrief
 	if t.Type == "Series" {
 		children = r.listSeriesChildren(t.ID)
 	}
-	needs := r.collectTitleRoles(t, children)
-	// 同时把本地 NFO 里已有的英文角色名也纳入同一批翻译（避免 NFO 里有而 Emby 没列全的漏掉）
-	if r.nfoSync {
-		if nfo, _ := r.titleNFOPath(t); nfo != "" {
-			if raw, err := readSmallNFO(nfo); err == nil {
-				needs = append(needs, extractNFORoles(raw, r.cfg.MaxCast, r.cfg.RolePrefix)...)
+	var roleMap map[string]string
+	if r.cfg.RoleTranslate {
+		roleMap = map[string]string{}
+		// 优先用豆瓣补源匹配角色名，命中者直接复用，不再送 AI 翻译
+		if r.cfg.DoubanCast {
+			if cels := r.doubanCastOf(t); len(cels) > 0 {
+				fillDoubanRoles := func(people []embyPersonRef) {
+					actors := 0
+					for _, p := range people {
+						if p.Type != "Actor" && p.Type != "GuestStar" {
+							continue
+						}
+						actors++
+						if r.cfg.MaxCast > 0 && actors > r.cfg.MaxCast {
+							break
+						}
+						orig := stripRolePrefix(p.Role, r.cfg.RolePrefix)
+						if !roleNeedsTranslate(orig, "") || roleMap[orig] != "" {
+							continue
+						}
+						if c, ok := matchDoubanPerson(cels, p.Name, p.Type); ok && hasHan(c.Role) {
+							roleMap[orig] = c.Role
+						}
+					}
+				}
+				fillDoubanRoles(t.People)
+				for _, ch := range children {
+					fillDoubanRoles(ch.People)
+				}
 			}
 		}
+		needs := r.collectTitleRoles(t, children)
+		// 同时把本地 NFO 里已有的英文角色名也纳入同一批翻译（避免 NFO 里有而 Emby 没列全的漏掉）
+		if r.nfoSync {
+			if nfo, _ := r.titleNFOPath(t); nfo != "" {
+				if raw, err := readSmallNFO(nfo); err == nil {
+					needs = append(needs, extractNFORoles(raw, r.cfg.MaxCast, r.cfg.RolePrefix)...)
+				}
+			}
+		}
+		var aiNeeds []string
+		for _, n := range needs {
+			orig := stripRolePrefix(n, r.cfg.RolePrefix)
+			if roleMap[orig] == "" {
+				aiNeeds = append(aiNeeds, orig)
+			}
+		}
+		for k, v := range r.translateRolesBatchAI(t.Name, aiNeeds) {
+			roleMap[k] = v
+		}
 	}
-	roleMap := r.translateRolesBatchAI(t.Name, needs)
 
-	updated := 0
+	updatedRoles, prunedCast := 0, 0
 	if r.peopleRefsNeedRoleUpdate(t.People, roleMap) {
-		updated += r.writeItemRolesFullDTO(t.ID, t.Name, roleMap)
+		rc, pr := r.writeItemRolesFullDTO(t.ID, t.Name, roleMap)
+		updatedRoles += rc
+		prunedCast += pr
 	}
 	for _, ch := range children {
 		if personLane.stopRequested() || stopRequestedGlobal() {
 			break
 		}
 		if r.peopleRefsNeedRoleUpdate(ch.People, roleMap) {
-			updated += r.writeItemRolesFullDTO(ch.ID, t.Name+" / "+ch.Name, roleMap)
+			rc, pr := r.writeItemRolesFullDTO(ch.ID, t.Name+" / "+ch.Name, roleMap)
+			updatedRoles += rc
+			prunedCast += pr
 		}
 	}
-	if updated > 0 {
-		r.rolesUpdated += updated
-		vlog("[演职人员] ✓ 《%s》Emby 角色名已中文化 %d 项", t.Name, updated)
+	if updatedRoles > 0 {
+		r.rolesUpdated += updatedRoles
+		vlog("[演职人员] ✓ 《%s》Emby 角色名已中文化 %d 项", t.Name, updatedRoles)
+	}
+	if prunedCast > 0 {
+		r.castTrimmed += prunedCast
+		vlog("[演职人员] ✓ 《%s》Emby 演员表已精简 %d 项引用", t.Name, prunedCast)
 	}
 	return roleMap
 }

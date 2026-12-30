@@ -61,11 +61,17 @@ type personFillCfg struct {
 	ZhName bool     `json:"zh_name"` // 名字改成中文
 	// ZhNameAI TMDB 查不到中文名（含对不上 TMDB 编号）时，复用「AI 增强识别」模型翻译人物名兜底（默认关）
 	ZhNameAI bool `json:"zh_name_ai"`
-	ZhBio    bool `json:"zh_bio"` // 简介改成中文（只在原简介不是中文时）
+	// DoubanCast TMDB 缺中文人名/角色名时，优先从豆瓣演职员表补全（遇限流自动熔断 15 分钟回退，默认关）
+	DoubanCast bool `json:"douban_cast"`
+	ZhBio      bool `json:"zh_bio"` // 简介改成中文（只在原简介不是中文时）
 	// RoleTranslate 复用「AI 增强识别」模型批量翻译英文角色名，同步写回 Emby 与本地 NFO <role>（默认关）
 	RoleTranslate bool `json:"role_translate"`
 	// RolePrefix 角色名展示前缀（例如 "饰 "），留空不加
 	RolePrefix string `json:"role_prefix"`
+	// TrimCast 按 MaxCast 同步裁剪 Emby 与本地 NFO 的演员表（仅裁剪 Actor/GuestStar，导演编剧保留；默认关）
+	TrimCast bool `json:"trim_cast"`
+	// DropEmptyRole 移除角色名为空的演员引用（不删人物实体，导演编剧保留；全员无角色名时自动跳过；默认关）
+	DropEmptyRole bool `json:"drop_empty_role"`
 	// MaxCast 每部片只看前 N 位演员（Emby 按演员表顺序排）。龙套在 TMDB 上多半既没头像也没中文名，
 	// 全算上的话大部分请求都花在他们身上
 	MaxCast int `json:"max_cast"`
@@ -74,6 +80,8 @@ type personFillCfg struct {
 	// NFOSync 补完一部后把本地 NFO 的演职人员名换成中文、演员头像存进 .actors（embypeoplenfo.go）。
 	// 直接读媒体目录的播放器看的是 NFO，不改的话与 Emby 里两个样
 	NFOSync bool `json:"nfo_sync"`
+	// NFOLockData 改写本地 NFO 时写入 <lockdata>true</lockdata>，防止 Emby 后续刷新元数据覆盖本站写的中文演职员信息（默认关）
+	NFOLockData bool `json:"nfo_lockdata"`
 	// MergeDups 全库扫描开头合并重复人物：同一个 TMDB 人物在 Emby 里有好几个条目（embypeoplemerge.go）。
 	// 默认关：要改写片目的演职人员表、删人物条目，用户看过预览再开
 	MergeDups bool `json:"merge_dups"`
@@ -174,12 +182,13 @@ type embyPersonRef struct {
 }
 
 type embyTitleItem struct {
-	ID          string            `json:"Id"`
-	Name        string            `json:"Name"`
-	Type        string            `json:"Type"`
-	Path        string            `json:"Path"` // 电影是 STRM，剧集是剧目录；同步本地 NFO 用
-	ProviderIds map[string]string `json:"ProviderIds"`
-	People      []embyPersonRef   `json:"People"`
+	ID             string            `json:"Id"`
+	Name           string            `json:"Name"`
+	Type           string            `json:"Type"`
+	ProductionYear int               `json:"ProductionYear"`
+	Path           string            `json:"Path"` // 电影是 STRM，剧集是剧目录；同步本地 NFO 用
+	ProviderIds    map[string]string `json:"ProviderIds"`
+	People         []embyPersonRef   `json:"People"`
 }
 
 // providerID ProviderIds 的键大小写不固定（Tmdb / tmdb 都见过）
@@ -693,12 +702,14 @@ type personRunner struct {
 	imaged       map[string]bool   // 本轮补上头像的人物 id：t.People 是补之前读的，看不出它现在有头像了
 	remote       map[string]string // 头像还是远程链接的人物 id → 链接里的 TMDB 图片路径（可能为空），见 embyRemotePrimary
 
-	// AI 角色名 / 人名中文化（embypeoplerole.go）
+	// AI 角色名 / 人名中文化、豆瓣补源与演员表精简（embypeoplerole.go / embypeopledouban.go）
 	uid           string
 	uidLoaded     bool
 	uidErr        error
 	aiNoCfgLogged bool
 	rolesUpdated  int
+	castTrimmed   int
+	doubanCache   map[string][]doubanCelebrity
 }
 
 // tmdbPace TMDB 请求间隔：官方限速约每秒 40 次，这里慢慢来，别跟整理抢配额
@@ -853,8 +864,17 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 		tmdbID = matchCredit(r.creditsOf(t), name, ref.Type)
 	}
 	if tmdbID <= 0 {
-		if r.cfg.ZhName && r.cfg.ZhNameAI && !hasHan(name) {
-			if zh := r.translatePersonNameAI(name); zh != "" {
+		if r.cfg.ZhName && !hasHan(name) && (r.cfg.DoubanCast || r.cfg.ZhNameAI) {
+			zh := ""
+			if r.cfg.DoubanCast {
+				if c, ok := matchDoubanPerson(r.doubanCastOf(t), name, ref.Type); ok && hasHan(c.Name) {
+					zh = c.Name
+				}
+			}
+			if zh == "" && r.cfg.ZhNameAI {
+				zh = r.translatePersonNameAI(name)
+			}
+			if zh != "" {
 				taken, err := embyPersonNameTaken(r.base, r.key, zh, ref.ID)
 				if err != nil {
 					return fail(0, fmt.Errorf("查同名人物失败: %v", err))
@@ -887,11 +907,17 @@ func (r *personRunner) handle(t embyTitleItem, ref embyPersonRef) personResult {
 		return fail(tmdbID, fmt.Errorf("TMDB 人物详情: %v", err))
 	}
 
-	// 要改成的名字：英文名换中文名（TMDB 无中文名且开 ZhNameAI 时用 AI 兜底），或中文名去掉中间的空白
+	// 要改成的名字：英文名换中文名（TMDB 无中文名时优先豆瓣补源、再用 AI 兜底），或中文名去掉中间的空白
 	want := ""
 	if r.cfg.ZhName {
 		if !hasHan(name) {
 			want = meta.ZhName
+			if !hasHan(want) && r.cfg.DoubanCast {
+				if c, ok := matchDoubanPerson(r.doubanCastOf(t), name, ref.Type); ok && hasHan(c.Name) {
+					meta.ZhName = c.Name
+					want = c.Name
+				}
+			}
 			if !hasHan(want) && r.cfg.ZhNameAI {
 				if zh := r.translatePersonNameAI(name); zh != "" {
 					meta.ZhName = zh
@@ -976,8 +1002,9 @@ type personJobResult struct {
 	// 同步本地 NFO：改写的 NFO、新存的演员头像（.actors）
 	NFOs        int `json:"nfos,omitempty"`
 	ActorImages int `json:"actor_images,omitempty"`
-	// 角色名 AI 中文化：Emby 写回的角色名条数
-	Roles int `json:"roles,omitempty"`
+	// 角色名 AI 中文化 / 演员表精简：Emby 写回的角色名条数与移除的演员引用数
+	Roles   int `json:"roles,omitempty"`
+	Trimmed int `json:"trimmed,omitempty"`
 	// 合并重复人物：删掉的重复条目、改写的片目
 	Merged   int `json:"merged,omitempty"`
 	Relinked int `json:"relinked,omitempty"`
@@ -985,7 +1012,7 @@ type personJobResult struct {
 
 // idle 什么都没做：Emby 与本地 NFO 都没动
 func (o personJobResult) idle() bool {
-	return o.Handled == 0 && o.NFOs == 0 && o.ActorImages == 0 && o.Roles == 0 && o.Merged == 0 && o.Relinked == 0
+	return o.Handled == 0 && o.NFOs == 0 && o.ActorImages == 0 && o.Roles == 0 && o.Trimmed == 0 && o.Merged == 0 && o.Relinked == 0
 }
 
 // newPersonRunner 校验配置、取 Emby 与 TMDB 客户端、装上记账里还没到期的人物
@@ -994,8 +1021,8 @@ func newPersonRunner(h *Handler) (*personRunner, error) {
 	if len(cfg.Types) == 0 {
 		return nil, errors.New("没有勾选要补的人物类型（演员 / 导演 / 编剧）")
 	}
-	if !cfg.Image && !cfg.ZhName && !cfg.ZhBio && !cfg.RoleTranslate {
-		return nil, errors.New("头像、中文名、中文简介、角色名中文化都没开，没有可做的")
+	if !cfg.Image && !cfg.ZhName && !cfg.ZhBio && !cfg.RoleTranslate && !cfg.TrimCast && !cfg.DropEmptyRole {
+		return nil, errors.New("头像、中文名、中文简介、角色名中文化、演员表精简都没开，没有可做的")
 	}
 	base, key, ok := h.embyServerInfo()
 	if !ok || key == "" {
@@ -1009,7 +1036,7 @@ func newPersonRunner(h *Handler) (*personRunner, error) {
 		cfg: cfg, tc: tc, base: base, key: key,
 		skip: map[string]bool{}, done: map[string]bool{}, credits: map[string]*titleCredits{}, imaged: map[string]bool{},
 		// 「不刮（交给 Emby）」的库本站一样元数据都不写，NFO 也不改：按库挡在 syncTitleNFO 里
-		nfoSync:      cfg.NFOSync && (cfg.ZhName || cfg.Image || cfg.RoleTranslate),
+		nfoSync:      cfg.NFOSync && (cfg.ZhName || cfg.Image || cfg.RoleTranslate || cfg.TrimCast || cfg.DropEmptyRole),
 		scrapePolicy: loadLibScrapePolicy(),
 		root:         localMediaRoot(), mapPath: h.mapFromEmbyPath, nfoImgLeft: personNFOImageBudget,
 	}
@@ -1126,7 +1153,7 @@ scan:
 
 	out := summarizePersonRun(r.results, titles)
 	out.NFOs, out.ActorImages = r.nfoStat.NFOs, r.nfoStat.Images
-	out.Roles = r.rolesUpdated
+	out.Roles, out.Trimmed = r.rolesUpdated, r.castTrimmed
 	out.Merged, out.Relinked = merge.Merged, merge.Relinked
 	if len(merge.Problems) > 0 {
 		lines := make([]string, len(merge.Problems))
@@ -1254,6 +1281,9 @@ func personHandledMessage(out personJobResult) string {
 	if out.Roles > 0 {
 		msg += fmt.Sprintf("；中文化角色 %d 项", out.Roles)
 	}
+	if out.Trimmed > 0 {
+		msg += fmt.Sprintf("；精简演员引用 %d 项", out.Trimmed)
+	}
 	if out.NFOs+out.ActorImages > 0 {
 		msg += fmt.Sprintf("；本地 NFO 改写 %d 个、演员头像存 %d 张", out.NFOs, out.ActorImages)
 	}
@@ -1379,8 +1409,8 @@ func (h *Handler) PersonFillSaveConfig(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存失败：" + err.Error()})
 		return
 	}
-	log.Printf("[配置] 演职人员补全：刮削后 %v，定时 %v（%s），类型 %v，头像 %v / 中文名 %v（AI兜底 %v）/ 简介 %v / 角色中文化 %v（前缀 %q），合并重复人物 %v",
-		req.AfterScrape, req.Enabled, req.Cron, req.Types, req.Image, req.ZhName, req.ZhNameAI, req.ZhBio, req.RoleTranslate, req.RolePrefix, req.MergeDups)
+	log.Printf("[配置] 演职人员补全：刮削后 %v，定时 %v（%s），类型 %v，头像 %v / 中文名 %v（豆瓣 %v / AI兜底 %v）/ 简介 %v / 角色中文化 %v（前缀 %q）/ NFO锁定 %v / 裁剪演员 %v / 去空角色 %v，合并重复人物 %v",
+		req.AfterScrape, req.Enabled, req.Cron, req.Types, req.Image, req.ZhName, req.DoubanCast, req.ZhNameAI, req.ZhBio, req.RoleTranslate, req.RolePrefix, req.NFOLockData, req.TrimCast, req.DropEmptyRole, req.MergeDups)
 	c.JSON(http.StatusOK, gin.H{"message": "已保存"})
 }
 
@@ -1402,6 +1432,7 @@ func (h *Handler) PersonFillRun(c *gin.Context) {
 func (h *Handler) PersonFillResetMarks(c *gin.Context) {
 	res := model.DB.Where("1 = 1").Delete(&model.EmbyPersonMark{})
 	model.DB.Where("zh = ''").Delete(&model.RoleTranslationCache{})
+	model.DB.Where("data = ''").Delete(&model.DoubanCastCache{})
 	h.savePersonFillCursor(0)
 	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("已清空 %d 条记账，下次从第一部片目开始", res.RowsAffected)})
 }

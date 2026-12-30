@@ -180,6 +180,82 @@ func extractNFORoles(src string, maxCast int, prefix string) []string {
 	return out
 }
 
+// reNFOLockData 匹配 NFO 中已有的 <lockdata>...</lockdata>
+var reNFOLockData = regexp.MustCompile(`(?is)<lockdata>\s*.*?\s*</lockdata>`)
+
+// ensureNFOLockData 确保 NFO 包含 <lockdata>true</lockdata>，防止 Emby 刷新元数据覆盖本站写入的中文演职员信息
+func ensureNFOLockData(src string) string {
+	if reNFOLockData.MatchString(src) {
+		return reNFOLockData.ReplaceAllString(src, "<lockdata>true</lockdata>")
+	}
+	for _, tag := range []string{"</movie>", "</tvshow>"} {
+		if i := strings.LastIndex(src, tag); i >= 0 {
+			prefix := src[:i]
+			if prefix != "" && !strings.HasSuffix(prefix, "\n") {
+				prefix += "\n"
+			}
+			return prefix + "  <lockdata>true</lockdata>\n" + src[i:]
+		}
+	}
+	return src
+}
+var reNFOActorLine = regexp.MustCompile(`(?s)[ \t]*<actor>.*?</actor>[ \t]*\r?\n?`)
+
+// pruneNFOActors 精简 NFO 里的演员块（仅处理 Actor/GuestStar，导演/编剧等非演员保留）：
+//   - dropEmpty：移除 <role> 为空的演员块；带防清空守卫（若全部演员都无角色名，则整部跳过不删）
+//   - maxCast > 0：按顺序只保留前 maxCast 位演员
+func pruneNFOActors(src string, dropEmpty bool, maxCast int) string {
+	if !dropEmpty && maxCast <= 0 {
+		return src
+	}
+	actorType := func(block string) string {
+		if ty := reNFOActorType.FindStringSubmatch(block); ty != nil && strings.TrimSpace(ty[1]) != "" {
+			return strings.TrimSpace(ty[1])
+		}
+		return "Actor"
+	}
+	actorRole := func(block string) string {
+		if rm := reNFOActorRole.FindStringSubmatch(block); rm != nil {
+			return strings.TrimSpace(html.UnescapeString(rm[1]))
+		}
+		return ""
+	}
+	// 防清空守卫：统计演员总数与有角色名的演员数
+	doDrop := false
+	if dropEmpty {
+		total, nonEmpty := 0, 0
+		for _, block := range reNFOActor.FindAllString(src, -1) {
+			typ := actorType(block)
+			if typ != "Actor" && typ != "GuestStar" {
+				continue
+			}
+			total++
+			if actorRole(block) != "" {
+				nonEmpty++
+			}
+		}
+		doDrop = total > 0 && nonEmpty > 0 && nonEmpty < total
+	}
+	if !doDrop && maxCast <= 0 {
+		return src
+	}
+	kept := 0
+	return reNFOActorLine.ReplaceAllStringFunc(src, func(block string) string {
+		typ := actorType(block)
+		if typ != "Actor" && typ != "GuestStar" {
+			return block
+		}
+		if doDrop && actorRole(block) == "" {
+			return ""
+		}
+		kept++
+		if maxCast > 0 && kept > maxCast {
+			return ""
+		}
+		return block
+	})
+}
+
 // actorImageName .actors 下的文件名：Kodi 的规则是名字里的空格换成下划线、去掉文件名非法字符
 func actorImageName(name string) string {
 	n := strings.ReplaceAll(strings.TrimSpace(name), " ", "_")
@@ -338,6 +414,16 @@ func (r *personRunner) syncTitleNFO(t embyTitleItem, roleMap map[string]string) 
 		}
 	}
 	text, actors := rewriteNFOPeopleWithRoles(string(raw), r.nfoNamerFor(t), roler)
+	if r.cfg.DropEmptyRole || (r.cfg.TrimCast && r.cfg.MaxCast > 0) {
+		trimLimit := 0
+		if r.cfg.TrimCast {
+			trimLimit = r.cfg.MaxCast
+		}
+		text = pruneNFOActors(text, r.cfg.DropEmptyRole, trimLimit)
+	}
+	if r.cfg.NFOLockData {
+		text = ensureNFOLockData(text)
+	}
 	if text != string(raw) {
 		st0, had := stampOfPath(nfo)
 		uploaded := had && model.DB != nil && uploadStampDone(model.DB, nfo, st0)

@@ -24,6 +24,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +42,9 @@ type mediaProbeCfg struct {
 	Overwrite bool `json:"overwrite"`
 	// EachEpisode 剧集逐集读；默认同一个版本只读一集
 	EachEpisode bool `json:"each_episode"`
+	// MountRoot 可选：115 网盘在本地的挂载根目录（如 /mnt/cd2/115）。
+	// 填写后优先直接读取本地挂载文件头（零 115 Range 请求），找不到或失败时自动回退 115 直链
+	MountRoot string `json:"mount_root"`
 }
 
 func loadMediaProbeCfg() mediaProbeCfg {
@@ -294,6 +299,7 @@ type probeSession struct {
 	ops       *pan115Ops
 	cfg       mediaProbeCfg
 	mediaType string
+	baseDirs  []string // 115 网盘上的基准目录（用于拼接 MountRoot 直读本地挂载文件）
 	onLog     func(string)
 	groups    []probeGroup
 	byFid     map[string]*mediaOverlay // 同一个文件在一轮里会被问好几次（主视频算目录名、逐集算落点）
@@ -308,7 +314,7 @@ type probeGroup struct {
 	ov   *mediaOverlay
 }
 
-func newProbeSession(ops *pan115Ops, mediaType string, onLog func(string)) *probeSession {
+func newProbeSession(ops *pan115Ops, mediaType string, onLog func(string), baseDirs ...string) *probeSession {
 	cfg := loadMediaProbeCfg()
 	if !cfg.Enabled || ops == nil {
 		return nil
@@ -316,7 +322,31 @@ func newProbeSession(ops *pan115Ops, mediaType string, onLog func(string)) *prob
 	if onLog == nil {
 		onLog = func(string) {}
 	}
-	return &probeSession{ops: ops, cfg: cfg, mediaType: mediaType, onLog: onLog}
+	return &probeSession{ops: ops, cfg: cfg, mediaType: mediaType, baseDirs: collectProbeBaseDirs(baseDirs...), onLog: onLog}
+}
+
+// collectProbeBaseDirs 汇总挂载探测用的 115 基准路径（调用方传入 + 媒体库表里的网盘/待整理路径）
+func collectProbeBaseDirs(extra ...string) []string {
+	var out []string
+	add := func(p string) {
+		p = strings.Trim(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
+		if p != "" && !containsStr(out, p) {
+			out = append(out, p)
+		}
+	}
+	for _, p := range extra {
+		add(p)
+	}
+	if model.DB != nil {
+		var libs []model.Library
+		if model.DB.Select("path, staging_path").Find(&libs).Error == nil {
+			for _, l := range libs {
+				add(l.StagingPath)
+				add(l.Path)
+			}
+		}
+	}
+	return out
 }
 
 // overlayFor 一个视频的画质补全（不需要 / 读不到返回 nil）。name 是判断「文件名写没写」用的名字
@@ -351,7 +381,7 @@ func (s *probeSession) lookup(f remoteFile, name string) *mediaOverlay {
 		return nil
 	}
 	s.probed++
-	info, err := probeFileFn(s.ops, f, name)
+	info, err := probeFileWithMount(s.ops, f, name, s.cfg.MountRoot, s.baseDirs)
 	if err != nil {
 		if !errors.Is(err, errProbeRecentFail) { // 查缓存得知的失败没发请求，不算
 			s.fails++
@@ -444,6 +474,99 @@ var errProbeRecentFail = errors.New("近期读过失败，暂不重试")
 
 // probeFileFn 测试替换成不碰网络的
 var probeFileFn = probeFile
+
+// resolveMountFile 在 MountRoot 下定位与 remoteFile 对应的本地挂载文件（防目录穿越并校验文件大小）
+func resolveMountFile(mountRoot string, baseDirs []string, f remoteFile) string {
+	root := filepath.Clean(strings.TrimSpace(mountRoot))
+	if root == "" || root == "." || f.Name == "" {
+		return ""
+	}
+	relDir := strings.Trim(strings.ReplaceAll(strings.TrimSpace(f.Path), "\\", "/"), "/")
+	tryRel := func(parts ...string) string {
+		var segs []string
+		for _, p := range parts {
+			p = strings.Trim(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
+			if p != "" {
+				segs = append(segs, p)
+			}
+		}
+		if len(segs) == 0 {
+			return ""
+		}
+		cand := filepath.Clean(filepath.Join(root, filepath.FromSlash(strings.Join(segs, "/"))))
+		// 防目录穿越：必须严格落在 mountRoot 之内
+		if rel, err := filepath.Rel(root, cand); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return ""
+		}
+		st, err := os.Stat(cand)
+		if err != nil || !st.Mode().IsRegular() {
+			return ""
+		}
+		if f.Size > 0 && st.Size() != f.Size {
+			return ""
+		}
+		return cand
+	}
+	// 1. 直接拼接（f.Path 本身已是相对 115 根的完整路径时）
+	if p := tryRel(relDir, f.Name); p != "" {
+		return p
+	}
+	// 2. 依次尝试各 115 基准目录（待整理目录 / 媒体库网盘目录）
+	for _, base := range baseDirs {
+		if p := tryRel(base, relDir, f.Name); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// probeMount 直接打开本地挂载文件头解析（零 115 请求）
+func probeMount(localPath string, size int64, name string) (*mediaprobe.Info, mediaprobe.Stats, error) {
+	fp, err := os.Open(localPath)
+	if err != nil {
+		return nil, mediaprobe.Stats{}, err
+	}
+	defer fp.Close()
+	if size <= 0 {
+		if st, e := fp.Stat(); e == nil {
+			size = st.Size()
+		}
+	}
+	if size <= 0 {
+		return nil, mediaprobe.Stats{}, errors.New("文件大小未知")
+	}
+	return mediaprobe.Probe(fp, size, name, mediaprobe.DefaultLimits)
+}
+
+// probeFileWithMount 优先走本地挂载直探，未命中或读取失败时自动回退 probeFileFn（115 直链）
+func probeFileWithMount(ops *pan115Ops, f remoteFile, name, mountRoot string, baseDirs []string) (*mediaprobe.Info, error) {
+	if strings.TrimSpace(mountRoot) == "" {
+		return probeFileFn(ops, f, name)
+	}
+	key := probeKey(f)
+	if info, ok := cachedProbe(key); ok {
+		if info != nil {
+			return info, nil
+		}
+		return nil, errProbeRecentFail
+	}
+	if localPath := resolveMountFile(mountRoot, baseDirs, f); localPath != "" {
+		info, st, err := probeMount(localPath, f.Size, name)
+		if err == nil {
+			row := model.MediaProbe{Key: key, Name: truncateStr(name, 500), Blocks: st.Requests, Bytes: st.Bytes, ProbedAt: time.Now()}
+			if b, mErr := json.Marshal(info); mErr == nil {
+				row.Info = string(b)
+			}
+			if model.DB != nil {
+				model.DB.Save(&row)
+			}
+			log.Printf("[探测] ✓(挂载) %s：%s（本地直读、%d KB）", shortLogName(name), probeSummary(probeResource(info)), st.Bytes>>10)
+			return info, nil
+		}
+		log.Printf("[探测] ○ 挂载直读失败 %s: %v，回退 115 直链", shortLogName(name), err)
+	}
+	return probeFileFn(ops, f, name)
+}
 
 // probeFile 读一个文件：先查缓存，没有才取直链读
 func probeFile(ops *pan115Ops, f remoteFile, name string) (*mediaprobe.Info, error) {

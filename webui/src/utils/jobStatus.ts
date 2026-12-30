@@ -135,6 +135,7 @@ const RESULT_LABEL: [string, string][] = [
   ['renamed', '改中文名'],
   ['bios', '补中文简介'],
   ['roles', '中文化角色'],
+  ['trimmed', '精简演员引用'],
   ['nfos', '改写本地 NFO'],
   ['actor_images', '存演员头像'],
   ['merged', '合并重复人物'],

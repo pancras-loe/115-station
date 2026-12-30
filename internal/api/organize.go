@@ -146,7 +146,7 @@ func (c *orgCtx) washStrategyFor(mediaType, category string) *washStrategy {
 func (c *orgCtx) probeSessionFor(media *TmdbMedia) *probeSession {
 	key := fmt.Sprintf("%s:%d", media.MediaType, media.TmdbID)
 	if c.probes == nil || c.probesFor != key {
-		c.probes, c.probesFor = newProbeSession(c.ops, media.MediaType, c.onLog), key
+		c.probes, c.probesFor = newProbeSession(c.ops, media.MediaType, c.onLog, c.libAbs), key
 	}
 	return c.probes
 }

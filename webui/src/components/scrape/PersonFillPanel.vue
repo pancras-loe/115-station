@@ -34,12 +34,16 @@ const DEFAULTS: PersonFillConfig = {
   image: true,
   zh_name: true,
   zh_name_ai: false,
+  douban_cast: false,
   zh_bio: true,
   role_translate: false,
   role_prefix: '',
+  trim_cast: false,
+  drop_empty_role: false,
   max_cast: 20,
   max_per_run: 300,
   nfo_sync: true,
+  nfo_lockdata: false,
   merge_dups: false,
 }
 
@@ -81,8 +85,15 @@ function toggleType(t: PersonType, on: boolean) {
 
 const invalid = computed(() => {
   if (!form.value.types.length) return '至少勾选一类人物'
-  if (!form.value.image && !form.value.zh_name && !form.value.zh_bio && !form.value.role_translate)
-    return '头像、中文名、中文简介、角色名中文化至少开一项'
+  if (
+    !form.value.image &&
+    !form.value.zh_name &&
+    !form.value.zh_bio &&
+    !form.value.role_translate &&
+    !form.value.trim_cast &&
+    !form.value.drop_empty_role
+  )
+    return '头像、中文名、中文简介、角色名中文化、演员表精简至少开一项'
   return ''
 })
 
@@ -204,6 +215,13 @@ function openLastJob() {
           <HSwitch v-model="form.zh_name" aria-label="中文名" />
         </FieldRow>
         <FieldRow
+          label="豆瓣演职员补源"
+          hint="TMDB 缺中文人名或角色名时优先从豆瓣补全，减少 AI 翻译消耗"
+          tip="开启后，当 TMDB 缺少中文人物名或英文角色名需要翻译时，优先从豆瓣演职员表补全并缓存 30 天。豆瓣接口偶发限流（403/429）时自动暂停 15 分钟并无缝回退 TMDB 与 AI。默认关闭。"
+        >
+          <HSwitch v-model="form.douban_cast" aria-label="豆瓣演职员补源" />
+        </FieldRow>
+        <FieldRow
           label="人名 AI 兜底"
           hint="复用「自动整理 → AI 增强识别」的大模型接口"
           tip="开启中文名后生效：TMDB 查不到中文译名或对不上 TMDB 编号时，调用大模型翻译人物姓名并做同名冲突检查；译名会落库缓存，失败按退避间隔跳过，不重复消耗额度。"
@@ -235,6 +253,27 @@ function openLastJob() {
           tip="Kodi、VidHub 等直接读媒体目录的播放器看的是 NFO，不是 Emby。开启后每补完一部，把它的 NFO 里的演员、导演、编剧名换成中文，演员头像存进片目录下的 .actors（Kodi 约定，优先用 Emby 里那张）。只改人名，NFO 其余内容不动；网盘同步下来的 NFO 不改。"
         >
           <HSwitch v-model="form.nfo_sync" :disabled="embyScrapes" aria-label="同步到本地 NFO" />
+        </FieldRow>
+        <FieldRow
+          label="锁定 NFO 元数据"
+          hint="写入 <lockdata>true</lockdata>，防止 Emby 后续刷新把中文演职员覆盖回英文"
+          tip="开启后，每次同步改写本地 NFO 时会自动写入 <lockdata>true</lockdata>。注意：开启后在 Emby 网页对条目执行「刷新元数据」时也会跳过锁定内容。默认关闭。"
+        >
+          <HSwitch v-model="form.nfo_lockdata" :disabled="embyScrapes || !form.nfo_sync" aria-label="锁定 NFO 元数据" />
+        </FieldRow>
+        <FieldRow
+          label="按上限裁剪演员表"
+          :hint="form.max_cast <= 0 ? '需将上方「每部片演员」设为大于 0 才会生效' : `只保留前 ${form.max_cast} 位演员，导演与编剧原样保留`"
+          tip="开启后，除限制补全范围外，还会把 Emby 条目（完整 DTO 写回，不丢音视频轨道）与本地 NFO 中超出「每部片演员」上限的龙套引用移除（不删除人物实体）。默认关闭。"
+        >
+          <HSwitch v-model="form.trim_cast" aria-label="按上限裁剪演员表" />
+        </FieldRow>
+        <FieldRow
+          label="移除空角色演员"
+          hint="仅移除角色名为空的演员引用，不删人物实体；全员无角色名时自动跳过"
+          tip="开启后，会从 Emby 条目与本地 NFO 移除没有角色名的演员/客串引用（导演、编剧不受影响）。自带防清空守卫：若某部片所有演员都没有角色名（如纪录片、综艺），整部跳过不删。默认关闭。"
+        >
+          <HSwitch v-model="form.drop_empty_role" aria-label="移除空角色演员" />
         </FieldRow>
         <FieldRow
           label="合并重复人物"

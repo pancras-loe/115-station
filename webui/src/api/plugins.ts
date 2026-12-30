@@ -161,15 +161,23 @@ export interface PersonFillConfig {
   zh_name: boolean
   /** TMDB 查不到中文名时用「AI 增强识别」大模型翻译人物名兜底 */
   zh_name_ai: boolean
+  /** TMDB 缺中文人名/角色名时优先从豆瓣补全（遇限流自动熔断 15 分钟） */
+  douban_cast: boolean
   zh_bio: boolean
   /** 复用「AI 增强识别」大模型翻译英文角色名，同步写回 Emby 与本地 NFO */
   role_translate: boolean
   /** 角色名展示前缀（如 "饰 "），留空不加 */
   role_prefix: string
+  /** 按 max_cast 同步裁剪 Emby 与本地 NFO 演员表（保留导演/编剧） */
+  trim_cast: boolean
+  /** 移除角色名为空的演员引用（保留导演/编剧，全员无角色名时自动跳过） */
+  drop_empty_role: boolean
   max_cast: number
   max_per_run: number
   /** 补完后同步本地 NFO：演职人员名换中文、演员头像存进 .actors */
   nfo_sync: boolean
+  /** 改写本地 NFO 时写入 <lockdata>true</lockdata>，防止 Emby 刷新覆盖中文演职员 */
+  nfo_lockdata: boolean
   /** 全库扫描开头合并重复人物（同一个 TMDB 人物在 Emby 里有多个条目） */
   merge_dups: boolean
 }
