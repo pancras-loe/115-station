@@ -189,6 +189,24 @@ func (r *personRunner) titleNFOPath(t embyTitleItem) (nfo, dir string) {
 		}
 		dir = filepath.Dir(p)
 		nfo = strings.TrimSuffix(p, filepath.Ext(p)) + ".nfo"
+		// 单版本电影可使用固定名 movie.nfo；多版本仍要求同名文件，避免串改。
+		if _, err := os.Stat(nfo); os.IsNotExist(err) {
+			entries, readErr := os.ReadDir(dir)
+			versions := 0
+			if readErr == nil {
+				for _, entry := range entries {
+					if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".strm") {
+						versions++
+					}
+				}
+			}
+			fallback := filepath.Join(dir, "movie.nfo")
+			if readErr == nil && versions == 1 {
+				if st, err := os.Stat(fallback); err == nil && st.Mode().IsRegular() {
+					nfo = fallback
+				}
+			}
+		}
 	case "Series":
 		dir = p
 		nfo = filepath.Join(p, "tvshow.nfo")
