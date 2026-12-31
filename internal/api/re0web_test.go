@@ -200,3 +200,75 @@ func TestRe0SplitLinks(t *testing.T) {
 		t.Fatalf("copy-all: %q", got)
 	}
 }
+
+func TestIsCFChallengePage(t *testing.T) {
+	cases := []struct {
+		name string
+		st   re0ChallengeState
+		want bool
+	}{
+		{
+			name: "普通正常页面",
+			st:   re0ChallengeState{Title: "RE0", BodyText: "首页 签到"},
+			want: false,
+		},
+		{
+			name: "癫影正常首页注入CF无感precursor脚本（2026-12-31现场）",
+			st: re0ChallengeState{
+				HasOpt:       true,
+				HasPrecursor: true,
+				Title:        "MADREEL — 资源 / 解锁 / 分享",
+				BodyText:     "首页 发现&分享 签到 PancrasLoe 1,010 积分",
+			},
+			want: false,
+		},
+		{
+			name: "正常业务页存在_cf_chl_opt但无拦截DOM和提示语",
+			st: re0ChallengeState{
+				HasOpt:   true,
+				Title:    "MADREEL — 资源 / 解锁 / 分享",
+				BodyText: "首页 发现&分享 签到",
+			},
+			want: false,
+		},
+		{
+			name: "标准拦截页命中DOM",
+			st:   re0ChallengeState{HasDOM: true, Title: "m.dian115.com"},
+			want: true,
+		},
+		{
+			name: "标准拦截页命中英文标题",
+			st:   re0ChallengeState{Title: "Just a moment..."},
+			want: true,
+		},
+		{
+			name: "标准拦截页命中中文标题",
+			st:   re0ChallengeState{Title: "请稍候…"},
+			want: true,
+		},
+		{
+			name: "拦截页只有Performing security verification（2026-10-30现场）",
+			st: re0ChallengeState{
+				HasOpt:   true,
+				Title:    "re0.me",
+				BodyText: "Performing security verification",
+			},
+			want: true,
+		},
+		{
+			name: "拦截页刚执行完head中的_cf_chl_opt且body未渲染",
+			st:   re0ChallengeState{HasOpt: true, Title: "re0.me", BodyText: ""},
+			want: true,
+		},
+		{
+			name: "同时存在precursor与拦截DOM时仍判拦截页",
+			st:   re0ChallengeState{HasOpt: true, HasPrecursor: true, HasDOM: true, Title: "m.dian115.com"},
+			want: true,
+		},
+	}
+	for _, c := range cases {
+		if got := isCFChallengePage(c.st); got != c.want {
+			t.Errorf("%s: got %v, want %v (state=%+v)", c.name, got, c.want, c.st)
+		}
+	}
+}

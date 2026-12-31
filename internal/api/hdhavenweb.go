@@ -721,7 +721,7 @@ func (c *hdhavenCaller) openHome() error {
 	_ = c.p.Context(wctx).WaitLoad()
 	wcancel()
 	if c.quiet {
-		if res, err := c.p.Eval(re0ChallengeJS); err == nil && res.Value.Bool() {
+		if onCF, err := re0IsCFChallenge(c.p); err == nil && onCF {
 			return errors.New("站点要求人机验证，后台保活不处理")
 		}
 	} else if err := re0WaitCloudflare(c.p); err != nil {

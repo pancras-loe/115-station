@@ -606,11 +606,60 @@ func (n *re0CFNet) summary() string {
 	return out
 }
 
-const re0ChallengeJS = `() => Boolean(
-	window._cf_chl_opt ||
-	document.querySelector('#challenge-running, #challenge-form') ||
-	/^(Just a moment|Checking your browser|请稍候|请稍等)/i.test(document.title)
-)`
+// re0ChallengeProbeJS 采集用于判断是否处于 Cloudflare 拦截页的最小页面信号。
+// 不能单凭 window._cf_chl_opt 判定：2026-12-31 癫影（m.dian115.com）现场，Cloudflare 在正常业务页
+// 注入了 /cdn-cgi/challenge-platform/scripts/precursor/main.js 无感脚本，也会挂出 window._cf_chl_opt，
+// 单凭它存在会把已完整加载的正常首页当成验证页死等 90 秒超时。
+const re0ChallengeProbeJS = `() => ({
+	has_opt: Boolean(window._cf_chl_opt),
+	has_dom: Boolean(document.querySelector('#challenge-running, #challenge-form, #challenge-stage, #cf-please-wait, .cf-browser-verification')),
+	has_precursor: Boolean(document.querySelector('script[src*="/cdn-cgi/challenge-platform/scripts/precursor/"]')),
+	title: document.title || '',
+	body_text: (document.body && document.body.innerText || '').slice(0, 400),
+})`
+
+type re0ChallengeState struct {
+	HasOpt       bool   `json:"has_opt"`
+	HasDOM       bool   `json:"has_dom"`
+	HasPrecursor bool   `json:"has_precursor"`
+	Title        string `json:"title"`
+	BodyText     string `json:"body_text"`
+}
+
+var (
+	re0ChallengeTitleRe = regexp.MustCompile(`(?i)^(Just a moment|Checking your browser|Attention Required|请稍候|请稍等|稍等)`)
+	re0ChallengeBodyRe  = regexp.MustCompile(`(?i)(Performing security verification|Verify you are human|Checking if the site connection is secure|Enable JavaScript and cookies to continue|正在验证您是否是真人|正在执行安全验证)`)
+)
+
+func isCFChallengePage(s re0ChallengeState) bool {
+	if s.HasDOM || re0ChallengeTitleRe.MatchString(strings.TrimSpace(s.Title)) {
+		return true
+	}
+	if !s.HasOpt {
+		return false
+	}
+	// 正常业务页被 Cloudflare 注入了 precursor 无感脚本，且没有拦截 DOM / 等待页标题，不算拦截页
+	if s.HasPrecursor {
+		return false
+	}
+	body := strings.TrimSpace(s.BodyText)
+	if body == "" {
+		return true
+	}
+	return re0ChallengeBodyRe.MatchString(body)
+}
+
+func re0IsCFChallenge(p *rod.Page) (bool, error) {
+	res, err := p.Eval(re0ChallengeProbeJS)
+	if err != nil {
+		return false, err
+	}
+	var st re0ChallengeState
+	if err := res.Value.Unmarshal(&st); err != nil {
+		return false, err
+	}
+	return isCFChallengePage(st), nil
+}
 
 // re0WaitCloudflare 有 Cloudflare 验证页就等它过（最长 90 秒），每 5 秒试着点一次复选框，最多 3 次
 func re0WaitCloudflare(p *rod.Page) error {
@@ -620,7 +669,7 @@ func re0WaitCloudflare(p *rod.Page) error {
 	var nextClick time.Time
 	var shown string // 验证框里最后显示的字：点了之后是转圈、成功还是失败（带错误码），失败时写进日志与报错
 	for time.Now().Before(deadline) {
-		res, err := p.Eval(re0ChallengeJS)
+		onCF, err := re0IsCFChallenge(p)
 		if err != nil {
 			if p.GetContext().Err() != nil {
 				return p.GetContext().Err()
@@ -628,7 +677,7 @@ func re0WaitCloudflare(p *rod.Page) error {
 			time.Sleep(500 * time.Millisecond) // 页面正在跳转
 			continue
 		}
-		if !res.Value.Bool() {
+		if !onCF {
 			if detected {
 				log.Printf("[RE0网页] ✓ Cloudflare 验证已通过")
 			}
